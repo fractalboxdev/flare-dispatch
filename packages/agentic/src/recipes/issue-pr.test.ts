@@ -6,6 +6,7 @@ import {
   checkCommands,
   commitHeader,
   parseReviewFindings,
+  stateOnlyReason,
   REVISION_MARKER,
   revisionComment,
   RevisionRead,
@@ -60,7 +61,7 @@ interface Script {
   /** Revise mode: the pull request, its marked review (null for none) and the matching call's answer. */
   readonly pull?: Partial<PullDetail>;
   readonly review?: string | null;
-  readonly revision?: string | ModelCallError;
+  readonly revision?: string | ModelCallError | ((call: number) => string);
   /** The paths the branch changes against its merge-base with the base branch. */
   readonly scope?: readonly string[];
 }
@@ -208,17 +209,21 @@ const run = (script: Script = {}) => {
             fakeServices(rec, {
               model: (request) =>
                 request.callSite === "revision"
-                  ? (script.revision ??
-                    JSON.stringify({
-                      findings: [
-                        { index: 1, status: "fixed" },
-                        {
-                          index: 2,
-                          status: "skipped",
-                          reason: "The rename would break the public type.",
-                        },
-                      ],
-                    }))
+                  ? typeof script.revision === "function"
+                    ? script.revision(
+                        rec.modelCalls.filter((c) => c.callSite === "revision").length,
+                      )
+                    : (script.revision ??
+                      JSON.stringify({
+                        findings: [
+                          { index: 1, status: "fixed" },
+                          {
+                            index: 2,
+                            status: "wrong",
+                            reason: "The rename would break the public type.",
+                          },
+                        ],
+                      }))
                   : request.callSite === "acceptance"
                     ? (script.acceptance ?? JSON.stringify({ complete: true, unmet: [] }))
                     : (script.describe ??
@@ -576,12 +581,14 @@ describe("issue-pr", () => {
       };
       expect(comment.issue_number).toBe(245);
       expect(comment.marker).toBe(REVISION_MARKER);
-      expect(comment.body).toContain("1 of 2 findings fixed in `hhhhhhh`; 1 skipped.");
+      expect(comment.body).toContain(
+        "1 of 2 findings fixed in `hhhhhhh`; 1 skipped, 0 unresolved.",
+      );
       expect(comment.body).toContain(
         "- **warning** `packages/x/src/a.ts:3` Unchecked index: fixed in `hhhhhhh`",
       );
       expect(comment.body).toContain(
-        "- **notice** `packages/x/src/a.ts:9` Name: skipped, The rename would break the public type.",
+        "### Skipped as wrong\n\n- **notice** `packages/x/src/a.ts:9` Name: The rename would break the public type.",
       );
       expect(comment.body).not.toMatch(/FlareDispatch|flare-dispatch/i);
       expect(log.staged[0]?.pr.body.startsWith("Closes #7.")).toBe(true);
@@ -603,11 +610,73 @@ describe("issue-pr", () => {
           (rec.intents.find((i) => i.kind === "comment")?.payload as { body: string } | undefined)
             ?.body ?? "";
         expect(body).toContain("0 of 2 findings fixed");
+        expect(body).toContain("2 unresolved");
         expect(body).not.toContain(": fixed in");
       }
     });
 
-    it("[FD-AGT-109] reports every finding skipped and stages nothing when the edit loop changes nothing", async () => {
+    it("[FD-AGT-109] reads a skip whose reason only describes the code's state as unresolved", () => {
+      for (const reason of [
+        "engine.rs is unchanged.",
+        "No release note records the new OperatorStore requirement.",
+        "The README does not document the start time.",
+        "",
+      ])
+        expect(stateOnlyReason(reason), reason).toBe(true);
+      expect(stateOnlyReason("The bound check runs in the caller, two lines above.")).toBe(false);
+    });
+
+    it("[FD-AGT-109] gives an obliged finding left unresolved one more edit cycle naming it alone, then matches again", async () => {
+      const { rec, log } = await run({
+        input: revise,
+        revision: (call) =>
+          JSON.stringify({
+            findings:
+              call === 1
+                ? [
+                    { index: 1, status: "wrong", reason: "engine.rs is unchanged." },
+                    { index: 2, status: "open", reason: "" },
+                  ]
+                : [
+                    { index: 1, status: "fixed" },
+                    { index: 2, status: "open", reason: "" },
+                  ],
+          }),
+      });
+      expect(log.prompts).toHaveLength(2);
+      expect(log.prompts[1]).toContain("still unresolved after your change");
+      expect(log.prompts[1]).toContain("Unchecked index");
+      expect(log.prompts[1]).not.toContain("`packages/x/src/a.ts:9` Name");
+      expect(rec.modelCalls.filter((c) => c.callSite === "revision")).toHaveLength(2);
+      const body =
+        (rec.intents.find((i) => i.kind === "comment")?.payload as { body: string } | undefined)
+          ?.body ?? "";
+      expect(body).toContain("1 of 2 findings fixed in `hhhhhhh`; 0 skipped, 1 unresolved.");
+      expect(body).toContain("### Unresolved\n\n- **notice** `packages/x/src/a.ts:9` Name");
+      // A notice left unresolved keeps the issue's reference; an obliged one would not.
+      expect(log.staged[0]?.pr.body.startsWith("Closes #7.")).toBe(true);
+      expect(rec.artifacts.map((a) => a.name)).toContain("issue-pr.edit-loop.log");
+    });
+
+    it("[FD-AGT-109] lists an obliged finding still unresolved under Not yet covered and refers to the issue", async () => {
+      const { log, rec } = await run({
+        input: revise,
+        revision: () => JSON.stringify({ findings: [{ index: 2, status: "fixed" }] }),
+      });
+      const body = log.staged[0]?.pr.body ?? "";
+      expect(body.startsWith("Refs #7.")).toBe(true);
+      expect(body).toContain(
+        "- The review's warning at `packages/x/src/a.ts:3` stays unresolved: Unchecked index.",
+      );
+      const comment =
+        (rec.intents.find((i) => i.kind === "comment")?.payload as { body: string } | undefined)
+          ?.body ?? "";
+      expect(comment).toContain(
+        "### Unresolved\n\n- **warning** `packages/x/src/a.ts:3` Unchecked index",
+      );
+    });
+
+    it("[FD-AGT-109] reports every finding unresolved and stages nothing when the edit loop changes nothing", async () => {
       const { result, log, rec } = await run({ input: revise, changed: [] });
       expect(result).toEqual({ _tag: "success" });
       expect(log.staged).toHaveLength(0);
@@ -615,7 +684,11 @@ describe("issue-pr", () => {
       const body =
         (rec.intents.find((i) => i.kind === "comment")?.payload as { body: string } | undefined)
           ?.body ?? "";
-      expect(body).toContain("No finding is fixed; the branch is unchanged.");
+      expect(body).toContain(
+        "No finding is fixed; the branch is unchanged. 0 skipped, 2 unresolved.",
+      );
+      // The obliged finding got its one more cycle before the run reported.
+      expect(log.prompts).toHaveLength(2);
     });
 
     it("[FD-AGT-106] skips a closed pull request, one with no marked review or no findings, and fails a head from another repository", async () => {

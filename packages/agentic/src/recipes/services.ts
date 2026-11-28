@@ -185,6 +185,8 @@ export const modelFailureVerdict = (
 export interface EditLoopResult {
   readonly started: boolean;
   readonly exitCode: number | null;
+  /** The loop's final report, where the executable answers one; kept as an execution artifact, never acted on. */
+  readonly output?: string;
 }
 
 /** The edit loop: the coding agent that edits the checkout in the job sandbox under the `agent` egress profile. */

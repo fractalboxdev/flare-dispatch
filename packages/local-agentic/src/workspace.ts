@@ -86,6 +86,21 @@ export const editLoopCommand = (
       ? ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]
       : null;
 
+/** Characters of the edit loop's report an execution keeps. */
+const LOOP_REPORT_MAX = 20_000;
+
+/** The edit loop's final report: Claude Code's `result` field where its stdout is that JSON, else the stdout tail. */
+export const loopReport = (stdout: string): string => {
+  let text = stdout;
+  try {
+    const parsed = JSON.parse(stdout) as { result?: unknown };
+    if (typeof parsed.result === "string") text = parsed.result;
+  } catch {
+    // Codex prints text; its tail is the report.
+  }
+  return text.length <= LOOP_REPORT_MAX ? text : text.slice(-LOOP_REPORT_MAX);
+};
+
 /** The variables a check or the edit loop never receives: the GitHub token stays with local mode. */
 const WITHHELD = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"] as const;
 
@@ -306,7 +321,7 @@ export const localIssueWorkspacesLayer = (
                     stdin: prompt,
                     env: work,
                   }),
-                  (r) => ({ started: r.started, exitCode: r.exitCode }),
+                  (r) => ({ started: r.started, exitCode: r.exitCode, output: loopReport(r.stdout) }),
                 );
               },
               run: (command, timeoutMs) =>
