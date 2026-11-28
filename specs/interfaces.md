@@ -285,7 +285,7 @@ stateDiagram-v2
 | `comment` with a marker | Update the token user's comment that carries the marker, else create one |
 | `issue` with `number` | Close the issue, with the state reason `duplicate` where it names an original |
 | `issue` with `title` | Create the issue, unless an open issue the token user opened carries the recipe's marker (`<!-- next-step: …`) |
-| `pr.propose` | Push the branch the execution's input names (`issue-pr`: `<branchPrefix><issue>`) over HTTPS with the token, never forced and never onto the base branch or a protected branch, then open a draft pull request or update the open one |
+| `pr.propose` | Push the branch the execution's input names (`issue-pr`: `<branchPrefix><issue>`) over HTTPS with the token, never forced and never onto the base branch or a protected branch, then open a draft pull request or update the open one; in revise mode, push only onto the head branch of the open pull request the input names, in the same repository, and update its body, keeping its title |
 | `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` the review comment does not already show, and the reviewed commit, are listed in the body |
 
 ### MCP tools
