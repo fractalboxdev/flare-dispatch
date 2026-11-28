@@ -6,7 +6,15 @@ import { Effect, Exit, Match, Option, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import { promptMessages, sanitizeModelText } from "../boundary.ts";
 import { TRUSTED_ASSOCIATIONS } from "../declaration.ts";
-import { Artifacts, ModelClient, RecipeIntents, Shell, type ModelCallError } from "./services.ts";
+import {
+  Artifacts,
+  ModelClient,
+  passagesSection,
+  RecipeIntents,
+  Retrieval,
+  Shell,
+  type ModelCallError,
+} from "./services.ts";
 import { AgentLeaseField } from "./lease.ts";
 
 export const PR_REVIEW_MARKER = "<!-- flare-dispatch: pr-review -->";
@@ -374,14 +382,23 @@ const SYSTEM = (reviewer: string) =>
 /** Context-overflow shrink retries: the diff is halved at most twice (FD-AGT-058). */
 export const SHRINK_RETRIES = 2;
 
-const reviewOnce = (input: PrReviewInput, reviewer: string, diff: string, lint: string) =>
+const reviewOnce = (
+  input: PrReviewInput,
+  reviewer: string,
+  diff: string,
+  lint: string,
+  context: string,
+) =>
   Effect.gen(function* () {
     const model = yield* ModelClient;
     const trusted = TRUSTED_ASSOCIATIONS.has(input.authorAssociation) && !input.forkHead;
+    const instruction = [
+      lint === "" ? "Review the diff below." : `Review the diff below. Linter findings:\n${lint}`,
+      ...(context === "" ? [] : [context]),
+    ].join("\n\n");
     const messages = promptMessages({
       system: SYSTEM(reviewer),
-      instruction:
-        lint === "" ? "Review the diff below." : `Review the diff below. Linter findings:\n${lint}`,
+      instruction,
       texts: [
         {
           author: input.authorLogin,
@@ -411,6 +428,7 @@ export const reviewerActivity = (
   reviewer: string,
   diff: string,
   lint: string,
+  context = "",
 ) =>
   Activity.make({
     name: `reviewer:${reviewer}`,
@@ -419,7 +437,7 @@ export const reviewerActivity = (
     execute: Effect.gen(function* () {
       let current = diff;
       for (let attempt = 0; ; attempt++) {
-        const result = yield* Effect.result(reviewOnce(input, reviewer, current, lint));
+        const result = yield* Effect.result(reviewOnce(input, reviewer, current, lint, context));
         if (result._tag === "Success") return result.success;
         const failure = result.failure;
         if (failure._tag === "ReviewerFailed") return yield* failure;
@@ -542,6 +560,30 @@ export const allFailedVerdict = (kinds: readonly ReviewerFailed["kind"][]): RunR
 /** One reviewer retried once as a step retry; a retry re-runs only that reviewer (FD-AGT-051). */
 const REVIEWER_RETRIES = 1;
 
+/** Passages the `retrieval` call site reads per review: the specs and commits nearest the changed paths. */
+export const RETRIEVAL_LIMIT = 6;
+
+/**
+ * The `retrieval` call site: the repository's specs and commits nearest the changed paths, as one prompt section every
+ * reviewer reads. Without a `Retrieval` service, or when its read fails, the reviewers read the diff alone; no verdict
+ * depends on the context's presence.
+ */
+export const reviewContext = (files: readonly string[]) =>
+  Effect.gen(function* () {
+    const retrieval = yield* Effect.serviceOption(Retrieval);
+    if (Option.isNone(retrieval) || files.length === 0) return "";
+    const query = files
+      .slice(0, 12)
+      .map((p) => p.replace(/\.[a-z0-9]+$/i, "").replace(/[/_.-]+/g, " "))
+      .join(" ");
+    return yield* retrieval.value.retrieve(query, RETRIEVAL_LIMIT).pipe(
+      Effect.map((passages) => passagesSection(passages)),
+      Effect.catchTag("RetrievalFailed", (e) =>
+        Effect.as(Effect.logWarning("pr-review retrieval failed", { detail: e.detail }), ""),
+      ),
+    );
+  });
+
 /** The `pr-review` body. */
 export const runPrReview = (input: PrReviewInput) =>
   Effect.gen(function* () {
@@ -553,10 +595,11 @@ export const runPrReview = (input: PrReviewInput) =>
     yield* artifacts.put("pr-review.diff", new TextEncoder().encode(diff), "dashboard");
 
     const changeClass = classifyChange(diff);
+    const context = yield* reviewContext(changedPaths(diff));
     const results = yield* Effect.all(
       reviewersFor(changeClass).map((reviewer) =>
         Effect.result(
-          reviewerActivity(input, reviewer, diff, lint).pipe(
+          reviewerActivity(input, reviewer, diff, lint, context).pipe(
             Activity.retry({ times: REVIEWER_RETRIES }),
           ),
         ),

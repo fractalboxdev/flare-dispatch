@@ -229,3 +229,49 @@ export class ExecutionIdentity extends Context.Service<
   ExecutionIdentity,
   { readonly executionId: string }
 >()("@fractalboxdev/flare-dispatch-agentic/ExecutionIdentity") {}
+
+/** One passage a retrieval answers: where it comes from, its heading and its text. */
+export interface RetrievedPassage {
+  /** The table or corpus the passage is a row of, such as `specs_documents`. */
+  readonly source: string;
+  /** The passage's heading: a spec path and section, or a commit subject. */
+  readonly title: string;
+  readonly text: string;
+  readonly url?: string;
+}
+
+export class RetrievalFailed extends Schema.TaggedError<RetrievalFailed>()("RetrievalFailed", {
+  detail: Schema.String,
+}) {}
+
+/**
+ * Ranked passages of the repository's own corpus (its specs and commits) for a query. A recipe reads it as optional
+ * grounding: where no `Retrieval` is provided, or a read fails, the recipe proceeds without passages, because nothing it
+ * decides depends on their absence.
+ */
+export class Retrieval extends Context.Service<
+  Retrieval,
+  {
+    readonly retrieve: (
+      query: string,
+      limit: number,
+    ) => Effect.Effect<readonly RetrievedPassage[], RetrievalFailed>;
+  }
+>()("@fractalboxdev/flare-dispatch-agentic/Retrieval") {}
+
+/** Retrieved passages as one prompt section; the empty string when there are none. */
+export const passagesSection = (passages: readonly RetrievedPassage[], maxChars = 6000): string => {
+  if (passages.length === 0) return "";
+  const parts: string[] = [];
+  let used = 0;
+  for (const p of passages) {
+    const text = `### ${p.title} (${p.source})\n${p.text}`;
+    if (used + text.length > maxChars) {
+      parts.push(text.slice(0, Math.max(0, maxChars - used)));
+      break;
+    }
+    parts.push(text);
+    used += text.length;
+  }
+  return `Repository context, from the default branch's specs and commits:\n\n${parts.join("\n\n")}`;
+};
