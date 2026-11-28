@@ -5,6 +5,7 @@ import { fakeServices, payload, recorder } from "./fakes.test-support.ts";
 import {
   checkCommands,
   commitHeader,
+  subjectOf,
   commitScope,
   commitType,
   MAX_HEADER,
@@ -242,6 +243,30 @@ describe("issue-pr", () => {
       const { log } = await run({ acceptance });
       expect(log.staged[0]?.pr.body.startsWith("Refs #7.")).toBe(true);
     }
+  });
+
+  it("[FD-AGT-104] heads a change whose issue title is too long with the described subject, and cuts the title only without one", async () => {
+    const long =
+      "Add the device-only V-E2E-LOCAL harness that records claim latency and sandbox start per platform and per job runtime";
+    const described = await run({
+      issue: detail({ title: long }),
+      describe: JSON.stringify({
+        subject: "The device-only harness records claim latency and sandbox start.",
+        groups: [{ group: "packages/x", summary: "Adds the harness." }],
+      }),
+    });
+    expect(described.log.staged[0]?.pr.title).toBe(
+      "feat(x): the device-only harness records claim latency and sandbox start",
+    );
+    const tooLong = await run({
+      issue: detail({ title: long }),
+      describe: JSON.stringify({ subject: "x".repeat(80), groups: [] }),
+    });
+    expect(tooLong.log.staged[0]?.pr.title).toBe(commitHeader("feat", "(x)", long));
+    // A title that fits keeps it, whatever the description says.
+    expect((await run()).log.staged[0]?.pr.title).toBe("feat(x): add the windows process sandbox");
+    expect(subjectOf("  A lease binds.\n ")).toBe("a lease binds");
+    expect(subjectOf(undefined)).toBeUndefined();
   });
 
   it("[FD-AGT-104] lists each unit's files alone when the description call fails", async () => {
