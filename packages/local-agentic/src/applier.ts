@@ -122,19 +122,28 @@ const repositoryOf = (
   fallback: string,
 ) => (repo === undefined ? fallback : `${repo.owner}/${repo.name}`);
 
-/** The annotations of a `check.annotations` intent as a section of the review body. */
-export const annotationsSection = (a: typeof AnnotationsPayload.Type) =>
-  a.annotations.length === 0
+/**
+ * The annotations of a `check.annotations` intent that the review comment does not already list, as one section of the
+ * review body: a finding appears once, whether the comment shows it or only the annotations carry it (FD-IFC-110). The
+ * comment lists a finding as `` `<path>:<line>` <title> ``, so an annotation whose location and title it holds is shown.
+ */
+export const annotationsSection = (a: typeof AnnotationsPayload.Type, comment: string) => {
+  const rest = a.annotations.filter(
+    (x) => !comment.includes(`\`${x.path.replaceAll("`", "'")}:${x.start_line}\` ${x.title}`),
+  );
+  return rest.length === 0
     ? ""
     : [
         "",
-        `### ${a.title}`,
         "",
-        ...a.annotations.map(
+        "### More findings",
+        "",
+        ...rest.map(
           (x) =>
             `- **${x.annotation_level}** \`${x.path.replaceAll("`", "'")}:${x.start_line}\` ${x.title}: ${x.message}`,
         ),
       ].join("\n");
+};
 
 /**
  * The writes one execution's intents ask for, in intent order. A `label` adds and removes labels; a `comment` with a
@@ -176,7 +185,7 @@ export const planWrites = (recipe: string, repository: string, intents: readonly
                     commitId: review?.head_sha,
                     body: [
                       p.body,
-                      review === undefined ? "" : annotationsSection(review),
+                      review === undefined ? "" : annotationsSection(review, p.body),
                       review === undefined
                         ? ""
                         : `\n\nReviewed at \`${review.head_sha.slice(0, 7)}\`.`,

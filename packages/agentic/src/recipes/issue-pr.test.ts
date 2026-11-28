@@ -42,6 +42,9 @@ interface Script {
   readonly edit?: { started: boolean; exitCode: number | null };
   readonly changed?: readonly string[];
   readonly failing?: string;
+  /** How many runs of a command fail before it passes. */
+  readonly failures?: Readonly<Record<string, number>>;
+  readonly reused?: boolean;
   readonly stage?: "refuse";
   readonly input?: Record<string, unknown>;
   readonly diff?: string;
@@ -70,6 +73,7 @@ const run = (script: Script = {}) => {
               return {
                 dir: "/w",
                 baseCommit: "b".repeat(40),
+                reused: script.reused ?? false,
                 edit: (prompt: string) =>
                   Effect.sync(() => {
                     log.prompts.push(prompt);
@@ -79,7 +83,12 @@ const run = (script: Script = {}) => {
                   Effect.sync(() => {
                     log.commands.push(command);
                     return {
-                      exitCode: command === script.failing ? 1 : 0,
+                      exitCode:
+                        command === script.failing ||
+                        log.commands.filter((c) => c === command).length <=
+                          (script.failures?.[command] ?? 0)
+                          ? 1
+                          : 0,
                       stdout: "",
                       stderr: "",
                     };
@@ -221,11 +230,38 @@ describe("issue-pr", () => {
     expect(checkCommands(null, true, [])).toEqual([]);
   });
 
-  it("[FD-AGT-100] stages nothing when a check fails", async () => {
-    const { result, log } = await run({ failing: "pnpm typecheck" });
+  it("[FD-AGT-100] runs a failing check once more, so a check that passes on its second run does not fail the execution", async () => {
+    const { result, log, rec } = await run({ failures: { "pnpm test": 1 } });
+    expect(result).toEqual({ _tag: "success" });
+    expect(log.commands.filter((c) => c === "pnpm test")).toHaveLength(2);
+    expect(log.prompts).toHaveLength(1);
+    const artifact = rec.artifacts.find((a) => a.name === "issue-pr.verify.log");
+    expect(artifact?.text).toContain("$ pnpm test  # attempt 1, exit 1");
+    expect(artifact?.text).toContain("$ pnpm test  # attempt 2, exit 0");
+  });
+
+  it("[FD-AGT-100] gives the edit loop one fix cycle with the failing output, then runs every check again", async () => {
+    const { result, log } = await run({ failures: { "pnpm typecheck": 2 } });
+    expect(result).toEqual({ _tag: "success" });
+    expect(log.prompts).toHaveLength(2);
+    expect(log.prompts[1]).toContain("The check `pnpm typecheck` fails twice");
+    expect(log.prompts[1]).toContain("<check-output>");
+    expect(log.commands.filter((c) => c === "pnpm install --frozen-lockfile")).toHaveLength(2);
+  });
+
+  it("[FD-AGT-099] tells the edit loop when it continues from an earlier attempt's worktree", async () => {
+    const { log } = await run({ reused: true });
+    expect(log.prompts[0]).toContain("already holds uncommitted edits");
+  });
+
+  it("[FD-AGT-100] stages nothing when a check fails after the fix cycle, and stores the verify log", async () => {
+    const { result, log, rec } = await run({ failing: "pnpm typecheck" });
     expect(result).toEqual({ _tag: "failure", reason: "verify: pnpm typecheck exited 1" });
     expect(log.commands).not.toContain("pnpm test");
+    expect(log.commands.filter((c) => c === "pnpm typecheck")).toHaveLength(4);
+    expect(log.prompts).toHaveLength(2);
     expect(log.staged).toHaveLength(0);
+    expect(rec.artifacts.map((a) => a.name)).toEqual(["issue-pr.verify.log"]);
   });
 
   it("[FD-AGT-098] skips a closed issue, fails on an unavailable edit loop or an empty change, and names a refused staged write", async () => {

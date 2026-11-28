@@ -502,7 +502,12 @@ export const reviewComment = (
         `- **${f.level}** \`${f.path.replaceAll("`", "'")}:${f.startLine}\` ${sanitizeModelText(f.title)}: ${sanitizeModelText(f.message)} (\`${f.ruleId}\`) <!-- fingerprint: ${f.fingerprint} -->`,
     ),
     ...(findings.length > shown.length
-      ? ["", `${findings.length - shown.length} more findings are in the check run.`]
+      ? [
+          "",
+          signed
+            ? `${findings.length - shown.length} more findings are in the check run.`
+            : `${findings.length - shown.length} more findings; those with a location follow.`,
+        ]
       : []),
     "",
     prReviewMarker(signed),

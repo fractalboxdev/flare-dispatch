@@ -203,6 +203,13 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
       intentLogLayer(log),
       Layer.succeed(OutputSignature, { signed: false }),
     );
+    // Each execution's artifacts, such as the review diff and the verify log, go to `<dir>/artifacts/`.
+    const artifacts = artifactsLayer({
+      put: async (name, bytes) => {
+        await mkdir(join(dir, "artifacts"), { recursive: true });
+        await writeFile(join(dir, "artifacts", name), bytes);
+      },
+    });
     const run = recipeRun(config.recipe);
     const now = Date.now();
     const payloadOf = (input: unknown) => localPayload(run, executionId, repository, input, now);
@@ -250,7 +257,7 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
             });
             return yield* executeLocally(
               run,
-              Layer.mergeAll(base, githubIssueReadLayer, workspaces),
+              Layer.mergeAll(base, githubIssueReadLayer, workspaces, artifacts),
               dir,
               executionId,
               payloadOf({ repo: config.repo, ...config.input }),
@@ -279,12 +286,6 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
                   headSha: input.headSha,
                   name: `pr-review-${number}-${executionId.slice(-8)}`,
                   env: workEnv(config.env),
-                });
-                const artifacts = artifactsLayer({
-                  put: async (name, bytes) => {
-                    await mkdir(join(dir, "artifacts"), { recursive: true });
-                    await writeFile(join(dir, "artifacts", name), bytes);
-                  },
                 });
                 return yield* executeLocally(
                   run,

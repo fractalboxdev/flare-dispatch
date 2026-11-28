@@ -1,6 +1,7 @@
 // `issue-pr`'s workspace on this machine: a worktree of the repository's canonical checkout made by `wt add`, the edit
 // loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
 // that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
@@ -107,7 +108,9 @@ const nul = (out: string) => out.split(NUL).filter((p) => p !== "");
 /**
  * `IssueWorkspaces` on this machine. `open` fetches the base branch from GitHub over HTTPS with the token, then runs
  * `wt add <name> -b <branch> origin/<base>` in the canonical checkout, so the worktree lands under the worktree root,
- * never inside the checkout. `stage` builds the staged write against the branch's base commit, runs `stagedWriteGate`
+ * never inside the checkout. A failed execution leaves its worktree and uncommitted edits in place; a rerun for the same
+ * issue reuses that worktree, renames its branch to the requested one, and gates against its merge-base with the base
+ * branch (FD-AGT-099). `stage` builds the staged write against the branch's base commit, runs `stagedWriteGate`
  * with the recipe's `writeback` block as model-authored, commits the worktree on the branch only when the gate accepts,
  * and records one `pr.propose` intent for the applier.
  */
@@ -133,6 +136,27 @@ export const localIssueWorkspacesLayer = (
               ),
         );
 
+      const commonDir = (cwd: string) =>
+        Effect.map(git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), (r) =>
+          r.exitCode === 0 ? r.stdout.trim() : null,
+        );
+      /**
+       * The worktree `wt path <name>` names, where it exists and belongs to the canonical checkout's repository; null
+       * otherwise, so `wt add` makes a new one.
+       */
+      const earlierWorktree = (name: string) =>
+        Effect.gen(function* () {
+          const named = yield* processes.run("wt", ["path", name], {
+            cwd: config.checkout,
+            timeoutMs: 60_000,
+            env: work,
+          });
+          const path = named.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+          if (named.exitCode !== 0 || path === "" || !existsSync(path)) return null;
+          const [mine, theirs] = [yield* commonDir(path), yield* commonDir(config.checkout)];
+          return mine !== null && mine === theirs ? path : null;
+        });
+
       return {
         open: (input) =>
           Effect.gen(function* () {
@@ -156,21 +180,33 @@ export const localIssueWorkspacesLayer = (
               ],
               gitTokenEnv(work, github.token),
             );
-            const added = yield* processes.run(
-              "wt",
-              ["add", input.name, "-b", input.branch, `origin/${base}`],
-              { cwd: config.checkout, timeoutMs: 600_000, env: work },
-            );
-            const dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
-            if (added.exitCode !== 0 || dir === "")
-              return yield* new WorkspaceFailed({
-                detail: `wt add ${input.name} exited ${added.exitCode ?? "unstarted"}: ${processDetail(added)}`,
-              });
-            const baseCommit = (yield* gitOk(dir, ["rev-parse", "HEAD"])).trim();
+            const earlier = yield* earlierWorktree(input.name);
+            let dir: string;
+            let baseCommit: string;
+            if (earlier !== null) {
+              // A rerun continues in the worktree an earlier execution left, edits included, on the requested branch.
+              dir = earlier;
+              const current = (yield* gitOk(dir, ["branch", "--show-current"])).trim();
+              if (current !== input.branch) yield* gitOk(dir, ["branch", "-m", input.branch]);
+              baseCommit = (yield* gitOk(dir, ["merge-base", "HEAD", `origin/${base}`])).trim();
+            } else {
+              const added = yield* processes.run(
+                "wt",
+                ["add", input.name, "-b", input.branch, `origin/${base}`],
+                { cwd: config.checkout, timeoutMs: 600_000, env: work },
+              );
+              dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+              if (added.exitCode !== 0 || dir === "")
+                return yield* new WorkspaceFailed({
+                  detail: `wt add ${input.name} exited ${added.exitCode ?? "unstarted"}: ${processDetail(added)}`,
+                });
+              baseCommit = (yield* gitOk(dir, ["rev-parse", "HEAD"])).trim();
+            }
 
             const workspace: IssueWorkspace = {
               dir,
               baseCommit,
+              reused: earlier !== null,
               edit: (prompt) => {
                 const [command, ...args] = editLoopCommand(config.editLoop, config.editModel);
                 return Effect.map(
@@ -267,7 +303,10 @@ export const localIssueWorkspacesLayer = (
                       Effect.mapError((e) => new StageFailed({ detail: e.detail })),
                     );
                   yield* commit(["add", "-A"]);
-                  yield* commit(["commit", "--no-verify", "-q", "-m", stageInput.message]);
+                  // A reused worktree whose change an earlier execution already committed has nothing new to commit.
+                  const staged = yield* git(dir, ["diff", "--cached", "--quiet"]);
+                  if (staged.exitCode !== 0)
+                    yield* commit(["commit", "--no-verify", "-q", "-m", stageInput.message]);
                   const head = (yield* commit(["rev-parse", "HEAD"])).trim();
                   appendIntent(config.intents, "propose", "pr.propose", {
                     repo: repoOf(input.repository),

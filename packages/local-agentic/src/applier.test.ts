@@ -91,6 +91,41 @@ describe("the local applier's plan", () => {
     expect((writes[0] as { body: string }).body).toContain("- **warning** `a.ts:3` t: m");
   });
 
+  it("[FD-IFC-110] lists each finding once: annotations the review comment already shows are not repeated", async () => {
+    const comment = [
+      "## Review: comment",
+      "",
+      "- **warning** `a.ts:3` Shown title: m (`pr-review/security`)",
+      "",
+      NEUTRAL_PR_REVIEW_MARKER,
+    ].join("\n");
+    const annotation = (path: string, line: number, title: string) => ({
+      path,
+      start_line: line,
+      annotation_level: "warning",
+      title,
+      message: "m",
+    });
+    const writes = await planned("pr-review", [
+      { key: "run:comment:0", kind: "comment", payload: { repo, issue_number: 9, marker: NEUTRAL_PR_REVIEW_MARKER, body: comment } },
+      {
+        key: "run:annotate:0",
+        kind: "check.annotations",
+        payload: {
+          head_sha: "c".repeat(40),
+          title: "pr-review: comment",
+          summary: "2 findings",
+          annotations: [annotation("a.ts", 3, "Shown title"), annotation("b.ts", 7, "Only here")],
+        },
+      },
+    ]);
+    const body = (writes[0] as { body: string }).body;
+    expect(body.match(/Shown title/g)).toHaveLength(1);
+    expect(body).toContain("### More findings");
+    expect(body).toContain("`b.ts:7` Only here");
+    expect(body).not.toContain("### pr-review: comment");
+  });
+
   it("[FD-IFC-109] refuses the whole plan on a kind with no local write, or a check run outside pr-review", async () => {
     expect(
       Exit.isFailure(await plan("x", [{ key: "run:a:0", kind: "release.publish", payload: {} }])),

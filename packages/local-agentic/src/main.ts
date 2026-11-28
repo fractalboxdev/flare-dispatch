@@ -241,7 +241,8 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
           })
         : report(execution as LocalExecution, outcomes, apply),
     );
-    return parsed._tag === "apply" ? EXIT.ok : exitOf(execution.result);
+    // A run and an apply both exit with the verdict's code, so a failed execution never exits 0 (FD-IFC-065).
+    return exitOf(execution.result);
   }).pipe(
     Effect.catchTags({
       UsageError: (e) => Effect.as(err(`${e.detail}\n\n${USAGE}`), EXIT.usage),
@@ -258,15 +259,18 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
     }),
   );
 
-/** The executable's entry: runs one command with the live process service and sets the exit code. */
+/**
+ * The executable's entry: runs one command with the live process service, then exits with its code once stdout and
+ * stderr are flushed, so no handle a child process left open can hold the process or change its exit code.
+ */
 export const main = (argv: readonly string[]): void => {
-  void Effect.runPromiseExit(
-    command(argv, process.env).pipe(Effect.provide(LocalProcessLive)),
-  ).then((exit) => {
-    if (Exit.isSuccess(exit)) process.exitCode = exit.value;
-    else {
-      process.stderr.write(`internal: ${Cause.pretty(exit.cause)}\n`);
-      process.exitCode = EXIT.noVerdict;
-    }
-  });
+  void Effect.runPromiseExit(command(argv, process.env).pipe(Effect.provide(LocalProcessLive))).then(
+    (exit) => {
+      let code: number = EXIT.noVerdict;
+      if (Exit.isSuccess(exit)) code = exit.value;
+      else process.stderr.write(`internal: ${Cause.pretty(exit.cause)}\n`);
+      process.exitCode = code;
+      process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
+    },
+  );
 };

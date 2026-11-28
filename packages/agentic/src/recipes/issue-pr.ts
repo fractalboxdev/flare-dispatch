@@ -9,6 +9,7 @@ import type { Manifest, PullRequestFields } from "../staged-write/manifest.ts";
 import { extractJson } from "./pr-review.ts";
 import { ReadFailed } from "./spec-drift-pr.ts";
 import {
+  Artifacts,
   editLoopUnavailable,
   ModelClient,
   StageFailed,
@@ -56,6 +57,8 @@ export interface IssueWorkspace {
   readonly dir: string;
   /** The commit the branch starts at. */
   readonly baseCommit: string;
+  /** Whether an earlier execution left this worktree, whose uncommitted edits the edit loop continues from. */
+  readonly reused: boolean;
   readonly edit: (prompt: string) => Effect.Effect<EditLoopResult>;
   readonly run: (command: string, timeoutMs: number) => Effect.Effect<CommandResult>;
   /** The paths the worktree changes against `baseCommit`, untracked files included. */
@@ -135,10 +138,13 @@ const quoted = (text: string) => text.replaceAll("`", "'");
  * The edit loop's prompt: the issue as data, then the rules. Text from an author outside the repository's trusted
  * members is marked as data from an untrusted principal (FD-AGT-006).
  */
-export const issuePrompt = (issue: IssueDetail, checks: readonly string[]) => {
+export const issuePrompt = (issue: IssueDetail, checks: readonly string[], reused = false) => {
   const trusted = TRUSTED_ASSOCIATIONS.has(issue.authorAssociation);
   return [
     `Resolve GitHub issue #${issue.number} in this worktree with the smallest complete change.`,
+    ...(reused
+      ? ["This worktree already holds uncommitted edits from an earlier attempt; review them and continue from them."]
+      : []),
     "Follow the repository's own AGENTS.md and CLAUDE.md conventions. Edit files only inside this worktree.",
     "Do not commit, push, open a pull request or change git configuration; the change is committed after you finish.",
     "Do not edit package manifests, lockfiles, CI workflows or secrets.",
@@ -325,6 +331,59 @@ export const prBody = (input: {
         ]),
   ].join("\n");
 
+/** Output characters of a failing check the fix cycle's prompt and the verify log carry. */
+export const CHECK_OUTPUT_TAIL = 6000;
+
+const tail = (text: string, max: number) => (text.length <= max ? text : `…${text.slice(-max)}`);
+
+/**
+ * One check, run again once when it fails, so a check that fails under load and passes on a second run does not fail
+ * the execution (FD-AGT-100). Each run's command, exit code and output tail go to `log`. Null when the check passes.
+ */
+export const runCheck = (workspace: IssueWorkspace, command: string, log: string[]) =>
+  Effect.gen(function* () {
+    let last: CommandResult | undefined;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const r = yield* workspace.run(command, CHECK_TIMEOUT_MS);
+      log.push(
+        `$ ${command}  # attempt ${attempt}, exit ${r.exitCode ?? "signal"}`,
+        tail(`${r.stdout}${r.stderr === "" ? "" : `\n${r.stderr}`}`.trim(), CHECK_OUTPUT_TAIL),
+        "",
+      );
+      if (r.exitCode === 0) return null;
+      last = r;
+    }
+    return {
+      command,
+      exitCode: last?.exitCode ?? null,
+      output: tail(`${last?.stdout ?? ""}\n${last?.stderr ?? ""}`.trim(), CHECK_OUTPUT_TAIL),
+    };
+  });
+
+/** The fix cycle's prompt: the failing check and its output tail, as data. */
+export const fixPrompt = (command: string, output: string) =>
+  [
+    `The check \`${quoted(command)}\` fails twice on this worktree after your change. Fix the cause with the smallest change; change nothing unrelated.`,
+    "Do not commit, push or change git configuration. Run the check again before you finish.",
+    "",
+    "<check-output>",
+    output,
+    "</check-output>",
+  ].join("\n");
+
+/** The verify log as the execution's `issue-pr.verify.log` artifact; a failed upload is logged, never the verdict. */
+const putVerifyLog = (log: readonly string[]) =>
+  Effect.gen(function* () {
+    const artifacts = yield* Artifacts;
+    yield* artifacts
+      .put("issue-pr.verify.log", new TextEncoder().encode(`${log.join("\n")}\n`), "dashboard")
+      .pipe(
+        Effect.catchTag("ArtifactFailed", (e) =>
+          Effect.logWarning("issue-pr: the verify log was not stored", { detail: e.detail }),
+        ),
+      );
+  });
+
 /** The `issue-pr` body. */
 export const runIssuePr = (input: IssuePrInput) =>
   Effect.gen(function* () {
@@ -345,23 +404,39 @@ export const runIssuePr = (input: IssuePrInput) =>
     const lock = (yield* workspace.read("pnpm-lock.yaml")) !== null;
 
     const loop = yield* workspace.edit(
-      issuePrompt(issue, checkCommands(manifest, lock, ["crates/"])),
+      issuePrompt(issue, checkCommands(manifest, lock, ["crates/"]), workspace.reused),
     );
     if (editLoopUnavailable(loop))
       return { _tag: "failure", reason: "infra: edit loop unavailable" } satisfies RunResult;
+    if ((yield* workspace.changedPaths()).length === 0)
+      return { _tag: "failure", reason: "no-fix" } satisfies RunResult;
 
-    const changed = yield* workspace.changedPaths();
-    if (changed.length === 0) return { _tag: "failure", reason: "no-fix" } satisfies RunResult;
+    const log: string[] = [];
+    const runChecks = Effect.gen(function* () {
+      const changed = yield* workspace.changedPaths();
+      const checks = checkCommands(yield* workspace.read("package.json"), lock, changed);
+      for (const command of checks) {
+        const failed = yield* runCheck(workspace, command, log);
+        if (failed !== null) return { changed, checks, failed };
+      }
+      return { changed, checks, failed: null };
+    });
 
-    const checks = checkCommands(yield* workspace.read("package.json"), lock, changed);
-    for (const command of checks) {
-      const result = yield* workspace.run(command, CHECK_TIMEOUT_MS);
-      if (result.exitCode !== 0)
-        return {
-          _tag: "failure",
-          reason: `verify: ${command} exited ${result.exitCode ?? "on a signal"}`,
-        } satisfies RunResult;
+    let verify = yield* runChecks;
+    if (verify.failed !== null) {
+      // One fix cycle: the edit loop reads the failing check's output, then every check runs again.
+      const fix = yield* workspace.edit(fixPrompt(verify.failed.command, verify.failed.output));
+      log.push(`# fix cycle after ${verify.failed.command}: edit loop exited ${fix.exitCode ?? "unstarted"}`);
+      if (!editLoopUnavailable(fix)) verify = yield* runChecks;
     }
+    yield* putVerifyLog(log);
+    if (verify.failed !== null)
+      return {
+        _tag: "failure",
+        reason: `verify: ${verify.failed.command} exited ${verify.failed.exitCode ?? "on a signal"}`,
+      } satisfies RunResult;
+    const { changed, checks } = verify;
+    if (changed.length === 0) return { _tag: "failure", reason: "no-fix" } satisfies RunResult;
 
     const diff = yield* workspace.diff();
     const groups = changeGroups(changed);

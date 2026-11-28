@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 import { fakeProcesses, ok, type ProcessCall } from "./fakes.test-support.ts";
-import { exitOf, parseCommand } from "./main.ts";
+import { command, exitOf, parseCommand } from "./main.ts";
 import { localExecutionId, runLocal, stateDirOf, type LocalRunConfig } from "./runner.ts";
 
 const ISSUES = JSON.stringify({
@@ -126,6 +126,33 @@ describe("the fd local command line", () => {
     expect(parseCommand(["run", "triage-issues", "--repo", "o/r", "--input", "[1]"], {})._tag).toBe(
       "usage",
     );
+  });
+
+  it("[FD-IFC-065] exits 1 from run and from apply when the verdict is failure", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fd-local-exit-"));
+    const failing = fakeProcesses((c) =>
+      c.command === "contextful"
+        ? { started: true, exitCode: 1, stdout: "", stderr: "Catalog Error" }
+        : answer(c),
+    );
+    const env = { GH_TOKEN: "ghp_test", FD_STATE_DIR: stateDir, FD_CONTEXTFUL_DIR: "/ctx" };
+    const ran = await Effect.runPromise(
+      command(["run", "triage-issues", "--repo", "o/r"], env).pipe(Effect.provide(failing.layer)),
+    );
+    expect(ran).toBe(1);
+
+    const id = "local-issue-pr-20261128T102616Z-c2a2f864";
+    const dir = join(stateDir, "executions", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "execution.json"),
+      JSON.stringify({ executionId: id, recipe: "issue-pr", repository: "o/r", result: { _tag: "failure", reason: "verify: pnpm test exited 1" } }),
+    );
+    writeFileSync(join(dir, "intents.json"), "[]");
+    const applied = await Effect.runPromise(
+      command(["apply", id], env).pipe(Effect.provide(fakeProcesses(answer).layer)),
+    );
+    expect(applied).toBe(1);
   });
 
   it("[FD-IFC-065] exits with the code of the verdict", () => {
