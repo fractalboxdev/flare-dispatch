@@ -255,6 +255,7 @@ stateDiagram-v2
 | `fd identity` | The key helper socket; a command mameko's `<cli>` defines ([MAMEKO-EXEC-166](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executors.md)) | 1 |
 | `fd mcp` | Stdio MCP shim over both | 1 |
 | `fd verify <artifact>` | Offline, with a policy and a statement bundle | 4 |
+| `fd local run <recipe>`, `fd local apply <id>` | mameko's local runner in-process, GitHub with the operator's token ([§ `fd local`](#fd-local)) | 2 |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -265,6 +266,27 @@ stateDiagram-v2
 | 4 | The verdict is `skipped` |
 | 5 | No verdict: authentication, transport or scheduler unreachable |
 | 6 | The wait ended before a verdict |
+
+### `fd local`
+
+`fd local run <recipe> --repo <owner/name> [--input <json>] [--apply]` runs one agentic recipe on the operator's machine with no control plane, no Cloudflare account and no GitHub App. It registers the recipe's run on mameko's local runner ([MAMEKO-LOCAL-010](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/local-scheduler.md)) over a SQLite journal in the execution's directory, executes it in the `fd-local` process and prints its verdict, its intents and the GitHub writes they map to. With `--apply`, or later with `fd local apply <id>`, the local applier makes those writes with the operator's token.
+
+| Input | Source |
+| --- | --- |
+| GitHub token | `GH_TOKEN`, else the output of `gh auth token` |
+| Model client | [model-gateway.md](model-gateway.md) § Local mode's model client |
+| Context store | `--context <dir>` or `FD_CONTEXTFUL_DIR`: a contextful project directory ([runs/agentic.md](runs/agentic.md) § Local recipes); without one, `triage-issues` reads open issues from GitHub |
+| Canonical checkout | `--checkout <dir>` or `FD_CHECKOUT`, for `issue-pr` and `pr-review` |
+| State directory | `--state-dir <dir>`, `FD_STATE_DIR`, else `$XDG_STATE_HOME/flare-dispatch/local`; each execution's journal, intents and artifacts live in `executions/<id>/` |
+
+| Intent | Local write |
+| --- | --- |
+| `label` | Add and remove the issue's labels |
+| `comment` with a marker | Update the token user's comment that carries the marker, else create one |
+| `issue` with `number` | Close the issue, with the state reason `duplicate` where it names an original |
+| `issue` with `title` | Create the issue, unless an open issue carries its body's marker |
+| `pr.propose` | Push the branch over HTTPS with the token, then open a draft pull request or update the open one |
+| `pr-review`'s marked `comment` | One pull-request review with event `COMMENT`, its `check.annotations` listed in the body |
 
 ### MCP tools
 
@@ -433,6 +455,14 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-069** · phase 1 · `V-UNIT` — If the local scheduler socket is absent or refuses the connection, then `fd rehearse`, `fd queue` and `fd lease` must exit 5 with `scheduler_unreachable`.
 - **FD-IFC-070** · phase 0 · `V-DEPLOY` — `fd deploy` and `fd doctor` must be the only deploy and drift-check paths, with the behavior [operability.md](operability.md) specifies.
 - **FD-IFC-071** · phase 4 · `V-UNIT` `V-CONF` — `fd verify` must run the verifier procedure of [provenance.md](provenance.md) with no network access and exit 0 only when the artifact passes.
+
+### `fd local`
+
+- **FD-IFC-108** · phase 2 · `V-UNIT` — `fd local run` must execute `triage-issues`, `next-steps`, `issue-pr` and `pr-review` in its own process on mameko's local runner, journaled in a SQLite file in the execution's directory under the state directory, and must write the execution's intents and verdict beside the journal.
+- **FD-IFC-109** · phase 2 · `V-UNIT` — Without `--apply`, `fd local run` must make no GitHub write; with `--apply`, or through `fd local apply <id>` after a `success` verdict, the local applier must make the writes the § `fd local` intent table maps the intents to, in intent order, and must refuse every write of an execution with an intent kind outside that table.
+- **FD-IFC-110** · phase 2 · `V-UNIT` — The local applier must post `pr-review`'s output as one pull-request review with event `COMMENT` on the reviewed head commit, because a personal token opens no check run.
+- **FD-IFC-111** · phase 2 · `V-UNIT` — `fd local run pr-review` must build the `pr-review` input from the pull request's GitHub record, must review a draft as though it carried `request-ai-review`, since the command names the pull request, and must read the review diff in a detached worktree at the head that it removes when the execution ends.
+- **FD-IFC-112** · phase 2 · `V-UNIT` — `fd local` must pass the GitHub token to `git` only through `GIT_CONFIG_*` environment variables, never in an argument or a remote URL, and must withhold it from the model client, the edit loop and every check process.
 
 ### MCP tools
 

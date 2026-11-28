@@ -153,6 +153,22 @@ flowchart LR
 | `ci-triage-pr` | Cron, default `0 6 * * *` | `batch` | `transform` classification, `judgment` write-up | Rolling draft pull request |
 | `release-notes` | Cron per repo manifest, default `0 9 * * 1`, or dispatch; approval of its release pull request starts the publish execution | `batch` | `judgment` notes | Release pull request; the publish execution returns `release.draft`, `release.publish` and `pr.close` intents |
 
+### Local recipes
+
+Two recipes ship in a local catalogue beside the eight: `fd local run` ([../interfaces.md](../interfaces.md) § `fd local`) serves them on the operator's machine, and the run registry holds no entry for them, so no executor of the composed control plane is offered them. Their services read the repository's context store and its canonical checkout, which only that machine holds.
+
+| Recipe | Input | Default class | Model calls | Output |
+| --- | --- | --- | --- | --- |
+| `next-steps` | The repository; `maxItems` 1 or 2 | `batch` | `judgment` proposal | At most two issues labelled `triage:next-step` |
+| `issue-pr` | The repository and one issue number; `baseBranch` | `batch` | `judgment` edit loop | A draft pull request on `flare-dispatch/issue-<n>` that closes the issue |
+
+The context store is a contextful project whose tables hold the repository's issues (`issues_<owner>_<name>`), its default-branch commits (`github_commits_<owner>_<name>`) and its spec documents split by section (`specs_documents`). `fd local` reads it in two ways:
+
+- SQL through `contextful query --json`, run in the project directory with no credential: the open issues, the roadmap (`specs/roadmap.md`), the `TODO(<owner>):` lines of every spec section, the recent commits, the spec paths and which requirement IDs the specs name;
+- ranked retrieval through the `corpus.retrieve` tool of `contextful mcp`, with the project's read token, over the specs and commits tables: `pr-review`'s `retrieval` call site and `next-steps`' grounding.
+
+`issue-pr`'s workspace is a worktree of the canonical checkout made by `wt add issue-<n> -b flare-dispatch/issue-<n> origin/<base>`, so it lands under the operator's worktree root and never inside the checkout. Its edit loop is headless Claude Code with file-edit tools and the repository's check commands, or `codex exec` sandboxed to the worktree; neither has a web tool or the GitHub token.
+
 ## Requirements
 
 ### Declaration and catalog
@@ -313,9 +329,28 @@ A `release-notes` execution either proposes a release or publishes an approved o
 - **FD-AGT-087** · phase 3 · `V-UNIT` — If a merge or a `release:approve` label arrives after the approval window, then intake must start no publish execution for that pull request.
 - **FD-AGT-088** · phase 3 · `V-UNIT` — The publish execution must return one `release.draft` intent with the notes for the version in the marker at the approved commit, followed by one `release.publish` intent for that tag and one `pr.close` intent for the release pull request, and the drain must leave a published release unchanged ([../github-output.md](../github-output.md) FD-GH-085, FD-GH-086).
 
+### `next-steps`
+
+- **FD-AGT-095** · phase 2 · `V-UNIT` — `next-steps` must make one `judgment` call over the repository's roadmap, its specs' `TODO(<owner>):` lines, its open issues and its 40 most recent default-branch commits, and must return one `issue` intent labelled `triage:next-step` for each of at most two proposed items, and none for an answer that does not decode.
+- **FD-AGT-096** · phase 2 · `V-UNIT` — `next-steps` must keep only the spec paths the context store holds and the requirement IDs its specs name, must drop an item left citing no spec path, and must build each issue body from a template of the problem, the cited paths and requirement IDs, the acceptance criteria as a task list and a marker, with model text passed through the model-authored text sanitizer.
+- **FD-AGT-097** · phase 2 · `V-UNIT` — `next-steps` must return no intent for an item that an open issue covers: one whose body carries the item's marker, whose normalized title equals the item's, or whose title or body names one of the item's requirement IDs.
+
+### `issue-pr`
+
+- **FD-AGT-098** · phase 2 · `V-UNIT` — `issue-pr` must read its issue from GitHub at the start of the execution, conclude `skipped` with `not-applicable: issue-closed` for a closed issue, run the edit loop in a new worktree on the branch `flare-dispatch/issue-<n>` from the base branch, and stage a draft pull request whose body closes the issue; an edit loop that does not start fails the run `infra: edit loop unavailable`, and an empty change fails it `no-fix`.
+- **FD-AGT-099** · phase 2 · `V-UNIT` — On `fd local`, `issue-pr` must make its worktree with `wt add` from the canonical checkout, and must run `stagedWriteGate` on the staged write, as model-authored and with its `writeback` block, before it commits the worktree on the branch; a refused staged write fails the run with the gate's reason and commits nothing.
+- **FD-AGT-100** · phase 2 · `V-UNIT` — `issue-pr` must run the repository's install, then each of its `lint`, `typecheck` and `test` package scripts, then `rust:check` where the repository defines it and the change touches `crates/`, in the worktree after the edit loop, and must fail the run `verify: <command> exited <code>` and stage nothing when one exits non-zero.
+
+### Context store
+
+- **FD-AGT-101** · phase 2 · `V-UNIT` — Where a `Retrieval` service is provided, `pr-review`'s `retrieval` call site must read the passages nearest the changed paths into every reviewer's prompt; when the read fails, the reviewers must read the diff alone, and no verdict may depend on the passages.
+- **FD-AGT-102** · phase 2 · `V-UNIT` — `fd local` must read the open issues, the roadmap, the open items, the commits, the spec paths and the named requirement IDs through `contextful query --json` in the project directory, and a query that exits non-zero or answers no table must fail the read, never answer an empty list.
+- **FD-AGT-103** · phase 2 · `V-UNIT` — `fd local` must retrieve passages through `corpus.retrieve` on `contextful mcp` over the specs and commits tables, with `CONTEXTFUL_TOKEN` and `CONTEXTFUL_ISSUER_PUBKEY`, else the project's `.contextful/read.token` and `.contextful/issuer.pub.txt`.
+
 ## Open items
 
 - TODO(maintainer): decide whether the URL scan of added blob lines (FD-AGT-032) also accepts hosts present elsewhere in the repository at the base commit, which lowers false rejections on documentation edits.
 - TODO(maintainer): set the default `maxDiffChars` for `pr-review` from measured diff sizes on enrolled repositories.
 - TODO(operator): name the repository that receives the `triage-prs` digest in its repo manifest.
+- TODO(maintainer): decide whether `fd local` refreshes the context store's issues table before `next-steps` reads it, since an issue opened since the last refresh is invisible to the coverage check of FD-AGT-097.
 - TODO(maintainer): Until mameko gates an `on: accepted` kind before acceptance (mameko [outbox.md § Open items](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/outbox.md#open-items)), `pr.propose` is keyed `cp:pr:propose`, the staged-write gate runs in its applier, and a rejected manifest ends the row `refused` while the outcome stands; with that gate, the row is keyed `cp:writeback:<branch>` and a rejected manifest concludes the execution `failure` with `writeback: <first reason kind>`.
