@@ -1,6 +1,6 @@
 // The services an agentic recipe's body calls inside the job sandbox: the model gateway through the egress proxy, the
 // checkout's shell, the intents it returns, the artifact store and its staged write (specs/runs/agentic.md § Model).
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { assertNoCredentialInRequest, type ModelMessage } from "../boundary.ts";
 import type { Tier } from "../declaration.ts";
 import type { Manifest, PullRequestFields } from "../staged-write/manifest.ts";
@@ -275,3 +275,18 @@ export const passagesSection = (passages: readonly RetrievedPassage[], maxChars 
   }
   return `Repository context, from the default branch's specs and commits:\n\n${parts.join("\n\n")}`;
 };
+
+/**
+ * Whether the text a recipe posts names FlareDispatch: its review heading, its footers and its markers. The composed
+ * control plane provides none, so its text stays signed (FD-AGT-053); `fd local` provides `signed: false`, so its
+ * comments and reviews carry neutral headings and markers and no footer (FD-IFC-113).
+ */
+export class OutputSignature extends Context.Service<OutputSignature, { readonly signed: boolean }>()(
+  "@fractalboxdev/flare-dispatch-agentic/OutputSignature",
+) {}
+
+/** Whether the posted text is signed: true unless an `OutputSignature` says otherwise. */
+export const signedOutput: Effect.Effect<boolean> = Effect.map(
+  Effect.serviceOption(OutputSignature),
+  (o) => Option.isNone(o) || o.value.signed,
+);

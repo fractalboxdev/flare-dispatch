@@ -226,11 +226,14 @@ export const LOCAL_AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>
   "issue-pr": {
     spec: spec("issue-pr", "batch", 7200, ["pr.propose"]),
     declaration: {
-      callSites: [{ name: "edit-loop", tier: "judgment" }],
+      callSites: [
+        { name: "edit-loop", tier: "judgment" },
+        { name: "describe", tier: "transform" },
+      ],
       needsModel: true,
       dataClasses: classes(true, true, false),
       intentKinds: ["pr.propose"],
-      writeback: writeback("flare-dispatch/issue", ["**"]),
+      writeback: { ...writeback("issue-", ["**"]), branchPrefix: "issue-" },
     },
     triggers: ["dispatch"],
   },

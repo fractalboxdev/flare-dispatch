@@ -1,7 +1,11 @@
-import { PR_REVIEW_MARKER, TRIAGE_ISSUES_MARKER } from "@fractalboxdev/flare-dispatch-agentic";
+import {
+  NEUTRAL_PR_REVIEW_MARKER,
+  PR_REVIEW_MARKER,
+  TRIAGE_ISSUES_MARKER,
+} from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { applyWrites, describeWrite, planWrites, type Write } from "./applier.ts";
+import { applyWrites, describeWrite, planWrites, previewWrites, type Write } from "./applier.ts";
 import { fakeGithub, fakeProcesses, ok } from "./fakes.test-support.ts";
 import type { LocalIntent } from "./intents.ts";
 
@@ -48,7 +52,12 @@ describe("the local applier's plan", () => {
       {
         key: "run:comment:0",
         kind: "comment",
-        payload: { repo, issue_number: 9, marker: PR_REVIEW_MARKER, body: "## review" },
+        payload: {
+          repo,
+          issue_number: 9,
+          marker: NEUTRAL_PR_REVIEW_MARKER,
+          body: "## Review: comment",
+        },
       },
       {
         key: "run:annotate:0",
@@ -64,7 +73,21 @@ describe("the local applier's plan", () => {
       },
     ]);
     expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatchObject({ _tag: "Review", pull: 9, commitId: "c".repeat(40) });
+    expect(writes[0]).toMatchObject({
+      _tag: "Review",
+      pull: 9,
+      commitId: "c".repeat(40),
+      marker: NEUTRAL_PR_REVIEW_MARKER,
+    });
+    expect((writes[0] as { body: string }).body).toContain("Reviewed at `ccccccc`.");
+    const signed = await planned("pr-review", [
+      {
+        key: "run:comment:0",
+        kind: "comment",
+        payload: { repo, issue_number: 9, marker: PR_REVIEW_MARKER, body: "b" },
+      },
+    ]);
+    expect(signed[0]?._tag).toBe("Review");
     expect((writes[0] as { body: string }).body).toContain("- **warning** `a.ts:3` t: m");
   });
 
@@ -88,23 +111,32 @@ describe("the local applier's plan", () => {
     ).toBe(true);
   });
 
-  it("[FD-IFC-109] refuses a pr.propose whose branch is outside flare-dispatch/", async () => {
-    const payload = {
+  it("[FD-IFC-109] refuses a pr.propose whose branch is not a branch name, and pushes none onto its base", async () => {
+    const payload = (branch: string) => ({
       repo,
       worktree: "/w",
-      branch: "main",
+      branch,
       base: "main",
       head: "a".repeat(40),
       title: "t",
       body: "b",
       draft: true,
       labels: [],
-    };
+    });
     expect(
       Exit.isFailure(
-        await plan("issue-pr", [{ key: "run:propose:0", kind: "pr.propose", payload }]),
+        await plan("issue-pr", [
+          { key: "run:propose:0", kind: "pr.propose", payload: payload("-x") },
+        ]),
       ),
     ).toBe(true);
+    const onBase = await planned("issue-pr", [
+      { key: "run:propose:0", kind: "pr.propose", payload: payload("main") },
+    ]);
+    const github = fakeGithub(() => ({ status: 200, body: [] }));
+    const { exit, processes } = await apply(onBase, github);
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(processes.calls).toHaveLength(0);
   });
 });
 
@@ -187,7 +219,7 @@ describe("the local applier", () => {
       _tag: "ProposePr",
       repository: "o/r",
       worktree: "/w",
-      branch: "flare-dispatch/issue-7",
+      branch: "issue-7",
       base: "main",
       head: "a".repeat(40),
       title: "t",
@@ -207,30 +239,74 @@ describe("the local applier", () => {
     const push = processes.calls[0];
     expect(push?.args).toEqual([
       "push",
-      "--force",
       "https://github.com/o/r.git",
-      `${"a".repeat(40)}:refs/heads/flare-dispatch/issue-7`,
+      `${"a".repeat(40)}:refs/heads/issue-7`,
     ]);
     expect(push?.args.join(" ")).not.toContain("ghp_");
     expect(push?.options.env?.["GIT_CONFIG_VALUE_0"]).toMatch(/^AUTHORIZATION: basic /);
     expect(github.calls.at(-1)).toMatchObject({
       method: "POST",
       path: "/repos/o/r/pulls",
-      body: { head: "flare-dispatch/issue-7", base: "main", draft: true },
+      body: { head: "issue-7", base: "main", draft: true },
     });
   });
 
-  it("[FD-IFC-110] posts the review as COMMENT on the reviewed commit", async () => {
-    const github = fakeGithub(() => ({ status: 200, body: { html_url: "u" } }));
-    await apply(
-      [{ _tag: "Review", repository: "o/r", pull: 9, commitId: "c".repeat(40), body: "b" }],
-      github,
+  const review: Write = {
+    _tag: "Review",
+    repository: "o/r",
+    pull: 9,
+    commitId: "c".repeat(40),
+    body: "b",
+    marker: NEUTRAL_PR_REVIEW_MARKER,
+  };
+  const reviewsWith = (earlier: readonly unknown[]) =>
+    fakeGithub((c) =>
+      c.path === "/user"
+        ? { status: 200, body: { login: "me" } }
+        : c.method === "GET"
+          ? { status: 200, body: earlier }
+          : { status: 200, body: { html_url: "u" } },
     );
-    expect(github.calls[0]).toMatchObject({
+
+  it("[FD-IFC-110] posts the review as COMMENT on the reviewed commit when no earlier review carries its marker", async () => {
+    const github = reviewsWith([
+      { id: 1, body: `x ${NEUTRAL_PR_REVIEW_MARKER}`, user: { login: "other" } },
+    ]);
+    await apply([review], github);
+    expect(github.calls.at(-1)).toMatchObject({
       method: "POST",
       path: "/repos/o/r/pulls/9/reviews",
-      body: { event: "COMMENT", commit_id: "c".repeat(40) },
+      body: {
+        event: "COMMENT",
+        commit_id: "c".repeat(40),
+        body: `b\n\n${NEUTRAL_PR_REVIEW_MARKER}`,
+      },
     });
+  });
+
+  it("[FD-IFC-110] updates the token user's earlier review carrying the marker in place, and previews that without writing", async () => {
+    const earlier = [
+      {
+        id: 5,
+        body: `old ${NEUTRAL_PR_REVIEW_MARKER}`,
+        user: { login: "me" },
+        commit_id: "d".repeat(40),
+      },
+    ];
+    const preview = reviewsWith(earlier);
+    const previewed = await Effect.runPromise(
+      previewWrites([review]).pipe(Effect.provide(preview.layer)),
+    );
+    expect(previewed[0]?.outcome).toBe("updates review 5 (at ddddddd) in place");
+    expect(preview.calls.every((c) => c.method === "GET")).toBe(true);
+
+    const github = reviewsWith(earlier);
+    await apply([review], github);
+    expect(github.calls.at(-1)).toMatchObject({
+      method: "PUT",
+      path: "/repos/o/r/pulls/9/reviews/5",
+    });
+    expect(github.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("stops at the first failed write", async () => {

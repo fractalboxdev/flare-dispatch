@@ -13,7 +13,7 @@ import {
   shellLayer,
   triageIssuesRun,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
-import type { ModelClient } from "@fractalboxdev/flare-dispatch-agentic";
+import { OutputSignature, type ModelClient } from "@fractalboxdev/flare-dispatch-agentic";
 import type { RunResult } from "@fractalboxdev/mameko-run";
 import { localRunner } from "@fractalboxdev/mameko-runner";
 import { Effect, Layer, Schema } from "effect";
@@ -197,7 +197,12 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
       store === undefined
         ? Layer.empty
         : contextfulRetrievalLayer(repository).pipe(Layer.provide(store));
-    const base = Layer.mergeAll(model, intentLogLayer(log));
+    // Local mode posts unsigned text: neutral headings and markers, no footer (FD-IFC-113).
+    const base = Layer.mergeAll(
+      model,
+      intentLogLayer(log),
+      Layer.succeed(OutputSignature, { signed: false }),
+    );
     const run = recipeRun(config.recipe);
     const now = Date.now();
     const payloadOf = (input: unknown) => localPayload(run, executionId, repository, input, now);

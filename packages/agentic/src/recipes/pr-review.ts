@@ -13,11 +13,16 @@ import {
   RecipeIntents,
   Retrieval,
   Shell,
+  signedOutput,
   type ModelCallError,
 } from "./services.ts";
 import { AgentLeaseField } from "./lease.ts";
 
 export const PR_REVIEW_MARKER = "<!-- flare-dispatch: pr-review -->";
+/** The marker of the unsigned review `fd local` posts (FD-IFC-113). */
+export const NEUTRAL_PR_REVIEW_MARKER = "<!-- review: pr-review -->";
+/** The review's marker: signed on the composed control plane, neutral where the output is unsigned. */
+export const prReviewMarker = (signed: boolean) => (signed ? PR_REVIEW_MARKER : NEUTRAL_PR_REVIEW_MARKER);
 export const MAX_COMMENT_FINDINGS = 25;
 export const MAX_ANNOTATIONS = 50;
 /** The most findings the run's `report` lists, the most a `verdict.record` holds. */
@@ -484,10 +489,11 @@ export const reviewComment = (
   outcome: ReviewOutcome,
   findings: readonly Finding[],
   changeClass: ChangeClass,
+  signed = true,
 ): string => {
   const shown = findings.slice(0, MAX_COMMENT_FINDINGS);
   const lines = [
-    `## FlareDispatch review: ${outcome}`,
+    `## ${signed ? "FlareDispatch review" : "Review"}: ${outcome}`,
     "",
     `Change class \`${changeClass}\`; ${findings.length} finding${findings.length === 1 ? "" : "s"}.`,
     "",
@@ -499,7 +505,7 @@ export const reviewComment = (
       ? ["", `${findings.length - shown.length} more findings are in the check run.`]
       : []),
     "",
-    PR_REVIEW_MARKER,
+    prReviewMarker(signed),
   ];
   return lines.join("\n");
 };
@@ -611,12 +617,13 @@ export const runPrReview = (input: PrReviewInput) =>
     if (failures.length === results.length) return allFailedVerdict(failures);
 
     const { outcome, findings: merged } = coordinate(findings);
+    const signed = yield* signedOutput;
     const intents = yield* RecipeIntents;
     yield* intents.append("comment", "comment", {
       repo: input.repo,
       issue_number: input.number,
-      marker: PR_REVIEW_MARKER,
-      body: reviewComment(outcome, merged, changeClass),
+      marker: prReviewMarker(signed),
+      body: reviewComment(outcome, merged, changeClass, signed),
     });
     // Every finding reaches the run's report, one with no path or line included, though only located ones annotate.
     if (merged.length > 0)

@@ -188,6 +188,19 @@ export const localIssueWorkspacesLayer = (
                   processes.run("sh", ["-c", command], { cwd: dir, timeoutMs, env: work }),
                   (r) => ({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }),
                 ),
+              diff: () =>
+                Effect.gen(function* () {
+                  // Untracked files enter the diff as intent-to-add; the staged write's commit adds them in full.
+                  yield* git(dir, ["add", "-A", "--intent-to-add"]);
+                  const r = yield* git(dir, [
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    baseCommit,
+                    "--",
+                  ]);
+                  return r.stdout;
+                }),
               changedPaths: () =>
                 Effect.gen(function* () {
                   const changed = yield* git(dir, [
@@ -236,12 +249,17 @@ export const localIssueWorkspacesLayer = (
                       shown.exitCode === 0 && !shown.stdout.includes(NUL) ? shown.stdout : null,
                     );
                   }
-                  const verdict = stagedWriteGate(manifest, writeback, true, {
-                    blobs,
-                    baseText: (path) => baseTexts.get(path) ?? null,
-                    issuedCredentials: [github.token],
-                    githubHost: "github.com",
-                  });
+                  const verdict = stagedWriteGate(
+                    manifest,
+                    { ...writeback, branchPrefix: input.branchPrefix },
+                    true,
+                    {
+                      blobs,
+                      baseText: (path) => baseTexts.get(path) ?? null,
+                      issuedCredentials: [github.token],
+                      githubHost: "github.com",
+                    },
+                  );
                   if (verdict._tag === "reject")
                     return yield* new StageFailed({ detail: refusalReason(verdict.reasons) });
                   const commit = (args: readonly string[]) =>

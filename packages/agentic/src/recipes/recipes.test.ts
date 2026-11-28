@@ -23,10 +23,12 @@ import {
   findingFingerprint,
   LITE_REVIEWERS,
   PR_REVIEW_CHECK_NAME,
+  NEUTRAL_PR_REVIEW_MARKER,
   PR_REVIEW_MARKER,
   prReviewRequest,
   prReviewSkip,
   prReviewTrigger,
+  reviewComment,
   reviewersFor,
   stripDiffNoise,
   type Finding,
@@ -38,6 +40,7 @@ import {
   ModelCallError,
   ModelClient,
   modelGatewayClientLayer,
+  OutputSignature,
   Retrieval,
   RetrievalFailed,
 } from "./services.ts";
@@ -183,6 +186,34 @@ describe("pr-review", () => {
         ),
     ).then((result) => ({ result, rec, queries }));
   };
+
+  it("[FD-IFC-113] posts an unsigned review where the output is unsigned: a neutral heading and marker", async () => {
+    const rec = recorder();
+    await Effect.runPromise(
+      prReviewRun.workflow
+        .execute(payload("pr-review", prInput()))
+        .pipe(
+          Effect.provide(
+            Layer.provideMerge(
+              prReviewRun.layer,
+              Layer.merge(
+                fakeServices(rec, { shell: diffShell(section("src/a.ts", 3)) }),
+                Layer.succeed(OutputSignature, { signed: false }),
+              ),
+            ),
+          ),
+        ),
+    );
+    const comment = rec.intents.find((i) => i.kind === "comment")?.payload as {
+      marker: string;
+      body: string;
+    };
+    expect(comment.marker).toBe(NEUTRAL_PR_REVIEW_MARKER);
+    expect(comment.body.startsWith("## Review: ")).toBe(true);
+    expect(comment.body).not.toMatch(/FlareDispatch|flare-dispatch/);
+    // Without an `OutputSignature`, the composed control plane's text stays signed (FD-AGT-053).
+    expect(reviewComment("approve", [], "trivial")).toContain("## FlareDispatch review: approve");
+  });
 
   it("[FD-AGT-101] reads retrieved passages for the changed paths into every reviewer's prompt", async () => {
     const { rec, queries } = await withRetrieval(

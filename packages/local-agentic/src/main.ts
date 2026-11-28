@@ -4,10 +4,10 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { Cause, Effect, Exit, Schema } from "effect";
-import { applyWrites, describeWrite, planWrites, type Write } from "./applier.ts";
-import { githubApiLayer, resolveToken } from "./github.ts";
+import { applyWrites, planWrites, previewWrites, type ApplyFailed } from "./applier.ts";
+import { githubApiLayer, resolveToken, type GithubApi, type GithubFailed } from "./github.ts";
 import { LocalIntent } from "./intents.ts";
-import { LocalProcessLive } from "./process.ts";
+import { LocalProcessLive, type LocalProcess } from "./process.ts";
 import {
   isLocalRecipe,
   LOCAL_RECIPES,
@@ -145,8 +145,8 @@ export const report = (
     LocalExecution,
     "executionId" | "recipe" | "repository" | "dir" | "result" | "intents"
   >,
-  writes: readonly Write[],
-  applied: readonly { readonly write: string; readonly outcome: string }[] | undefined,
+  writes: readonly { readonly write: string; readonly outcome: string }[],
+  applied: boolean,
 ) =>
   [
     `${execution.recipe} on ${execution.repository}: ${verdictText(execution.result)}`,
@@ -155,12 +155,10 @@ export const report = (
     `intents (${execution.intents.length}):`,
     ...execution.intents.map((i) => `  ${i.key} ${i.kind} ${JSON.stringify(i.payload)}`),
     "",
-    applied === undefined
-      ? `writes (${writes.length}), not applied; rerun with --apply or run \`fd local apply ${execution.executionId}\`:`
-      : `writes (${applied.length}), applied:`,
-    ...(applied === undefined
-      ? writes.map((w) => `  ${describeWrite(w)}`)
-      : applied.map((a) => `  ${a.write}: ${a.outcome}`)),
+    applied
+      ? `writes (${writes.length}), applied:`
+      : `writes (${writes.length}), not applied; rerun with --apply or run \`fd local apply ${execution.executionId}\`:`,
+    ...writes.map((w) => `  ${w.write}${w.outcome === "" ? "" : `: ${w.outcome}`}`),
   ].join("\n");
 
 const ExecutionFile = Schema.Struct({
@@ -221,13 +219,15 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
       yield* err(`not applying: the verdict is ${verdictText(execution.result)}`);
       return EXIT.failure;
     }
-    const applied = apply
-      ? yield* Effect.flatMap(resolveToken(env), (token) =>
-          applyWrites(writes, env).pipe(
-            Effect.provide(githubApiLayer({ token, fetch: globalThis.fetch })),
-          ),
-        )
-      : undefined;
+    // Without `--apply`, each write is previewed with reads alone: what it would update or create.
+    const writing: Effect.Effect<
+      readonly { readonly write: string; readonly outcome: string }[],
+      ApplyFailed | GithubFailed,
+      GithubApi | LocalProcess
+    > = apply ? applyWrites(writes, env) : previewWrites(writes);
+    const outcomes = yield* Effect.flatMap(resolveToken(env), (token) =>
+      writing.pipe(Effect.provide(githubApiLayer({ token, fetch: globalThis.fetch }))),
+    );
     yield* out(
       parsed.json
         ? JSON.stringify({
@@ -236,10 +236,10 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
             repository: execution.repository,
             result: execution.result,
             intents: execution.intents,
-            writes: writes.map(describeWrite),
-            ...(applied === undefined ? {} : { applied }),
+            writes: outcomes,
+            applied: apply,
           })
-        : report(execution as LocalExecution, writes, applied),
+        : report(execution as LocalExecution, outcomes, apply),
     );
     return parsed._tag === "apply" ? EXIT.ok : exitOf(execution.result);
   }).pipe(

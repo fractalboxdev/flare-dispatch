@@ -4,7 +4,11 @@ import { LOCAL_AGENTIC_CATALOG } from "./catalog.ts";
 import { fakeServices, payload, recorder } from "./fakes.test-support.ts";
 import {
   checkCommands,
+  commitHeader,
+  commitScope,
   commitType,
+  MAX_HEADER,
+  requirementsAdded,
   issueBranch,
   IssueRead,
   IssueWorkspaces,
@@ -39,11 +43,16 @@ interface Script {
   readonly changed?: readonly string[];
   readonly failing?: string;
   readonly stage?: "refuse";
+  readonly input?: Record<string, unknown>;
+  readonly diff?: string;
+  readonly describe?: string;
 }
 
 const run = (script: Script = {}) => {
   const rec = recorder();
+  const prefixes: string[] = [];
   const log = {
+    prefixes,
     opened: [] as { name: string; branch: string }[],
     prompts: [] as string[],
     commands: [] as string[],
@@ -57,6 +66,7 @@ const run = (script: Script = {}) => {
           ? Effect.fail(new WorkspaceFailed({ detail: "wt add exited 128" }))
           : Effect.sync(() => {
               log.opened.push({ name: input.name, branch: input.branch });
+              prefixes.push(input.branchPrefix);
               return {
                 dir: "/w",
                 baseCommit: "b".repeat(40),
@@ -75,6 +85,7 @@ const run = (script: Script = {}) => {
                     };
                   }),
                 changedPaths: () => Effect.succeed(script.changed ?? ["packages/x/src/a.ts"]),
+                diff: () => Effect.succeed(script.diff ?? "+++ b/packages/x/src/a.ts\n+export const a = 1;\n"),
                 read: (path: string) =>
                   Effect.succeed(
                     path === "package.json" ? PACKAGE : path === "pnpm-lock.yaml" ? "lock" : null,
@@ -88,7 +99,7 @@ const run = (script: Script = {}) => {
                     : Effect.sync(() => {
                         log.staged.push(input);
                         return {
-                          branch: issueBranch(7),
+                          branch: issueBranch(7, "issue-"),
                           baseBranch: "main",
                           baseCommit: "b".repeat(40),
                           message: input.message,
@@ -102,24 +113,95 @@ const run = (script: Script = {}) => {
   );
   return Effect.runPromise(
     issuePrRun.workflow
-      .execute(payload("issue-pr", { repo, issue: 7 }))
+      .execute(payload("issue-pr", { repo, issue: 7, ...script.input }))
       .pipe(
         Effect.provide(
-          Layer.provideMerge(issuePrRun.layer, Layer.merge(fakeServices(rec), services)),
+          Layer.provideMerge(
+            issuePrRun.layer,
+            Layer.merge(
+              fakeServices(rec, {
+                model: () =>
+                  script.describe ??
+                  JSON.stringify({
+                    groups: [{ group: "packages/x", summary: "Adds the sandbox constant to `a.ts`." }],
+                  }),
+              }),
+              services,
+            ),
+          ),
         ),
       ),
-  ).then((result) => ({ result, log }));
+  ).then((result) => ({ result, log, rec }));
 };
 
 describe("issue-pr", () => {
-  it("[FD-AGT-098] opens a worktree named for the issue on flare-dispatch/issue-<n>, runs the edit loop there, and stages a draft pull request that closes the issue", async () => {
+  it("[FD-AGT-098] opens a worktree named for the issue on issue-<n>, runs the edit loop there, and stages a draft pull request that closes the issue", async () => {
     const { result, log } = await run();
     expect(result).toEqual({ _tag: "success" });
-    expect(log.opened).toEqual([{ name: "issue-7", branch: "flare-dispatch/issue-7" }]);
+    expect(log.opened).toEqual([{ name: "issue-7", branch: "issue-7" }]);
+    expect(log.prefixes).toEqual(["issue-"]);
     expect(log.prompts[0]).toContain("#7: Add the windows process sandbox.");
-    expect(log.staged[0]?.message).toBe("feat: add the windows process sandbox\n\nCloses #7.");
+    expect(log.staged[0]?.message).toBe("feat(x): add the windows process sandbox\n\nCloses #7.");
+    expect(log.staged[0]?.pr.title).toBe("feat(x): add the windows process sandbox");
     expect(log.staged[0]?.pr.draft).toBe(true);
-    expect(log.staged[0]?.pr.body).toContain("Closes #7.");
+  });
+
+  it("[FD-AGT-098] takes the branch prefix from the input", async () => {
+    const { log } = await run({ input: { branchPrefix: "fix/issue-" } });
+    expect(log.opened[0]?.branch).toBe("fix/issue-7");
+    expect(log.prefixes).toEqual(["fix/issue-"]);
+  });
+
+  it("[FD-AGT-104] describes each changed unit from one transform call, lists the requirement IDs added and the checks run, and names no tool", async () => {
+    const diff = [
+      "+++ b/specs/hosts.md",
+      "+- **MAMEKO-HOST-090** · phase 1 · `V-UNIT` — new",
+      "-- **MAMEKO-HOST-012** · phase 0 · `V-UNIT` — old",
+      "+- **MAMEKO-HOST-012** · phase 0 · `V-UNIT` — reworded",
+    ].join("\n");
+    const { log, rec } = await run({
+      changed: ["packages/x/src/a.ts", "specs/hosts.md"],
+      diff,
+      describe: JSON.stringify({
+        groups: [
+          { group: "packages/x", summary: "Adds the sandbox constant." },
+          { group: "specs", summary: "Specifies the sandbox in `hosts.md`. @someone" },
+          { group: "elsewhere", summary: "ignored" },
+        ],
+      }),
+    });
+    const describe = rec.modelCalls.find((c) => c.callSite === "describe");
+    expect(describe?.tier).toBe("transform");
+    const body = log.staged[0]?.pr.body ?? "";
+    expect(log.staged[0]?.pr.title).toBe("feat(x, specs): add the windows process sandbox");
+    expect(body.startsWith("Closes #7.")).toBe(true);
+    expect(body).toContain("- `packages/x` (`packages/x/src/a.ts`): Adds the sandbox constant.");
+    expect(body).toContain("- `specs` (`specs/hosts.md`): Specifies the sandbox in `hosts.md`. `@someone`");
+    expect(body).not.toContain("ignored");
+    expect(body).toContain("Requirements added: `MAMEKO-HOST-090`.");
+    expect(body).toContain("- `pnpm lint`");
+    expect(body).not.toMatch(/coding agent|FlareDispatch|flare-dispatch/i);
+  });
+
+  it("[FD-AGT-104] lists each unit's files alone when the description call fails", async () => {
+    const { result, log } = await run({ describe: "not json" });
+    expect(result).toEqual({ _tag: "success" });
+    expect(log.staged[0]?.pr.body).toContain("- `packages/x` (`packages/x/src/a.ts`)\n");
+  });
+
+  it("[FD-AGT-104] writes a whole conventional header and cuts a long one at a word boundary", () => {
+    expect(commitScope(["packages/kernel/a.ts", "crates/kernel/b.rs", "specs/a.md"])).toBe("(kernel, specs)");
+    expect(commitScope(["README.md"])).toBe("");
+    expect(commitScope(["a/x", "b/x", "c/x", "d/x", "e/x"])).toBe("");
+    expect(commitType([], ["specs/a.md", "README.md"])).toBe("docs");
+    const long =
+      "Back the portal's QoS control-state tile with the qos_control and alarm record reads in the admin portal's QoS view";
+    const header = commitHeader("feat", "(portal)", long);
+    expect(header.length).toBeLessThanOrEqual(MAX_HEADER);
+    expect(long.toLowerCase()).toContain(header.slice("feat(portal): ".length).toLowerCase());
+    expect(long.split(" ").map((w) => w.toLowerCase())).toContain(header.split(" ").at(-1)?.toLowerCase());
+    expect(commitHeader("fix", "", "Short title.")).toBe("fix: short title");
+    expect(requirementsAdded("+**A-B-001** x\n-**A-B-002**\n+**A-B-002**")).toEqual(["A-B-001"]);
   });
 
   it("[FD-AGT-100] runs an install, then the lint, typecheck and test scripts, and rust:check only when crates/ changed", async () => {
@@ -173,10 +255,11 @@ describe("issue-pr", () => {
     expect(commitType(["enhancement"])).toBe("feat");
   });
 
-  it("is a local recipe declaring the edit loop and pr.propose under the flare-dispatch/ branch prefix", () => {
+  it("is a local recipe declaring the edit loop, the description call, pr.propose and the issue- branch prefix", () => {
     const entry = LOCAL_AGENTIC_CATALOG["issue-pr"];
     expect(entry?.declaration.intentKinds).toEqual(["pr.propose"]);
-    expect(entry?.declaration.writeback?.branch.startsWith("flare-dispatch/")).toBe(true);
+    expect(entry?.declaration.callSites.map((c) => c.name)).toEqual(["edit-loop", "describe"]);
+    expect(entry?.declaration.writeback?.branchPrefix).toBe("issue-");
     expect(entry?.declaration.dataClasses).toEqual({
       privateData: true,
       untrustedInput: true,

@@ -1,7 +1,7 @@
 // The local applier: one local execution's intents as GitHub writes made with the operator's token (specs/interfaces.md
 // § `fd local`). `planWrites` maps the intents to writes without any call, so a run without `--apply` prints exactly what
 // `--apply` would write; `applyWrites` makes them in order.
-import { PR_REVIEW_MARKER } from "@fractalboxdev/flare-dispatch-agentic";
+import { NEUTRAL_PR_REVIEW_MARKER, PR_REVIEW_MARKER } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Match, Schema } from "effect";
 import { GithubApi, gitTokenEnv, httpsRemote, type GithubFailed } from "./github.ts";
 import type { LocalIntent } from "./intents.ts";
@@ -46,7 +46,7 @@ const AnnotationsPayload = Schema.Struct({
 export const LocalPrPropose = Schema.Struct({
   repo: Repo,
   worktree: Schema.String,
-  branch: Schema.String.check(Schema.isPattern(/^flare-dispatch\//)),
+  branch: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/)),
   base: Schema.String,
   head: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/)),
   title: Schema.String,
@@ -98,6 +98,7 @@ export type Write =
     }
   | {
       readonly _tag: "Review";
+      readonly marker: string;
       readonly repository: string;
       readonly pull: number;
       readonly commitId: string | undefined;
@@ -165,14 +166,21 @@ export const planWrites = (recipe: string, repository: string, intents: readonly
         ),
         Match.when("comment", () =>
           Effect.map(decode(CommentPayload, intent), (p): Write[] =>
-            recipe === "pr-review" && p.marker === PR_REVIEW_MARKER
+            recipe === "pr-review" && p.marker !== undefined && isPrReviewMarker(p.marker)
               ? [
                   {
                     _tag: "Review",
+                    marker: p.marker,
                     repository: repositoryOf(p.repo, repository),
                     pull: p.issue_number,
                     commitId: review?.head_sha,
-                    body: `${p.body}${review === undefined ? "" : annotationsSection(review)}`,
+                    body: [
+                      p.body,
+                      review === undefined ? "" : annotationsSection(review),
+                      review === undefined
+                        ? ""
+                        : `\n\nReviewed at \`${review.head_sha.slice(0, 7)}\`.`,
+                    ].join(""),
                   },
                 ]
               : [
@@ -245,6 +253,10 @@ export const planWrites = (recipe: string, repository: string, intents: readonly
     return writes;
   });
 
+/** The markers of `pr-review`'s one review: the signed one and the neutral one `fd local` posts. */
+export const isPrReviewMarker = (marker: string) =>
+  marker === PR_REVIEW_MARKER || marker === NEUTRAL_PR_REVIEW_MARKER;
+
 /** One write as a line of the plan. */
 export const describeWrite = (w: Write): string =>
   Match.value(w).pipe(
@@ -274,11 +286,13 @@ const failed = (w: Write) => (e: GithubFailed) =>
     detail: `${e.method} ${e.path} answered ${e.status}: ${e.detail}`,
   });
 
-const Comments = Schema.Array(
+const Marked = Schema.Array(
   Schema.Struct({
     id: Schema.Number,
     body: Schema.NullOr(Schema.String),
     user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+    html_url: Schema.optionalKey(Schema.String),
+    commit_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
 const Issues = Schema.Array(
@@ -298,187 +312,236 @@ const markersIn = (body: string) => body.match(/<!--[\s\S]*?-->/g) ?? [];
 /** Pages of 100 a marker search reads before it stops. */
 const MARKER_PAGES = 10;
 
+/** The token user's login. */
+const tokenUser = Effect.gen(function* () {
+  const github = yield* GithubApi;
+  const r = yield* github.request("GET", "/user");
+  return String((r.body as { login?: unknown } | null)?.login ?? "");
+});
+
+/**
+ * The token user's comment or review on one issue or pull request that carries `marker`, read page by page from
+ * `path`; undefined when there is none.
+ */
+const findMarked = (path: string, marker: string) =>
+  Effect.gen(function* () {
+    const github = yield* GithubApi;
+    const me = yield* tokenUser;
+    for (let page = 1; page <= MARKER_PAGES; page++) {
+      const r = yield* github.request("GET", `${path}?per_page=100&page=${page}`);
+      const items = Schema.decodeUnknownSync(Marked)(r.body);
+      const mine = items.find((c) => c.user?.login === me && c.body?.includes(marker) === true);
+      if (mine !== undefined) return mine;
+      if (items.length < 100) break;
+    }
+    return undefined;
+  });
+
+/** The open issue whose body carries one of `markers`; undefined when there is none. */
+const findIssueWithMarker = (repository: string, markers: readonly string[]) =>
+  Effect.gen(function* () {
+    const github = yield* GithubApi;
+    if (markers.length === 0) return undefined;
+    for (let page = 1; page <= MARKER_PAGES; page++) {
+      const r = yield* github.request(
+        "GET",
+        `/repos/${repository}/issues?state=open&per_page=100&page=${page}`,
+      );
+      const issues = Schema.decodeUnknownSync(Issues)(r.body);
+      const found = issues.find(
+        (i) => i.pull_request === undefined && markers.some((m) => i.body?.includes(m)),
+      );
+      if (found !== undefined) return found;
+      if (issues.length < 100) break;
+    }
+    return undefined;
+  });
+
+const withMarker = (body: string, marker: string | undefined) =>
+  marker === undefined || body.includes(marker) ? body : `${body}\n\n${marker}`;
+
+const commentsPath = (x: { readonly repository: string; readonly issue: number }) =>
+  `/repos/${x.repository}/issues/${x.issue}/comments`;
+const reviewsPath = (x: { readonly repository: string; readonly pull: number }) =>
+  `/repos/${x.repository}/pulls/${x.pull}/reviews`;
+
+/**
+ * What a write would do, read from GitHub without writing: the comment or review its marker would update, the open
+ * issue that already carries its marker. A run without `--apply` prints it beside the plan.
+ */
+export const previewWrite = (w: Write) =>
+  Match.value(w).pipe(
+    Match.tags({
+      Comment: (x) =>
+        x.marker === undefined
+          ? Effect.succeed("creates a comment")
+          : Effect.map(findMarked(commentsPath(x), x.marker), (c) =>
+              c === undefined ? "creates a comment" : `updates comment ${c.id} in place`,
+            ),
+      Review: (x) =>
+        Effect.map(findMarked(reviewsPath(x), x.marker), (r) =>
+          r === undefined
+            ? "posts a new review"
+            : `updates review ${r.id}${r.commit_id === undefined || r.commit_id === null ? "" : ` (at ${r.commit_id.slice(0, 7)})`} in place`,
+        ),
+      CreateIssue: (x) =>
+        Effect.map(findIssueWithMarker(x.repository, markersIn(x.body)), (i) =>
+          i === undefined ? "opens a new issue" : `exists ${i.html_url}`,
+        ),
+    }),
+    Match.orElse(() => Effect.succeed("")),
+  );
+
 /** One write applied; the answer says what it wrote or found. */
 export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
     const github = yield* GithubApi;
     const processes = yield* LocalProcess;
     const fail = failed(w);
-    return yield* Match.value(w).pipe(
-      Match.tagsExhaustive({
-        Labels: (x) =>
-          Effect.gen(function* () {
-            if (x.add.length > 0)
-              yield* github
-                .request("POST", `/repos/${x.repository}/issues/${x.issue}/labels`, {
+    return yield* Match.value(w)
+      .pipe(
+        Match.tagsExhaustive({
+          Labels: (x) =>
+            Effect.gen(function* () {
+              if (x.add.length > 0)
+                yield* github.request("POST", `/repos/${x.repository}/issues/${x.issue}/labels`, {
                   labels: x.add,
-                })
-                .pipe(Effect.mapError(fail));
-            for (const l of x.remove)
+                });
+              for (const l of x.remove)
+                yield* github
+                  .request(
+                    "DELETE",
+                    `/repos/${x.repository}/issues/${x.issue}/labels/${encodeURIComponent(l)}`,
+                  )
+                  .pipe(
+                    Effect.catchTag("GithubFailed", (e) =>
+                      e.status === 404 ? Effect.void : Effect.fail(e),
+                    ),
+                  );
+              return "labelled";
+            }),
+          Comment: (x) =>
+            Effect.gen(function* () {
+              const body = withMarker(x.body, x.marker);
+              const earlier =
+                x.marker === undefined ? undefined : yield* findMarked(commentsPath(x), x.marker);
+              if (earlier !== undefined) {
+                const u = yield* github.request(
+                  "PATCH",
+                  `/repos/${x.repository}/issues/comments/${earlier.id}`,
+                  { body },
+                );
+                return `updated ${urlOf(u.body)}`;
+              }
+              const c = yield* github.request("POST", commentsPath(x), { body });
+              return `commented ${urlOf(c.body)}`;
+            }),
+          CloseIssue: (x) =>
+            Effect.gen(function* () {
+              const reason = x.duplicateOf === undefined ? "completed" : "duplicate";
               yield* github
-                .request(
-                  "DELETE",
-                  `/repos/${x.repository}/issues/${x.issue}/labels/${encodeURIComponent(l)}`,
-                )
+                .request("PATCH", `/repos/${x.repository}/issues/${x.issue}`, {
+                  state: "closed",
+                  state_reason: reason,
+                })
                 .pipe(
                   Effect.catchTag("GithubFailed", (e) =>
-                    e.status === 404 ? Effect.void : Effect.fail(fail(e)),
+                    e.status === 422 && reason === "duplicate"
+                      ? github.request("PATCH", `/repos/${x.repository}/issues/${x.issue}`, {
+                          state: "closed",
+                          state_reason: "not_planned",
+                        })
+                      : Effect.fail(e),
                   ),
                 );
-            return "labelled";
-          }),
-        Comment: (x) =>
-          Effect.gen(function* () {
-            const body =
-              x.marker === undefined || x.body.includes(x.marker)
-                ? x.body
-                : `${x.body}\n\n${x.marker}`;
-            if (x.marker !== undefined) {
-              const me = String(
-                (
-                  (yield* github.request("GET", "/user").pipe(Effect.mapError(fail))).body as {
-                    login?: unknown;
-                  }
-                ).login ?? "",
-              );
-              for (let page = 1; page <= MARKER_PAGES; page++) {
-                const r = yield* github
-                  .request(
-                    "GET",
-                    `/repos/${x.repository}/issues/${x.issue}/comments?per_page=100&page=${page}`,
-                  )
-                  .pipe(Effect.mapError(fail));
-                const comments = Schema.decodeUnknownSync(Comments)(r.body);
-                const mine = comments.find(
-                  (c) => c.user?.login === me && c.body?.includes(x.marker as string),
-                );
-                if (mine !== undefined) {
-                  const u = yield* github
-                    .request("PATCH", `/repos/${x.repository}/issues/comments/${mine.id}`, { body })
-                    .pipe(Effect.mapError(fail));
-                  return `updated ${urlOf(u.body)}`;
-                }
-                if (comments.length < 100) break;
-              }
-            }
-            const c = yield* github
-              .request("POST", `/repos/${x.repository}/issues/${x.issue}/comments`, { body })
-              .pipe(Effect.mapError(fail));
-            return `commented ${urlOf(c.body)}`;
-          }),
-        CloseIssue: (x) =>
-          Effect.gen(function* () {
-            const reason = x.duplicateOf === undefined ? "completed" : "duplicate";
-            yield* github
-              .request("PATCH", `/repos/${x.repository}/issues/${x.issue}`, {
-                state: "closed",
-                state_reason: reason,
-              })
-              .pipe(
-                Effect.catchTag("GithubFailed", (e) =>
-                  e.status === 422 && reason === "duplicate"
-                    ? github.request("PATCH", `/repos/${x.repository}/issues/${x.issue}`, {
-                        state: "closed",
-                        state_reason: "not_planned",
-                      })
-                    : Effect.fail(e),
-                ),
-                Effect.mapError(fail),
-              );
-            return "closed";
-          }),
-        CreateIssue: (x) =>
-          Effect.gen(function* () {
-            const markers = markersIn(x.body);
-            if (markers.length > 0)
-              for (let page = 1; page <= MARKER_PAGES; page++) {
-                const r = yield* github
-                  .request(
-                    "GET",
-                    `/repos/${x.repository}/issues?state=open&per_page=100&page=${page}`,
-                  )
-                  .pipe(Effect.mapError(fail));
-                const issues = Schema.decodeUnknownSync(Issues)(r.body);
-                const found = issues.find(
-                  (i) => i.pull_request === undefined && markers.some((m) => i.body?.includes(m)),
-                );
-                if (found !== undefined) return `exists ${found.html_url}`;
-                if (issues.length < 100) break;
-              }
-            const c = yield* github
-              .request("POST", `/repos/${x.repository}/issues`, {
+              return "closed";
+            }),
+          CreateIssue: (x) =>
+            Effect.gen(function* () {
+              const found = yield* findIssueWithMarker(x.repository, markersIn(x.body));
+              if (found !== undefined) return `exists ${found.html_url}`;
+              const c = yield* github.request("POST", `/repos/${x.repository}/issues`, {
                 title: x.title,
                 body: x.body,
                 labels: x.labels,
-              })
-              .pipe(Effect.mapError(fail));
-            return `opened ${urlOf(c.body)}`;
-          }),
-        ProposePr: (x) =>
-          Effect.gen(function* () {
-            const pushed = yield* processes.run(
-              "git",
-              ["push", "--force", httpsRemote(x.repository), `${x.head}:refs/heads/${x.branch}`],
-              { cwd: x.worktree, timeoutMs: 600_000, env: gitTokenEnv(env, github.token) },
-            );
-            if (pushed.exitCode !== 0)
-              return yield* new ApplyFailed({
-                write: describeWrite(x),
-                detail: `git push exited ${pushed.exitCode}: ${processDetail(pushed)}`,
               });
-            const owner = x.repository.split("/")[0] ?? "";
-            const open = Schema.decodeUnknownSync(Pulls)(
-              (yield* github
-                .request(
+              return `opened ${urlOf(c.body)}`;
+            }),
+          ProposePr: (x) =>
+            Effect.gen(function* () {
+              if (x.branch === x.base || x.branch.includes(".."))
+                return yield* new ApplyFailed({
+                  write: describeWrite(x),
+                  detail: `the branch ${x.branch} is the base branch or not a branch name`,
+                });
+              // A plain push: a branch someone else moved fails here instead of being overwritten.
+              const pushed = yield* processes.run(
+                "git",
+                ["push", httpsRemote(x.repository), `${x.head}:refs/heads/${x.branch}`],
+                { cwd: x.worktree, timeoutMs: 600_000, env: gitTokenEnv(env, github.token) },
+              );
+              if (pushed.exitCode !== 0)
+                return yield* new ApplyFailed({
+                  write: describeWrite(x),
+                  detail: `git push exited ${pushed.exitCode}: ${processDetail(pushed)}`,
+                });
+              const owner = x.repository.split("/")[0] ?? "";
+              const open = Schema.decodeUnknownSync(Pulls)(
+                (yield* github.request(
                   "GET",
                   `/repos/${x.repository}/pulls?state=open&head=${encodeURIComponent(`${owner}:${x.branch}`)}`,
-                )
-                .pipe(Effect.mapError(fail))).body,
-            );
-            const existing = open[0];
-            const pr =
-              existing !== undefined
-                ? (yield* github
-                    .request("PATCH", `/repos/${x.repository}/pulls/${existing.number}`, {
-                      title: x.title,
-                      body: x.body,
-                    })
-                    .pipe(Effect.mapError(fail))).body
-                : (yield* github
-                    .request("POST", `/repos/${x.repository}/pulls`, {
+                )).body,
+              );
+              const existing = open[0];
+              const pr =
+                existing !== undefined
+                  ? (yield* github.request(
+                      "PATCH",
+                      `/repos/${x.repository}/pulls/${existing.number}`,
+                      { title: x.title, body: x.body },
+                    )).body
+                  : (yield* github.request("POST", `/repos/${x.repository}/pulls`, {
                       title: x.title,
                       head: x.branch,
                       base: x.base,
                       body: x.body,
                       draft: x.draft,
-                    })
-                    .pipe(Effect.mapError(fail))).body;
-            const number = Number((pr as { number?: unknown }).number);
-            if (x.labels.length > 0)
-              yield* github
-                .request("POST", `/repos/${x.repository}/issues/${number}/labels`, {
+                    })).body;
+              const number = Number((pr as { number?: unknown }).number);
+              if (x.labels.length > 0)
+                yield* github.request("POST", `/repos/${x.repository}/issues/${number}/labels`, {
                   labels: x.labels,
-                })
-                .pipe(Effect.mapError(fail));
-            return `${existing === undefined ? "opened" : "updated"} ${urlOf(pr)}`;
-          }),
-        Review: (x) =>
-          Effect.gen(function* () {
-            const r = yield* github
-              .request("POST", `/repos/${x.repository}/pulls/${x.pull}/reviews`, {
+                });
+              return `${existing === undefined ? "opened" : "updated"} ${urlOf(pr)}`;
+            }),
+          Review: (x) =>
+            Effect.gen(function* () {
+              const body = withMarker(x.body, x.marker);
+              const earlier = yield* findMarked(reviewsPath(x), x.marker);
+              if (earlier !== undefined) {
+                const u = yield* github.request("PUT", `${reviewsPath(x)}/${earlier.id}`, { body });
+                return `updated ${urlOf(u.body)}`;
+              }
+              const r = yield* github.request("POST", reviewsPath(x), {
                 event: "COMMENT",
-                body: x.body,
+                body,
                 ...(x.commitId === undefined ? {} : { commit_id: x.commitId }),
-              })
-              .pipe(Effect.mapError(fail));
-            return `reviewed ${urlOf(r.body)}`;
-          }),
-      }),
-    );
+              });
+              return `reviewed ${urlOf(r.body)}`;
+            }),
+        }),
+      )
+      .pipe(Effect.catchTag("GithubFailed", (e) => Effect.fail(fail(e))));
   });
 
 /** Every write in order; the first failure stops the rest. */
 export const applyWrites = (writes: readonly Write[], env: NodeJS.ProcessEnv) =>
   Effect.forEach(writes, (w) =>
     Effect.map(applyWrite(w, env), (outcome) => ({ write: describeWrite(w), outcome })),
+  );
+
+/** Every write with what it would do, read without writing. */
+export const previewWrites = (writes: readonly Write[]) =>
+  Effect.forEach(writes, (w) =>
+    Effect.map(previewWrite(w), (outcome) => ({ write: describeWrite(w), outcome })),
   );

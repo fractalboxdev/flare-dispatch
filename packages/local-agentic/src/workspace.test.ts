@@ -96,7 +96,8 @@ describe("issue-pr's local workspace", () => {
         const ws = yield* (yield* IssueWorkspaces).open({
           repository: "o/r",
           name: "issue-7",
-          branch: "flare-dispatch/issue-7",
+          branch: "issue-7",
+          branchPrefix: "issue-",
           base: undefined,
         });
         yield* ws.edit("fix it");
@@ -109,7 +110,7 @@ describe("issue-pr's local workspace", () => {
       }).pipe(Effect.provide(layer)),
     );
     const wt = f.calls.find((c) => c.command === "wt");
-    expect(wt?.args).toEqual(["add", "issue-7", "-b", "flare-dispatch/issue-7", "origin/main"]);
+    expect(wt?.args).toEqual(["add", "issue-7", "-b", "issue-7", "origin/main"]);
     expect(wt?.options.cwd).toBe(f.checkout);
     expect(f.calls.find((c) => c.command === "claude")?.options.cwd).toBe(out.ws.dir);
     expect(out.changed).toEqual(["a.txt"]);
@@ -119,7 +120,7 @@ describe("issue-pr's local workspace", () => {
     expect(log.intents[0]).toMatchObject({
       key: "run:propose:0",
       kind: "pr.propose",
-      payload: { branch: "flare-dispatch/issue-7", base: "main", draft: true },
+      payload: { branch: "issue-7", base: "main", draft: true },
     });
     expect((log.intents[0]?.payload as { head: string } | undefined)?.head).toBe(
       git(out.ws.dir, "rev-parse", "HEAD").trim(),
@@ -144,7 +145,8 @@ describe("issue-pr's local workspace", () => {
         const ws = yield* (yield* IssueWorkspaces).open({
           repository: "o/r",
           name: "issue-8",
-          branch: "flare-dispatch/issue-8",
+          branch: "issue-8",
+          branchPrefix: "issue-",
           base: "main",
         });
         writeFileSync(join(ws.dir, "package.json"), "{}\n");
@@ -158,6 +160,39 @@ describe("issue-pr's local workspace", () => {
       "writeback: sensitive-not-opted-in",
     );
     expect(log.intents).toHaveLength(0);
+  });
+
+  it("[FD-AGT-099] gates the branch against the configured prefix", async () => {
+    const f = fixture();
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: intentLog(),
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-9",
+          branch: "issue-9",
+          branchPrefix: "fix/",
+          base: "main",
+        });
+        writeFileSync(join(ws.dir, "a.txt"), "three\n");
+        return yield* ws.stage({
+          message: "m",
+          pr: { title: "t", body: "b", draft: true, labels: [] },
+        });
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain(
+      "writeback: branch-invalid",
+    );
   });
 
   it("[FD-AGT-099] runs the edit loop with edit tools and no web tool, and keeps the GitHub token from it", () => {

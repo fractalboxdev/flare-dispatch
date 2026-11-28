@@ -7,12 +7,12 @@ pnpm fd:local run <recipe> --repo <owner/name> [--input <json>] [--apply]
 pnpm fd:local apply <execution id>
 ```
 
-| Recipe          | Needs                                               | Writes with `--apply`                              |
-| --------------- | --------------------------------------------------- | -------------------------------------------------- |
-| `triage-issues` | a context store, or GitHub's issue list             | labels, templated comments, duplicate closes       |
-| `next-steps`    | a context store                                     | at most two issues labelled `triage:next-step`     |
-| `issue-pr`      | `--input '{"issue":<n>}'`, the canonical checkout   | a draft pull request on `flare-dispatch/issue-<n>` |
-| `pr-review`     | `--input '{"number":<pr>}'`, the canonical checkout | one `COMMENT` review                               |
+| Recipe          | Needs                                               | Writes with `--apply`                                                                          |
+| --------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `triage-issues` | a context store, or GitHub's issue list             | labels, templated comments, duplicate closes                                                   |
+| `next-steps`    | a context store                                     | at most two issues labelled `triage:next-step`                                                 |
+| `issue-pr`      | `--input '{"issue":<n>}'`, the canonical checkout   | a draft pull request on `issue-<n>`, or `<branchPrefix><n>` with `"branchPrefix"` in the input |
+| `pr-review`     | `--input '{"number":<pr>}'`, the canonical checkout | one `COMMENT` review, updated in place on a later run                                          |
 
 | Setting                                      | Flag          | Variable                                  |
 | -------------------------------------------- | ------------- | ----------------------------------------- |

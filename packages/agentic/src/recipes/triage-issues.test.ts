@@ -11,6 +11,9 @@ import {
   githubIssuesReadLayer,
   IssuesRead,
   NEEDS_REPRO_COMMENT,
+  needsReproComment,
+  NEUTRAL_TRIAGE_ISSUES_MARKER,
+  triageIntents,
   parseClassification,
   MAX_OPEN_ISSUES,
   TRIAGE_ISSUES_MARKER,
@@ -234,6 +237,21 @@ describe("triage-issues", () => {
         payload: { repo, issue_number: 1, add: ["triage:needs-human"] },
       },
     ]);
+  });
+
+  it("[FD-IFC-113] writes unsigned comments where the output is unsigned: a neutral marker and no footer", () => {
+    const intents = [
+      ...triageIntents(repo, issue(1), { verdict: "duplicate", original: 2 }, false),
+      ...triageIntents(repo, issue(3), { verdict: "needs-repro" }, false),
+    ].filter((i) => i.kind === "comment");
+    expect(intents).toHaveLength(2);
+    for (const i of intents) {
+      const p = i.payload as { marker: string; body: string };
+      expect(p.marker).toBe(NEUTRAL_TRIAGE_ISSUES_MARKER);
+      expect(p.body).not.toMatch(/FlareDispatch|flare-dispatch|Posted by/);
+    }
+    expect(needsReproComment(true)).toBe(NEEDS_REPRO_COMMENT);
+    expect(duplicateComment(2)).toContain("_Posted by FlareDispatch `triage-issues`._");
   });
 
   it("[FD-AGT-076] builds every comment from a template, taking only the verdict and the original's number from the model", async () => {
