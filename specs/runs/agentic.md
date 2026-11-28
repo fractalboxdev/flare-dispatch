@@ -160,14 +160,14 @@ Two recipes ship in a local catalogue beside the eight: `fd local run` ([../inte
 | Recipe | Input | Default class | Model calls | Output |
 | --- | --- | --- | --- | --- |
 | `next-steps` | The repository; `maxItems` 1 or 2 | `batch` | `judgment` proposal | At most two issues labelled `triage:next-step` |
-| `issue-pr` | The repository and one issue number; `baseBranch` | `batch` | `judgment` edit loop | A draft pull request on `flare-dispatch/issue-<n>` that closes the issue |
+| `issue-pr` | The repository and one issue number; `baseBranch`; `branchPrefix`, `issue-` by default | `batch` | `judgment` edit loop, `transform` description | A draft pull request on `<branchPrefix><n>` that closes the issue |
 
 The context store is a contextful project whose tables hold the repository's issues (`issues_<owner>_<name>`), its default-branch commits (`github_commits_<owner>_<name>`) and its spec documents split by section (`specs_documents`). `fd local` reads it in two ways:
 
 - SQL through `contextful query --json`, run in the project directory with no credential: the open issues, the roadmap (`specs/roadmap.md`), the `TODO(<owner>):` lines of every spec section, the recent commits, the spec paths and which requirement IDs the specs name;
 - ranked retrieval through the `corpus.retrieve` tool of `contextful mcp`, with the project's read token, over the specs and commits tables: `pr-review`'s `retrieval` call site and `next-steps`' grounding.
 
-`issue-pr`'s workspace is a worktree of the canonical checkout made by `wt add issue-<n> -b flare-dispatch/issue-<n> origin/<base>`, so it lands under the operator's worktree root and never inside the checkout. Its edit loop is headless Claude Code with file-edit tools and the repository's check commands, or `codex exec` sandboxed to the worktree; neither has a web tool or the GitHub token.
+`issue-pr`'s workspace is a worktree of the canonical checkout made by `wt add issue-<n> -b <branchPrefix><n> origin/<base>`, so it lands under the operator's worktree root and never inside the checkout. Its edit loop is headless Claude Code with file-edit tools and the repository's check commands, or `codex exec` sandboxed to the worktree; neither has a web tool or the GitHub token.
 
 ## Requirements
 
@@ -208,7 +208,7 @@ The context store is a contextful project whose tables hold the repository's iss
 - **FD-AGT-025** · phase 0 · `V-UNIT` — If a manifest has more entries than `maxFiles`, default 200, then the staged-write gate must reject it with reason `too-many-files`.
 - **FD-AGT-026** · phase 0 · `V-UNIT` — If a manifest's blobs total more than `maxBytes`, default 5 MiB, then the staged-write gate must reject it with reason `too-large`.
 - **FD-AGT-027** · phase 0 · `V-UNIT` — If an entry's mode is not `100644` or `100755`, then the staged-write gate must reject it with reason `mode-invalid`.
-- **FD-AGT-028** · phase 0 · `V-UNIT` — If the manifest's branch does not start with `flare-dispatch/`, the prefix the drain enforces ([../github-output.md](../github-output.md) FD-GH-082), then the staged-write gate must reject it with reason `branch-invalid`.
+- **FD-AGT-028** · phase 0 · `V-UNIT` — If the manifest's branch does not start with the `writeback` block's `branchPrefix`, or with `flare-dispatch/`, the prefix the drain enforces ([../github-output.md](../github-output.md) FD-GH-082), where the block names none, then the staged-write gate must reject it with reason `branch-invalid`.
 
 ### Secret and URL scan
 
@@ -337,8 +337,9 @@ A `release-notes` execution either proposes a release or publishes an approved o
 
 ### `issue-pr`
 
-- **FD-AGT-098** · phase 2 · `V-UNIT` — `issue-pr` must read its issue from GitHub at the start of the execution, conclude `skipped` with `not-applicable: issue-closed` for a closed issue, run the edit loop in a new worktree on the branch `flare-dispatch/issue-<n>` from the base branch, and stage a draft pull request whose body closes the issue; an edit loop that does not start fails the run `infra: edit loop unavailable`, and an empty change fails it `no-fix`.
+- **FD-AGT-098** · phase 2 · `V-UNIT` — `issue-pr` must read its issue from GitHub at the start of the execution, conclude `skipped` with `not-applicable: issue-closed` for a closed issue, run the edit loop in a new worktree on the branch `<branchPrefix><n>` from the base branch, `issue-<n>` where the input names no prefix, and stage a draft pull request whose body closes the issue; an edit loop that does not start fails the run `infra: edit loop unavailable`, and an empty change fails it `no-fix`.
 - **FD-AGT-099** · phase 2 · `V-UNIT` — On `fd local`, `issue-pr` must make its worktree with `wt add` from the canonical checkout, and must run `stagedWriteGate` on the staged write, as model-authored and with its `writeback` block, before it commits the worktree on the branch; a refused staged write fails the run with the gate's reason and commits nothing.
+- **FD-AGT-104** · phase 2 · `V-UNIT` — `issue-pr` must head its commit and pull request `<type>(<scopes>): <summary>`, with the type `docs` for a Markdown-only change, `fix` for an issue labelled as a bug and `feat` otherwise, one scope per changed unit up to 4, and the issue title as the summary, cut at a word boundary only when the header exceeds 100 characters; its body must hold `Closes #<n>`, one line per changed unit with its files and a sentence from one `transform` call over the diff, the requirement IDs the diff adds and the checks that passed, and no text that names the tool or the process that produced the change.
 - **FD-AGT-100** · phase 2 · `V-UNIT` — `issue-pr` must run the repository's install, then each of its `lint`, `typecheck` and `test` package scripts, then `rust:check` where the repository defines it and the change touches `crates/`, in the worktree after the edit loop, and must fail the run `verify: <command> exited <code>` and stage nothing when one exits non-zero.
 
 ### Context store
