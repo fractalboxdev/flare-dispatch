@@ -133,6 +133,27 @@ const prReviewPullNumber = (inputs: unknown): number | null =>
   });
 
 /**
+ * A repository-scoped agentic recipe on its schedule (FD-AGT-095): one execution for the manifest's repository, whose
+ * base branch, where its input names one, is the branch the tick pinned the execution to (FD-INT-052). Its manifest
+ * entry takes no parameters, and a dispatch decodes its own inputs.
+ */
+const scheduledRepoDecoder =
+  (withBaseBranch: boolean): RequestDecoder =>
+  (event) =>
+    Match.value(event).pipe(
+      Match.tag("cron", (c) => {
+        const slash = c.repo.indexOf("/");
+        const repo = { owner: c.repo.slice(0, slash), name: c.repo.slice(slash + 1) };
+        return Option.some(withBaseBranch ? { repo, baseBranch: c.branch } : { repo });
+      }),
+      Match.orElse(() => Option.none()),
+    );
+
+/** The repository-scoped recipes the tick starts on a manifest entry's schedules (FD-AGT-095). */
+const scheduledRepoRecipe = (withBaseBranch: boolean): ManifestRecipe =>
+  recipe(Schema.Unknown, () => scheduledRepoDecoder(withBaseBranch));
+
+/**
  * `improve-pr` on its schedule: one execution for the entry's dimension, whose pull request targets the branch the
  * tick pinned the execution to (FD-AGT-060, FD-INT-052).
  */
@@ -197,6 +218,10 @@ const MANIFEST_RECIPES: Readonly<Record<string, ManifestRecipe>> = {
     sourceBase: prReviewSourceBase,
   },
   "improve-pr": recipe(ImprovePrParams, improvePrDecoder),
+  "triage-issues": scheduledRepoRecipe(false),
+  "triage-prs": scheduledRepoRecipe(true),
+  "spec-drift-pr": scheduledRepoRecipe(true),
+  "ci-triage-pr": scheduledRepoRecipe(true),
 };
 
 /**

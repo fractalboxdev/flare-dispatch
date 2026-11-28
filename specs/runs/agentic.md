@@ -158,6 +158,7 @@ flowchart LR
 ### Declaration and catalog
 
 - **FD-AGT-001** · phase 2 · `V-UNIT` — The run catalog must ship the agentic recipes `pr-review`, `improve-pr`, `self-heal-pr`, `spec-drift-pr`, `triage-issues`, `triage-prs`, `ci-triage-pr` and `release-notes`.
+- **FD-AGT-095** · phase 2 · `V-UNIT` — When a cron tick matches a schedule of a repo manifest entry for `triage-issues`, `triage-prs`, `spec-drift-pr` or `ci-triage-pr` that lists the `cron` trigger, intake must request one execution of that recipe for the manifest's repository, pinned to the head of the branch the schedule names, with that branch as the input's `baseBranch` where the recipe's input has one.
 - **FD-AGT-002** · phase 0 · `V-UNIT` `V-DEPLOY` — If an agentic recipe's catalogue entry omits the task tier of a model call site, its data classes or its intent kinds, then the registry validator must reject the spec at deploy.
 - **FD-AGT-003** · phase 0 · `V-UNIT` — If a run returns an intent whose kind its spec does not declare, then the control plane must apply none of that result's intents and must conclude the execution `failure` with the reason `intent: undeclared kind`.
 
