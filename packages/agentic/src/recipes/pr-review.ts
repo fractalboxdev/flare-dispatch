@@ -22,7 +22,8 @@ export const PR_REVIEW_MARKER = "<!-- flare-dispatch: pr-review -->";
 /** The marker of the unsigned review `fd local` posts (FD-IFC-113). */
 export const NEUTRAL_PR_REVIEW_MARKER = "<!-- review: pr-review -->";
 /** The review's marker: signed on the composed control plane, neutral where the output is unsigned. */
-export const prReviewMarker = (signed: boolean) => (signed ? PR_REVIEW_MARKER : NEUTRAL_PR_REVIEW_MARKER);
+export const prReviewMarker = (signed: boolean) =>
+  signed ? PR_REVIEW_MARKER : NEUTRAL_PR_REVIEW_MARKER;
 export const MAX_COMMENT_FINDINGS = 25;
 export const MAX_ANNOTATIONS = 50;
 /** The most findings the run's `report` lists, the most a `verdict.record` holds. */

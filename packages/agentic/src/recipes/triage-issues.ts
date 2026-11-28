@@ -62,7 +62,8 @@ export const triageMarker = (signed: boolean) =>
   signed ? TRIAGE_ISSUES_MARKER : NEUTRAL_TRIAGE_ISSUES_MARKER;
 
 /** The footer a signed comment ends with; an unsigned comment has none. */
-const footer = (signed: boolean) => (signed ? ["", "_Posted by FlareDispatch `triage-issues`._"] : []);
+const footer = (signed: boolean) =>
+  signed ? ["", "_Posted by FlareDispatch `triage-issues`._"] : [];
 
 export interface OpenIssue {
   readonly number: number;

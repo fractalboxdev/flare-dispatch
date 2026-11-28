@@ -247,7 +247,7 @@ export const planWrites = (
         ),
         Match.when("pr.propose", () =>
           Effect.flatMap(decode(LocalPrPropose, intent), (p) => {
-            const expected = expectedBranch(recipe, input);
+            const expected = expectedBranch(recipe, input, p.worktree);
             return expected === p.branch
               ? Effect.succeed(p)
               : Effect.fail(
@@ -297,11 +297,17 @@ export const recipeMarker = (body: string): string | undefined =>
   (body.match(/<!--[\s\S]*?-->/g) ?? []).find((m) => m.startsWith(NEXT_STEP_MARKER_PREFIX));
 
 /**
- * The branch `issue-pr`'s input names, `<branchPrefix><issue>`; null for any other recipe or an input that does not
- * decode, so `fd local apply` pushes no branch a replayed or edited journal names (FD-IFC-109).
+ * The branch `issue-pr`'s input names, `<branchPrefix><issue>` with `issue-` where it names no prefix. An execution
+ * recorded before its input was kept has none; its issue is the number of the worktree it staged in, `issue-<n>`, and
+ * its branch the default `issue-<n>`. Null for any other recipe or an input that does not decode, so `fd local apply`
+ * pushes no branch a replayed or edited journal names (FD-IFC-109).
  */
-export const expectedBranch = (recipe: string, input: unknown): string | null => {
+export const expectedBranch = (recipe: string, input: unknown, worktree: string): string | null => {
   if (recipe !== "issue-pr") return null;
+  if (input === undefined) {
+    const n = /(?:^|\/)issue-(\d+)$/.exec(worktree.replace(/\/+$/, ""))?.[1];
+    return n === undefined ? null : issueBranch(Number(n), DEFAULT_BRANCH_PREFIX);
+  }
   const decoded = Schema.decodeUnknownOption(IssuePrInput)(input);
   return decoded._tag === "None"
     ? null

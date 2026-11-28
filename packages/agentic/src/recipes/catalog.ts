@@ -229,6 +229,7 @@ export const LOCAL_AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>
       callSites: [
         { name: "edit-loop", tier: "judgment" },
         { name: "describe", tier: "transform" },
+        { name: "acceptance", tier: "judgment" },
       ],
       needsModel: true,
       dataClasses: classes(true, true, false),

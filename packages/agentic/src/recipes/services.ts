@@ -281,9 +281,10 @@ export const passagesSection = (passages: readonly RetrievedPassage[], maxChars 
  * control plane provides none, so its text stays signed (FD-AGT-053); `fd local` provides `signed: false`, so its
  * comments and reviews carry neutral headings and markers and no footer (FD-IFC-113).
  */
-export class OutputSignature extends Context.Service<OutputSignature, { readonly signed: boolean }>()(
-  "@fractalboxdev/flare-dispatch-agentic/OutputSignature",
-) {}
+export class OutputSignature extends Context.Service<
+  OutputSignature,
+  { readonly signed: boolean }
+>()("@fractalboxdev/flare-dispatch-agentic/OutputSignature") {}
 
 /** Whether the posted text is signed: true unless an `OutputSignature` says otherwise. */
 export const signedOutput: Effect.Effect<boolean> = Effect.map(

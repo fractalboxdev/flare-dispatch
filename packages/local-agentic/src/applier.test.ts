@@ -150,6 +150,38 @@ describe("the local applier's plan", () => {
     ).toBe(true);
   });
 
+  it("[FD-IFC-109] applies a journal recorded before its input was kept: the branch is the default issue-<n> of its worktree", async () => {
+    const intent = (branch: string, worktree: string): LocalIntent => ({
+      key: "run:propose:0",
+      kind: "pr.propose",
+      payload: {
+        repo,
+        worktree,
+        branch,
+        base: "main",
+        head: "c".repeat(40),
+        title: "t",
+        body: "b",
+        draft: true,
+        labels: [],
+      },
+    });
+    // The record `fd local` wrote for issue-pr #244 before it kept the input: no input, worktree issue-244.
+    expect(await planned("issue-pr", [intent("issue-244", "/home/u/wt/r/issue-244")])).toHaveLength(
+      1,
+    );
+    expect(
+      Exit.isFailure(await plan("issue-pr", [intent("issue-245", "/home/u/wt/r/issue-244")])),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(await plan("issue-pr", [intent("issue-244", "/home/u/wt/r/other")])),
+    ).toBe(true);
+    // An input without `branchPrefix` takes the default prefix.
+    expect(
+      await planned("issue-pr", [intent("issue-244", "/w")], { repo, issue: 244 }),
+    ).toHaveLength(1);
+  });
+
   it("[FD-IFC-109] plans a pr.propose only onto the branch the execution's input names", async () => {
     const payload = (branch: string) => ({
       repo,
@@ -170,8 +202,7 @@ describe("the local applier's plan", () => {
     const input = { repo, issue: 7 };
     expect(Exit.isFailure(await plan("issue-pr", [intent("-x")], input))).toBe(true);
     expect(Exit.isFailure(await plan("issue-pr", [intent("main")], input))).toBe(true);
-    // A journal with no input, or another recipe's, proposes no branch.
-    expect(Exit.isFailure(await plan("issue-pr", [intent("issue-7")]))).toBe(true);
+    // Another recipe's journal proposes no branch.
     expect(Exit.isFailure(await plan("next-steps", [intent("issue-7")], input))).toBe(true);
     expect(await planned("issue-pr", [intent("issue-7")], input)).toHaveLength(1);
     expect(

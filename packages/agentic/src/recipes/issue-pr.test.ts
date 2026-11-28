@@ -17,7 +17,7 @@ import {
   type IssueDetail,
 } from "./issue-pr.ts";
 import { issuePrRun } from "./runs.ts";
-import { StageFailed } from "./services.ts";
+import { ModelCallError, StageFailed } from "./services.ts";
 
 const repo = { owner: "o", name: "r" };
 
@@ -49,6 +49,8 @@ interface Script {
   readonly input?: Record<string, unknown>;
   readonly diff?: string;
   readonly describe?: string;
+  /** The acceptance call's answer; complete by default. */
+  readonly acceptance?: string | ModelCallError;
 }
 
 const run = (script: Script = {}) => {
@@ -96,7 +98,10 @@ const run = (script: Script = {}) => {
                     };
                   }),
                 changedPaths: () => Effect.succeed(script.changed ?? ["packages/x/src/a.ts"]),
-                diff: () => Effect.succeed(script.diff ?? "+++ b/packages/x/src/a.ts\n+export const a = 1;\n"),
+                diff: () =>
+                  Effect.succeed(
+                    script.diff ?? "+++ b/packages/x/src/a.ts\n+export const a = 1;\n",
+                  ),
                 read: (path: string) =>
                   Effect.succeed(
                     path === "package.json"
@@ -131,25 +136,27 @@ const run = (script: Script = {}) => {
     }),
   );
   return Effect.runPromise(
-    issuePrRun.workflow
-      .execute(payload("issue-pr", { repo, issue: 7, ...script.input }))
-      .pipe(
-        Effect.provide(
-          Layer.provideMerge(
-            issuePrRun.layer,
-            Layer.merge(
-              fakeServices(rec, {
-                model: () =>
-                  script.describe ??
-                  JSON.stringify({
-                    groups: [{ group: "packages/x", summary: "Adds the sandbox constant to `a.ts`." }],
-                  }),
-              }),
-              services,
-            ),
+    issuePrRun.workflow.execute(payload("issue-pr", { repo, issue: 7, ...script.input })).pipe(
+      Effect.provide(
+        Layer.provideMerge(
+          issuePrRun.layer,
+          Layer.merge(
+            fakeServices(rec, {
+              model: (request) =>
+                request.callSite === "acceptance"
+                  ? (script.acceptance ?? JSON.stringify({ complete: true, unmet: [] }))
+                  : (script.describe ??
+                    JSON.stringify({
+                      groups: [
+                        { group: "packages/x", summary: "Adds the sandbox constant to `a.ts`." },
+                      ],
+                    })),
+            }),
+            services,
           ),
         ),
       ),
+    ),
   ).then((result) => ({ result, log, rec }));
 };
 
@@ -195,11 +202,46 @@ describe("issue-pr", () => {
     expect(log.staged[0]?.pr.title).toBe("feat(x, specs): add the windows process sandbox");
     expect(body.startsWith("Closes #7.")).toBe(true);
     expect(body).toContain("- `packages/x` (`packages/x/src/a.ts`): Adds the sandbox constant.");
-    expect(body).toContain("- `specs` (`specs/hosts.md`): Specifies the sandbox in `hosts.md`. `@someone`");
+    expect(body).toContain(
+      "- `specs` (`specs/hosts.md`): Specifies the sandbox in `hosts.md`. `@someone`",
+    );
     expect(body).not.toContain("ignored");
     expect(body).toContain("Requirements added: `MAMEKO-HOST-090`.");
     expect(body).toContain("- `pnpm lint`");
     expect(body).not.toMatch(/coding agent|FlareDispatch|flare-dispatch/i);
+  });
+
+  it("[FD-AGT-105] closes the issue only when the judgment finds every criterion met, and refers to it otherwise", async () => {
+    const closed = await run();
+    expect(closed.log.staged[0]?.message.endsWith("Closes #7.")).toBe(true);
+    expect(closed.log.staged[0]?.pr.body.startsWith("Closes #7.")).toBe(true);
+    const judge = closed.rec.modelCalls.find((c) => c.callSite === "acceptance");
+    expect(judge?.tier).toBe("judgment");
+    expect(judge?.messages[1]?.content).toContain("The executor needs it.");
+
+    const partial = await run({
+      acceptance: JSON.stringify({
+        complete: false,
+        unmet: ["The measured runs on both platforms are not recorded."],
+      }),
+    });
+    const body = partial.log.staged[0]?.pr.body ?? "";
+    expect(partial.log.staged[0]?.message.endsWith("Refs #7.")).toBe(true);
+    expect(body.startsWith("Refs #7.")).toBe(true);
+    expect(body).not.toContain("Closes");
+    expect(body).toContain(
+      "## Not yet covered\n\n- The measured runs on both platforms are not recorded.",
+    );
+
+    // A judgment that is complete yet lists an unmet criterion, a failed call, or an undecodable answer closes nothing.
+    for (const acceptance of [
+      JSON.stringify({ complete: true, unmet: ["x"] }),
+      new ModelCallError({ kind: "unavailable", detail: "down" }),
+      "not json",
+    ]) {
+      const { log } = await run({ acceptance });
+      expect(log.staged[0]?.pr.body.startsWith("Refs #7.")).toBe(true);
+    }
   });
 
   it("[FD-AGT-104] lists each unit's files alone when the description call fails", async () => {
@@ -209,7 +251,9 @@ describe("issue-pr", () => {
   });
 
   it("[FD-AGT-104] writes a whole conventional header and cuts a long one at a word boundary", () => {
-    expect(commitScope(["packages/kernel/a.ts", "crates/kernel/b.rs", "specs/a.md"])).toBe("(kernel, specs)");
+    expect(commitScope(["packages/kernel/a.ts", "crates/kernel/b.rs", "specs/a.md"])).toBe(
+      "(kernel, specs)",
+    );
     expect(commitScope(["README.md"])).toBe("");
     expect(commitScope(["a/x", "b/x", "c/x", "d/x", "e/x"])).toBe("");
     expect(commitType([], ["specs/a.md", "README.md"])).toBe("docs");
@@ -218,7 +262,9 @@ describe("issue-pr", () => {
     const header = commitHeader("feat", "(portal)", long);
     expect(header.length).toBeLessThanOrEqual(MAX_HEADER);
     expect(long.toLowerCase()).toContain(header.slice("feat(portal): ".length).toLowerCase());
-    expect(long.split(" ").map((w) => w.toLowerCase())).toContain(header.split(" ").at(-1)?.toLowerCase());
+    expect(long.split(" ").map((w) => w.toLowerCase())).toContain(
+      header.split(" ").at(-1)?.toLowerCase(),
+    );
     expect(commitHeader("fix", "", "Short title.")).toBe("fix: short title");
     expect(requirementsAdded("+**A-B-001** x\n-**A-B-002**\n+**A-B-002**")).toEqual(["A-B-001"]);
   });
@@ -243,7 +289,10 @@ describe("issue-pr", () => {
   it("[FD-AGT-098] skips an issue from an untrusted author unless the operator allows it, and then runs the edit loop without a shell", async () => {
     const outsider = detail({ authorAssociation: "NONE" });
     const skipped = await run({ issue: outsider });
-    expect(skipped.result).toEqual({ _tag: "skipped", detail: "not-applicable: author-not-trusted" });
+    expect(skipped.result).toEqual({
+      _tag: "skipped",
+      detail: "not-applicable: author-not-trusted",
+    });
     expect(skipped.log.opened).toHaveLength(0);
     const allowed = await run({ issue: outsider, input: { allowUntrustedAuthor: true } });
     expect(allowed.result).toEqual({ _tag: "success" });
@@ -253,10 +302,17 @@ describe("issue-pr", () => {
   });
 
   it("[FD-AGT-099] refuses a sensitive or protected change before any check runs", async () => {
-    for (const path of ["package.json", "packages/x/CLAUDE.md", ".claude/settings.json", ".github/workflows/ci.yml"]) {
+    for (const path of [
+      "package.json",
+      "packages/x/CLAUDE.md",
+      ".claude/settings.json",
+      ".github/workflows/ci.yml",
+    ]) {
       const { result, log } = await run({ changed: ["src/a.ts", path] });
       expect(result, path).toMatchObject({ _tag: "failure" });
-      expect((result as { reason: string }).reason, path).toMatch(/^writeback: (sensitive-not-opted-in|protected-path) /);
+      expect((result as { reason: string }).reason, path).toMatch(
+        /^writeback: (sensitive-not-opted-in|protected-path) /,
+      );
       expect(log.commands, path).toEqual([]);
       expect(log.staged, path).toHaveLength(0);
     }
@@ -264,7 +320,10 @@ describe("issue-pr", () => {
 
   it("[FD-AGT-099] refuses a reused worktree that already holds a sensitive change, before the edit loop runs", async () => {
     const { result, log } = await run({ reused: true, changed: ["AGENTS.md"] });
-    expect(result).toEqual({ _tag: "failure", reason: "writeback: sensitive-not-opted-in AGENTS.md" });
+    expect(result).toEqual({
+      _tag: "failure",
+      reason: "writeback: sensitive-not-opted-in AGENTS.md",
+    });
     expect(log.prompts).toHaveLength(0);
   });
 
@@ -343,7 +402,11 @@ describe("issue-pr", () => {
   it("is a local recipe declaring the edit loop, the description call, pr.propose and the issue- branch prefix", () => {
     const entry = LOCAL_AGENTIC_CATALOG["issue-pr"];
     expect(entry?.declaration.intentKinds).toEqual(["pr.propose"]);
-    expect(entry?.declaration.callSites.map((c) => c.name)).toEqual(["edit-loop", "describe"]);
+    expect(entry?.declaration.callSites.map((c) => c.name)).toEqual([
+      "edit-loop",
+      "describe",
+      "acceptance",
+    ]);
     expect(entry?.declaration.writeback?.branchPrefix).toBe("issue-");
     expect(entry?.declaration.dataClasses).toEqual({
       privateData: true,
