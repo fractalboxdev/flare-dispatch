@@ -121,7 +121,7 @@ describe("issue-pr's local workspace", () => {
     expect(wt?.options.cwd).toBe(f.checkout);
     expect(f.calls.find((c) => c.command === "claude")?.options.cwd).toBe(out.ws.dir);
     expect(out.changed).toEqual(["a.txt"]);
-    expect(out.manifest.entries.map((e) => e.path)).toEqual(["a.txt"]);
+    expect(out.manifest.manifest.entries.map((e) => e.path)).toEqual(["a.txt"]);
     expect(git(out.ws.dir, "log", "-1", "--format=%s").trim()).toBe("fix: a");
     expect(log.intents).toHaveLength(1);
     expect(log.intents[0]).toMatchObject({
@@ -220,6 +220,62 @@ describe("issue-pr's local workspace", () => {
     expect(git(first.dir, "branch", "--show-current").trim()).toBe("issue-5");
     expect(log.intents[0]?.payload).toMatchObject({ branch: "issue-5" });
     expect(f.calls.filter((c) => c.command === "wt" && c.args[0] === "add")).toHaveLength(1);
+  });
+
+  it("[FD-AGT-107] opens revise mode on the pull request's head branch and stages on top of it", async () => {
+    const f = fixture();
+    // The pull request's head branch, one commit past main, as the remote holds it.
+    git(f.checkout, "checkout", "-q", "-b", "flare-dispatch/issue-3");
+    writeFileSync(join(f.checkout, "b.txt"), "pr\n");
+    git(f.checkout, "add", "-A");
+    git(f.checkout, "commit", "-q", "-m", "pr");
+    const headSha = git(f.checkout, "rev-parse", "HEAD").trim();
+    git(f.checkout, "update-ref", "refs/remotes/origin/flare-dispatch/issue-3", headSha);
+    git(f.checkout, "checkout", "-q", "main");
+    git(f.checkout, "branch", "-D", "flare-dispatch/issue-3");
+    const log = intentLog();
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: log,
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const open = (sha: string) =>
+      Effect.flatMap(IssueWorkspaces, (w) =>
+        w.open({
+          repository: "o/r",
+          name: "issue-3",
+          branch: "flare-dispatch/issue-3",
+          branchPrefix: "flare-dispatch/issue-3",
+          base: "main",
+          revise: { pull: 9, headSha: sha },
+        }),
+      );
+    const moved = await Effect.runPromiseExit(open("0".repeat(40)).pipe(Effect.provide(layer)));
+    expect(Exit.isFailure(moved) && JSON.stringify(moved.cause)).toContain("moved");
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* open(headSha);
+        writeFileSync(join(ws.dir, "a.txt"), "fixed\n");
+        const delta = yield* ws.changedPaths();
+        const scope = yield* ws.changedPaths(ws.mergeBase);
+        const staged = yield* ws.stage({
+          message: "fix: a",
+          pr: { title: "t", body: "b", draft: true, labels: [] },
+        });
+        return { ws, delta, scope, staged };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(out.ws.baseCommit).toBe(headSha);
+    expect(out.delta).toEqual(["a.txt"]);
+    expect(out.scope).toEqual(["a.txt", "b.txt"]);
+    expect(git(out.ws.dir, "rev-parse", "HEAD~1").trim()).toBe(headSha);
+    expect(out.staged.head).toBe(git(out.ws.dir, "rev-parse", "HEAD").trim());
+    expect(log.intents[0]?.payload).toMatchObject({ branch: "flare-dispatch/issue-3", pull: 9 });
   });
 
   it("[FD-AGT-099] gates the branch against the configured prefix", async () => {

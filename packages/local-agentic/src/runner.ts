@@ -28,6 +28,7 @@ import {
 import { githubApiLayer, resolveToken } from "./github.ts";
 import {
   githubIssueReadLayer,
+  githubRevisionReadLayer,
   githubTokenIssuesReadLayer,
   prReviewInputFor,
   reviewCheckout,
@@ -264,7 +265,13 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
             });
             return yield* executeLocally(
               run,
-              Layer.mergeAll(base, githubIssueReadLayer, workspaces, artifacts),
+              Layer.mergeAll(
+                base,
+                githubIssueReadLayer,
+                githubRevisionReadLayer,
+                workspaces,
+                artifacts,
+              ),
               dir,
               executionId,
               payloadOf({ repo: config.repo, ...config.input }),

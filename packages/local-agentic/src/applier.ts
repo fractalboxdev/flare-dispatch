@@ -60,6 +60,8 @@ export const LocalPrPropose = Schema.Struct({
   body: Schema.String,
   draft: Schema.Boolean,
   labels: Schema.Array(Schema.String),
+  /** Revise mode: the open pull request whose head branch the push extends and whose body the write updates. */
+  pull: Schema.optionalKey(Schema.Number),
 });
 
 /** One GitHub write. */
@@ -104,6 +106,8 @@ export type Write =
       readonly body: string;
       readonly draft: boolean;
       readonly labels: readonly string[];
+      /** Revise mode: the pull request whose head branch is `branch`; its body is updated and its title kept. */
+      readonly pull: number | undefined;
     }
   | {
       readonly _tag: "Review";
@@ -247,6 +251,17 @@ export const planWrites = (
         ),
         Match.when("pr.propose", () =>
           Effect.flatMap(decode(LocalPrPropose, intent), (p) => {
+            // Revise mode extends the head branch of the pull request the input names; apply checks that branch.
+            const revise = reviseOf(recipe, input);
+            if (revise !== null || p.pull !== undefined)
+              return revise !== null && p.pull === revise
+                ? Effect.succeed(p)
+                : Effect.fail(
+                    new PlanRefused({
+                      key: intent.key,
+                      detail: `the push names pull request ${p.pull ?? "none"}, the input ${revise ?? "none"}`,
+                    }),
+                  );
             const expected = expectedBranch(recipe, input, p.worktree);
             return expected === p.branch
               ? Effect.succeed(p)
@@ -272,6 +287,7 @@ export const planWrites = (
                 body: p.body,
                 draft: p.draft,
                 labels: p.labels,
+                pull: p.pull,
               },
             ]),
           ),
@@ -314,6 +330,13 @@ export const expectedBranch = (recipe: string, input: unknown, worktree: string)
     : issueBranch(decoded.value.issue, decoded.value.branchPrefix ?? DEFAULT_BRANCH_PREFIX);
 };
 
+/** The pull request an `issue-pr` input revises; null for a new pull request or another recipe. */
+export const reviseOf = (recipe: string, input: unknown): number | null => {
+  if (recipe !== "issue-pr" || input === undefined) return null;
+  const decoded = Schema.decodeUnknownOption(IssuePrInput)(input);
+  return decoded._tag === "None" ? null : (decoded.value.revise ?? null);
+};
+
 /** The markers of `pr-review`'s one review: the signed one and the neutral one `fd local` posts. */
 export const isPrReviewMarker = (marker: string) =>
   marker === PR_REVIEW_MARKER || marker === NEUTRAL_PR_REVIEW_MARKER;
@@ -331,7 +354,9 @@ export const describeWrite = (w: Write): string =>
       CreateIssue: (x) =>
         `open issue on ${x.repository}: ${x.title}${x.labels.length > 0 ? ` [${x.labels.join(", ")}]` : ""}`,
       ProposePr: (x) =>
-        `push ${x.branch} at ${x.head.slice(0, 7)} and open a ${x.draft ? "draft " : ""}pull request on ${x.repository} into ${x.base}: ${x.title}`,
+        x.pull === undefined
+          ? `push ${x.branch} at ${x.head.slice(0, 7)} and open a ${x.draft ? "draft " : ""}pull request on ${x.repository} into ${x.base}: ${x.title}`
+          : `push ${x.branch} to ${x.head.slice(0, 7)}, fast-forward, and update the body of ${x.repository}#${x.pull}`,
       Review: (x) => `review ${x.repository}#${x.pull} as COMMENT`,
     }),
   );
@@ -556,6 +581,31 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
                   write: describeWrite(x),
                   detail: `the branch ${x.branch} is the base branch or not a branch name`,
                 });
+              if (x.pull !== undefined) {
+                // Revise mode pushes only onto the open pull request's own head branch in this repository.
+                const pullPath = `/repos/${x.repository}/pulls/${x.pull}`;
+                const pr = yield* decodeBody(
+                  Schema.Struct({
+                    state: Schema.String,
+                    head: Schema.Struct({
+                      ref: Schema.String,
+                      repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String })),
+                    }),
+                  }),
+                  "GET",
+                  pullPath,
+                  (yield* github.request("GET", pullPath)).body,
+                );
+                if (
+                  pr.state !== "open" ||
+                  pr.head.ref !== x.branch ||
+                  (pr.head.repo?.full_name ?? "").toLowerCase() !== x.repository.toLowerCase()
+                )
+                  return yield* new ApplyFailed({
+                    write: describeWrite(x),
+                    detail: `#${x.pull} is not an open pull request from ${x.branch} in ${x.repository}`,
+                  });
+              }
               // A protected branch is never pushed to, whatever the prefix allows.
               const branchPath = `/repos/${x.repository}/branches/${encodeURIComponent(x.branch)}`;
               const branch = yield* github.request("GET", branchPath).pipe(
@@ -587,6 +637,14 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
                   write: describeWrite(x),
                   detail: `git push exited ${pushed.exitCode}: ${processDetail(pushed)}`,
                 });
+              if (x.pull !== undefined) {
+                const updated = yield* github.request(
+                  "PATCH",
+                  `/repos/${x.repository}/pulls/${x.pull}`,
+                  { body: x.body },
+                );
+                return `pushed ${x.head.slice(0, 7)} and updated ${urlOf(updated.body)}`;
+              }
               const owner = x.repository.split("/")[0] ?? "";
               const pullsPath = `/repos/${x.repository}/pulls?state=open&head=${encodeURIComponent(`${owner}:${x.branch}`)}`;
               const open = yield* decodeBody(

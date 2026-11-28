@@ -322,6 +322,7 @@ describe("the local applier", () => {
       body: "Closes #7.",
       draft: true,
       labels: [],
+      pull: undefined,
     };
     const github = fakeGithub((c) =>
       c.path.includes("/branches/")
@@ -361,6 +362,7 @@ describe("the local applier", () => {
       body: "b",
       draft: true,
       labels: [],
+      pull: undefined,
     });
     const onBase = await apply(
       [write("main")],
@@ -400,6 +402,66 @@ describe("the local applier", () => {
     );
     expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("ApplyFailed");
     expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).not.toContain("Die");
+  });
+
+  it("[FD-AGT-107] plans a revise push only for the pull request the input names, and applies it onto that pull request's head", async () => {
+    const intent = (pull: number | undefined): LocalIntent => ({
+      key: "run:propose:0",
+      kind: "pr.propose",
+      payload: {
+        repo,
+        worktree: "/w/issue-7",
+        branch: "flare-dispatch/issue-7",
+        base: "main",
+        head: "e".repeat(40),
+        title: "t",
+        body: "Refs #7.",
+        draft: true,
+        labels: [],
+        ...(pull === undefined ? {} : { pull }),
+      },
+    });
+    const input = { repo, issue: 7, revise: 245 };
+    expect(Exit.isFailure(await plan("issue-pr", [intent(246)], input))).toBe(true);
+    expect(Exit.isFailure(await plan("issue-pr", [intent(undefined)], input))).toBe(true);
+    expect(Exit.isFailure(await plan("issue-pr", [intent(245)], { repo, issue: 7 }))).toBe(true);
+    const writes = await planned("issue-pr", [intent(245)], input);
+    expect(describeWrite(writes[0] as Write)).toBe(
+      "push flare-dispatch/issue-7 to eeeeeee, fast-forward, and update the body of o/r#245",
+    );
+
+    const pullAt = (ref: string) =>
+      fakeGithub((c) =>
+        c.path === "/repos/o/r/pulls/245" && c.method === "GET"
+          ? { status: 200, body: { state: "open", head: { ref, repo: { full_name: "o/r" } } } }
+          : c.path.includes("/branches/")
+            ? 404
+            : { status: 200, body: { html_url: "https://h/pull/245" } },
+      );
+    const ok = pullAt("flare-dispatch/issue-7");
+    const applied = await apply(writes, ok);
+    expect(applied.exit).toEqual(
+      Exit.succeed([
+        {
+          write: describeWrite(writes[0] as Write),
+          outcome: "pushed eeeeeee and updated https://h/pull/245",
+        },
+      ]),
+    );
+    expect(applied.processes.calls[0]?.args).toEqual([
+      "push",
+      "https://github.com/o/r.git",
+      `${"e".repeat(40)}:refs/heads/flare-dispatch/issue-7`,
+    ]);
+    expect(ok.calls.at(-1)).toEqual({
+      method: "PATCH",
+      path: "/repos/o/r/pulls/245",
+      body: { body: "Refs #7." },
+    });
+
+    const moved = await apply(writes, pullAt("someone-else"));
+    expect(Exit.isFailure(moved.exit)).toBe(true);
+    expect(moved.processes.calls).toHaveLength(0);
   });
 
   const review: Write = {

@@ -5,6 +5,11 @@ import { fakeServices, payload, recorder } from "./fakes.test-support.ts";
 import {
   checkCommands,
   commitHeader,
+  parseReviewFindings,
+  REVISION_MARKER,
+  revisionComment,
+  RevisionRead,
+  type PullDetail,
   subjectOf,
   commitScope,
   commitType,
@@ -52,14 +57,42 @@ interface Script {
   readonly describe?: string;
   /** The acceptance call's answer; complete by default. */
   readonly acceptance?: string | ModelCallError;
+  /** Revise mode: the pull request, its marked review (null for none) and the matching call's answer. */
+  readonly pull?: Partial<PullDetail>;
+  readonly review?: string | null;
+  readonly revision?: string | ModelCallError;
+  /** The paths the branch changes against its merge-base with the base branch. */
+  readonly scope?: readonly string[];
 }
+
+/** A neutral review body as `pr-review` posts it locally: two listed findings, one more, and the marker. */
+const REVIEW_BODY = [
+  "## Review: comment",
+  "",
+  "Change class `lite`; 3 findings.",
+  "",
+  "- **warning** `packages/x/src/a.ts:3` Unchecked index: The index is read before the bound check. (`pr-review/code-quality`) <!-- fingerprint: " +
+    "0".repeat(64) +
+    " -->",
+  "- **notice** `packages/x/src/a.ts:9` Name: Rename `a` to say what it holds. (`pr-review/documentation`) <!-- fingerprint: " +
+    "1".repeat(64) +
+    " -->",
+  "",
+  "<!-- review: pr-review -->",
+  "",
+  "### More findings",
+  "",
+  "- **notice** `packages/x/src/a.ts:3` Unchecked index: The index is read before the bound check.",
+  "",
+  "Reviewed at `ddddddd`.",
+].join("\n");
 
 const run = (script: Script = {}) => {
   const rec = recorder();
   const prefixes: string[] = [];
   const log = {
     prefixes,
-    opened: [] as { name: string; branch: string }[],
+    opened: [] as { name: string; branch: string; revise?: { pull: number; headSha: string } }[],
     prompts: [] as string[],
     shells: [] as boolean[],
     commands: [] as string[],
@@ -67,17 +100,39 @@ const run = (script: Script = {}) => {
   };
   const services = Layer.mergeAll(
     Layer.succeed(IssueRead, { issue: () => Effect.succeed(script.issue ?? detail()) }),
+    Layer.succeed(RevisionRead, {
+      pull: (_repository, number) =>
+        Effect.succeed({
+          number,
+          state: "open",
+          title: "feat(x): the existing title",
+          headBranch: "flare-dispatch/issue-7",
+          headSha: "d".repeat(40),
+          headRepository: "o/r",
+          baseBranch: "main",
+          ...script.pull,
+        } satisfies PullDetail),
+      review: () =>
+        Effect.succeed(
+          script.review === null ? null : { id: 5, body: script.review ?? REVIEW_BODY },
+        ),
+    }),
     Layer.succeed(IssueWorkspaces, {
       open: (input) =>
         script.open === "fail"
           ? Effect.fail(new WorkspaceFailed({ detail: "wt add exited 128" }))
           : Effect.sync(() => {
-              log.opened.push({ name: input.name, branch: input.branch });
+              log.opened.push({
+                name: input.name,
+                branch: input.branch,
+                ...(input.revise === undefined ? {} : { revise: { ...input.revise } }),
+              });
               prefixes.push(input.branchPrefix);
               return {
                 dir: "/w",
                 baseCommit: "b".repeat(40),
                 reused: script.reused ?? false,
+                mergeBase: "m".repeat(40),
                 edit: (prompt: string, options: { readonly shell: boolean }) =>
                   Effect.sync(() => {
                     log.prompts.push(prompt);
@@ -98,7 +153,12 @@ const run = (script: Script = {}) => {
                       stderr: "",
                     };
                   }),
-                changedPaths: () => Effect.succeed(script.changed ?? ["packages/x/src/a.ts"]),
+                changedPaths: (from?: string) =>
+                  Effect.succeed(
+                    from === "m".repeat(40) && script.scope !== undefined
+                      ? script.scope
+                      : (script.changed ?? ["packages/x/src/a.ts"]),
+                  ),
                 diff: () =>
                   Effect.succeed(
                     script.diff ?? "+++ b/packages/x/src/a.ts\n+export const a = 1;\n",
@@ -124,12 +184,15 @@ const run = (script: Script = {}) => {
                     : Effect.sync(() => {
                         log.staged.push(input);
                         return {
-                          branch: issueBranch(7, "issue-"),
-                          baseBranch: "main",
-                          baseCommit: "b".repeat(40),
-                          message: input.message,
-                          pr: { ...input.pr, labels: [...input.pr.labels] },
-                          entries: [],
+                          manifest: {
+                            branch: issueBranch(7, "issue-"),
+                            baseBranch: "main",
+                            baseCommit: "b".repeat(40),
+                            message: input.message,
+                            pr: { ...input.pr, labels: [...input.pr.labels] },
+                            entries: [],
+                          },
+                          head: "h".repeat(40),
                         };
                       }),
               };
@@ -144,14 +207,26 @@ const run = (script: Script = {}) => {
           Layer.merge(
             fakeServices(rec, {
               model: (request) =>
-                request.callSite === "acceptance"
-                  ? (script.acceptance ?? JSON.stringify({ complete: true, unmet: [] }))
-                  : (script.describe ??
+                request.callSite === "revision"
+                  ? (script.revision ??
                     JSON.stringify({
-                      groups: [
-                        { group: "packages/x", summary: "Adds the sandbox constant to `a.ts`." },
+                      findings: [
+                        { index: 1, status: "fixed" },
+                        {
+                          index: 2,
+                          status: "skipped",
+                          reason: "The rename would break the public type.",
+                        },
                       ],
-                    })),
+                    }))
+                  : request.callSite === "acceptance"
+                    ? (script.acceptance ?? JSON.stringify({ complete: true, unmet: [] }))
+                    : (script.describe ??
+                      JSON.stringify({
+                        groups: [
+                          { group: "packages/x", summary: "Adds the sandbox constant to `a.ts`." },
+                        ],
+                      })),
             }),
             services,
           ),
@@ -431,12 +506,162 @@ describe("issue-pr", () => {
       "edit-loop",
       "describe",
       "acceptance",
+      "revision",
     ]);
     expect(entry?.declaration.writeback?.branchPrefix).toBe("issue-");
     expect(entry?.declaration.dataClasses).toEqual({
       privateData: true,
       untrustedInput: true,
       outbound: false,
+    });
+  });
+
+  describe("revise mode", () => {
+    const revise = { revise: 245 };
+
+    it("[FD-AGT-106] parses each finding of a review body once, without its rule ID and fingerprint", () => {
+      expect(parseReviewFindings(REVIEW_BODY)).toEqual([
+        {
+          index: 1,
+          level: "warning",
+          path: "packages/x/src/a.ts",
+          line: 3,
+          title: "Unchecked index",
+          message: "The index is read before the bound check.",
+        },
+        {
+          index: 2,
+          level: "notice",
+          path: "packages/x/src/a.ts",
+          line: 9,
+          title: "Name",
+          message: "Rename `a` to say what it holds.",
+        },
+      ]);
+    });
+
+    it("[FD-AGT-107] revises the pull request's own head branch from its review, findings as untrusted data", async () => {
+      const { result, log, rec } = await run({
+        input: revise,
+        scope: ["packages/x/src/a.ts", "specs/a.md"],
+      });
+      expect(result).toEqual({ _tag: "success" });
+      expect(log.opened).toEqual([
+        {
+          name: "issue-7",
+          branch: "flare-dispatch/issue-7",
+          revise: { pull: 245, headSha: "d".repeat(40) },
+        },
+      ]);
+      expect(log.prefixes).toEqual(["flare-dispatch/issue-7"]);
+      const prompt = log.prompts[0] ?? "";
+      expect(prompt).toContain("Revise pull request #245");
+      expect(prompt).toContain("Fix every finding of level `failure` or `warning`.");
+      expect(prompt).toContain("`packages/x/src/a.ts`, `specs/a.md`");
+      expect(prompt).toMatch(
+        /<untrusted-data>[\s\S]*1\. \[warning\] `packages\/x\/src\/a\.ts:3` Unchecked index[\s\S]*<\/untrusted-data>/,
+      );
+      expect(log.commands).toContain("pnpm test");
+      expect(log.staged[0]?.message.startsWith("fix(x): address the review of #245")).toBe(true);
+      expect(log.staged[0]?.pr.title).toBe("feat(x): the existing title");
+      expect(rec.modelCalls.find((c) => c.callSite === "revision")?.tier).toBe("judgment");
+    });
+
+    it("[FD-AGT-109] reports each finding fixed with the commit or skipped with its reason, in one marked comment", async () => {
+      const { rec, log } = await run({ input: revise });
+      const comment = rec.intents.find((i) => i.kind === "comment")?.payload as {
+        issue_number: number;
+        marker: string;
+        body: string;
+      };
+      expect(comment.issue_number).toBe(245);
+      expect(comment.marker).toBe(REVISION_MARKER);
+      expect(comment.body).toContain("1 of 2 findings fixed in `hhhhhhh`; 1 skipped.");
+      expect(comment.body).toContain(
+        "- **warning** `packages/x/src/a.ts:3` Unchecked index: fixed in `hhhhhhh`",
+      );
+      expect(comment.body).toContain(
+        "- **notice** `packages/x/src/a.ts:9` Name: skipped, The rename would break the public type.",
+      );
+      expect(comment.body).not.toMatch(/FlareDispatch|flare-dispatch/i);
+      expect(log.staged[0]?.pr.body.startsWith("Closes #7.")).toBe(true);
+      const partial = await run({
+        input: revise,
+        acceptance: JSON.stringify({ complete: false, unmet: ["The runs are missing."] }),
+      });
+      expect(partial.log.staged[0]?.pr.body).toContain("Refs #7.");
+      expect(partial.log.staged[0]?.pr.body).toContain("## Not yet covered");
+    });
+
+    it("[FD-AGT-109] claims no fix the matching call did not state", async () => {
+      for (const revision of [
+        "not json",
+        new ModelCallError({ kind: "unavailable", detail: "down" }),
+      ]) {
+        const { rec } = await run({ input: revise, revision });
+        const body =
+          (rec.intents.find((i) => i.kind === "comment")?.payload as { body: string } | undefined)
+            ?.body ?? "";
+        expect(body).toContain("0 of 2 findings fixed");
+        expect(body).not.toContain(": fixed in");
+      }
+    });
+
+    it("[FD-AGT-109] reports every finding skipped and stages nothing when the edit loop changes nothing", async () => {
+      const { result, log, rec } = await run({ input: revise, changed: [] });
+      expect(result).toEqual({ _tag: "success" });
+      expect(log.staged).toHaveLength(0);
+      expect(log.commands).toEqual([]);
+      const body =
+        (rec.intents.find((i) => i.kind === "comment")?.payload as { body: string } | undefined)
+          ?.body ?? "";
+      expect(body).toContain("No finding is fixed; the branch is unchanged.");
+    });
+
+    it("[FD-AGT-106] skips a closed pull request, one with no marked review or no findings, and fails a head from another repository", async () => {
+      expect((await run({ input: revise, pull: { state: "closed" } })).result).toEqual({
+        _tag: "skipped",
+        detail: "not-applicable: pull-request-closed",
+      });
+      expect((await run({ input: revise, review: null })).result).toEqual({
+        _tag: "skipped",
+        detail: "not-applicable: no-review",
+      });
+      expect(
+        (await run({ input: revise, review: "## Review: approve\n\n<!-- review: pr-review -->" }))
+          .result,
+      ).toEqual({
+        _tag: "skipped",
+        detail: "not-applicable: no-findings",
+      });
+      expect(
+        (await run({ input: revise, pull: { headRepository: "fork/r" } })).result,
+      ).toMatchObject({
+        _tag: "failure",
+      });
+    });
+
+    it("[FD-AGT-108] keeps the untrusted-author rule and refuses a sensitive change before any check runs", async () => {
+      expect(
+        (await run({ input: revise, issue: detail({ authorAssociation: "NONE" }) })).result,
+      ).toEqual({
+        _tag: "skipped",
+        detail: "not-applicable: author-not-trusted",
+      });
+      const { result, log } = await run({
+        input: revise,
+        changed: ["packages/x/src/a.ts", ".claude/settings.json"],
+      });
+      expect(result).toEqual({
+        _tag: "failure",
+        reason: "writeback: sensitive-not-opted-in .claude/settings.json",
+      });
+      expect(log.commands).toEqual([]);
+    });
+
+    it("[FD-AGT-109] writes a comment with no commit when nothing is fixed", () => {
+      const findings = parseReviewFindings(REVIEW_BODY);
+      expect(revisionComment(findings, [], null).endsWith(REVISION_MARKER)).toBe(true);
     });
   });
 });

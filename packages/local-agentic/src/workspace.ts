@@ -183,13 +183,74 @@ export const localIssueWorkspacesLayer = (
                 "--no-tags",
                 httpsRemote(input.repository),
                 `+refs/heads/${base}:refs/remotes/origin/${base}`,
+                ...(input.revise === undefined
+                  ? []
+                  : [`+refs/heads/${input.branch}:refs/remotes/origin/${input.branch}`]),
               ],
               gitTokenEnv(work, github.token),
             );
             const earlier = yield* earlierWorktree(input.name);
             let dir: string;
             let baseCommit: string;
-            if (earlier !== null) {
+            let mergeBase: string;
+            if (input.revise !== undefined) {
+              const revise = input.revise;
+              const remote = (yield* gitOk(config.checkout, [
+                "rev-parse",
+                `origin/${input.branch}`,
+              ])).trim();
+              if (remote !== revise.headSha)
+                return yield* new WorkspaceFailed({
+                  detail: `the head of #${revise.pull} moved from ${revise.headSha.slice(0, 7)} to ${remote.slice(0, 7)}`,
+                });
+              // A local branch or worktree must hold the pull request's head, so the push stays fast-forward.
+              const holdsHead = (cwd: string, ref: string) =>
+                Effect.map(
+                  git(cwd, ["merge-base", "--is-ancestor", revise.headSha, ref]),
+                  (x) => x.exitCode === 0,
+                );
+              if (earlier !== null) {
+                dir = earlier;
+                const current = (yield* gitOk(dir, ["branch", "--show-current"])).trim();
+                if (current !== input.branch || !(yield* holdsHead(dir, "HEAD")))
+                  return yield* new WorkspaceFailed({
+                    detail: `the worktree ${input.name} is on ${current}, not on ${input.branch} at or after ${revise.headSha.slice(0, 7)}`,
+                  });
+              } else {
+                const local = yield* git(config.checkout, [
+                  "show-ref",
+                  "--verify",
+                  "--quiet",
+                  `refs/heads/${input.branch}`,
+                ]);
+                if (
+                  local.exitCode === 0 &&
+                  !(yield* holdsHead(config.checkout, `refs/heads/${input.branch}`))
+                )
+                  return yield* new WorkspaceFailed({
+                    detail: `the local branch ${input.branch} does not hold ${revise.headSha.slice(0, 7)}`,
+                  });
+                const added = yield* processes.run(
+                  "wt",
+                  local.exitCode === 0
+                    ? ["add", input.name, input.branch]
+                    : ["add", input.name, "-b", input.branch, `origin/${input.branch}`],
+                  { cwd: config.checkout, timeoutMs: 600_000, env: work },
+                );
+                dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+                if (added.exitCode !== 0 || dir === "")
+                  return yield* new WorkspaceFailed({
+                    detail: `wt add ${input.name} exited ${added.exitCode ?? "unstarted"}: ${processDetail(added)}`,
+                  });
+              }
+              // The staged write and its gate cover everything the push adds over the pull request's head.
+              baseCommit = revise.headSha;
+              mergeBase = (yield* gitOk(dir, [
+                "merge-base",
+                revise.headSha,
+                `origin/${base}`,
+              ])).trim();
+            } else if (earlier !== null) {
               // A rerun continues in the worktree an earlier execution left, edits included, on the requested branch.
               dir = earlier;
               const current = (yield* gitOk(dir, ["branch", "--show-current"])).trim();
@@ -207,6 +268,7 @@ export const localIssueWorkspacesLayer = (
                 yield* gitOk(dir, ["branch", "-m", input.branch]);
               }
               baseCommit = (yield* gitOk(dir, ["merge-base", "HEAD", `origin/${base}`])).trim();
+              mergeBase = baseCommit;
             } else {
               const added = yield* processes.run(
                 "wt",
@@ -219,12 +281,14 @@ export const localIssueWorkspacesLayer = (
                   detail: `wt add ${input.name} exited ${added.exitCode ?? "unstarted"}: ${processDetail(added)}`,
                 });
               baseCommit = (yield* gitOk(dir, ["rev-parse", "HEAD"])).trim();
+              mergeBase = baseCommit;
             }
 
             const workspace: IssueWorkspace = {
               dir,
               baseCommit,
               reused: earlier !== null,
+              mergeBase,
               edit: (prompt, options) => {
                 const argv = editLoopCommand(config.editLoop, config.editModel, options.shell);
                 if (argv === null)
@@ -250,27 +314,21 @@ export const localIssueWorkspacesLayer = (
                   processes.run("sh", ["-c", command], { cwd: dir, timeoutMs, env: work }),
                   (r) => ({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }),
                 ),
-              diff: () =>
+              diff: (from = baseCommit) =>
                 Effect.gen(function* () {
                   // Untracked files enter the diff as intent-to-add; the staged write's commit adds them in full.
                   yield* git(dir, ["add", "-A", "--intent-to-add"]);
-                  const r = yield* git(dir, [
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    baseCommit,
-                    "--",
-                  ]);
+                  const r = yield* git(dir, ["diff", "--no-color", "--no-ext-diff", from, "--"]);
                   return r.stdout;
                 }),
-              changedPaths: () =>
+              changedPaths: (from = baseCommit) =>
                 Effect.gen(function* () {
                   const changed = yield* git(dir, [
                     "diff",
                     "--name-only",
                     "-z",
                     "--no-renames",
-                    baseCommit,
+                    from,
                     "--",
                   ]);
                   const untracked = yield* git(dir, [
@@ -350,8 +408,9 @@ export const localIssueWorkspacesLayer = (
                     labels: manifest.pr.labels,
                     message: manifest.message,
                     entries: manifest.entries,
+                    ...(input.revise === undefined ? {} : { pull: input.revise.pull }),
                   });
-                  return manifest;
+                  return { manifest, head };
                 }),
             };
             return workspace;

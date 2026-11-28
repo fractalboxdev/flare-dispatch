@@ -4,6 +4,9 @@ import {
   IssueRead,
   IssuesRead,
   ReadFailed,
+  RevisionRead,
+  type MarkedReview,
+  type PullDetail,
   type OpenIssue,
   type PrReviewInput,
 } from "@fractalboxdev/flare-dispatch-agentic";
@@ -227,3 +230,84 @@ export const reviewCheckout = (input: {
           .pipe(Effect.asVoid),
     );
   });
+
+const RevisedPull = Schema.Struct({
+  number: Schema.Number,
+  state: Schema.Literals(["open", "closed"]),
+  title: Schema.String,
+  head: Schema.Struct({
+    ref: Schema.String,
+    sha: Schema.String,
+    repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String })),
+  }),
+  base: Schema.Struct({ ref: Schema.String }),
+});
+
+const Reviews = Schema.Array(
+  Schema.Struct({
+    id: Schema.Number,
+    body: Schema.NullOr(Schema.String),
+    user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  }),
+);
+
+/** Review pages of 100 the marked-review read takes at most. */
+const REVIEW_PAGES = 10;
+
+/**
+ * `RevisionRead` over GitHub with the token: the pull request, and the latest review by the token's own user that
+ * carries one of the markers. A review by any other user is never read, since review text is untrusted input
+ * (FD-AGT-106).
+ */
+export const githubRevisionReadLayer: Layer.Layer<RevisionRead, never, GithubApi> = Layer.effect(
+  RevisionRead,
+  Effect.gen(function* () {
+    const github = yield* GithubApi;
+    const get = <S extends Schema.Decoder<unknown>>(schema: S, path: string) =>
+      github.request("GET", path).pipe(
+        Effect.mapError(readFailed),
+        Effect.flatMap((r) =>
+          Schema.decodeUnknownEffect(schema)(r.body).pipe(
+            Effect.mapError(
+              () =>
+                new ReadFailed({
+                  source: "github",
+                  detail: `GET ${path} answered an unexpected shape`,
+                }),
+            ),
+          ),
+        ),
+      );
+    return {
+      pull: (repository, number) =>
+        Effect.map(get(RevisedPull, `/repos/${repository}/pulls/${number}`), (p): PullDetail => ({
+          number: p.number,
+          state: p.state,
+          title: p.title,
+          headBranch: p.head.ref,
+          headSha: p.head.sha,
+          headRepository: p.head.repo?.full_name ?? null,
+          baseBranch: p.base.ref,
+        })),
+      review: (repository, number, markers) =>
+        Effect.gen(function* () {
+          const me = String(
+            ((yield* get(Schema.Struct({ login: Schema.String }), "/user")) as { login: string })
+              .login,
+          );
+          let found: MarkedReview | null = null;
+          for (let page = 1; page <= REVIEW_PAGES; page++) {
+            const items = yield* get(
+              Reviews,
+              `/repos/${repository}/pulls/${number}/reviews?per_page=100&page=${page}`,
+            );
+            for (const r of items)
+              if (r.user?.login === me && markers.some((m) => r.body?.includes(m) === true))
+                found = { id: r.id, body: r.body ?? "" };
+            if (items.length < 100) break;
+          }
+          return found;
+        }),
+    };
+  }),
+);
