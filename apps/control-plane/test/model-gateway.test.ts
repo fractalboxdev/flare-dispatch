@@ -51,11 +51,12 @@ const workersAi = (usage: { prompt_tokens: number; completion_tokens: number } |
   return {
     calls,
     binding: {
-      run: async (
-        model: string,
-        inputs: { readonly messages: readonly unknown[]; readonly max_tokens: number },
-      ) => {
-        calls.push({ model, messages: inputs.messages, max_tokens: inputs.max_tokens });
+      run: async (model: string, inputs: { readonly [key: string]: unknown }) => {
+        calls.push({
+          model,
+          messages: inputs["messages"],
+          max_tokens: Number(inputs["max_tokens"]),
+        });
         return { response: "the completion", ...(usage === null ? {} : { usage }) };
       },
     },
@@ -639,6 +640,137 @@ describe("the bedrock route", () => {
         },
       });
       expect(fake.calls, unset).toEqual([]);
+    }
+  });
+});
+
+describe("decide calls", () => {
+  const DECIDE = {
+    state: "Issue #12: crash on start",
+    questions: {
+      verdict: {
+        type: "choice",
+        instructions: "Classify the issue.",
+        criteria: { duplicate: "a repeat", feature: "a request", unclassified: "none" },
+      },
+      original: {
+        type: "choice",
+        instructions: "Which listed issue?",
+        criteria: { none: "no listed issue", "3": "open issue #3" },
+      },
+    },
+  };
+  const DECIDE_BODY = {
+    call_site: "classify",
+    tier: "transform",
+    messages: [
+      { role: "system", content: "classify" },
+      { role: "user", content: "Issue #12: crash on start" },
+    ],
+    max_tokens: 64,
+    decide: DECIDE,
+  };
+  /** A decide entry first, then a chat entry, both serving `transform`. */
+  const MIXED = {
+    clef: {
+      providerId: "workers-ai",
+      routeKind: "workers-ai",
+      serves: ["transform"],
+      upstreamModel: "@cf/cloudflare/clef",
+      inputPriceMicroUsdPerMTok: 1_000_000,
+      outputPriceMicroUsdPerMTok: 0,
+      api: "decide",
+    },
+    ...REGISTRY,
+  };
+  /** A Workers AI binding that answers a decide input natively and a chat input with `chat`. */
+  const binding = (chat: string) => {
+    const inputs: { model: string; inputs: unknown }[] = [];
+    return {
+      inputs,
+      ai: {
+        run: async (model: string, input: { readonly [key: string]: unknown }) => {
+          inputs.push({ model, inputs: input });
+          return "questions" in input
+            ? {
+                model: "clef",
+                answers: {
+                  verdict: {
+                    type: "choice",
+                    choice: "duplicate",
+                    confidence: 0.4,
+                    probabilities: { duplicate: 0.6, feature: 0.3, unclassified: 0.1 },
+                  },
+                  original: { type: "choice", choice: "3", confidence: 0.95 },
+                },
+                usage: { input_tokens: 400, output_tokens: 0 },
+              }
+            : { response: chat, usage: { prompt_tokens: 10, completion_tokens: 5 } };
+        },
+      },
+    };
+  };
+
+  it("[FD-MDL-071] [FD-MDL-072] sends a decide call to the decide entry as its state and questions, and answers the chosen options as flat JSON text", async () => {
+    const b = binding("unused");
+    const { env, spend } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: MIXED });
+    const answer = await call(env, await token(), { body: DECIDE_BODY });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body["text"] as string)).toEqual({
+      verdict: "duplicate",
+      original: "3",
+    });
+    expect(answer.body["answers"]).toMatchObject({
+      verdict: { choice: "duplicate", confidence: 0.4 },
+      original: { choice: "3" },
+    });
+    expect(b.inputs).toEqual([
+      {
+        model: "@cf/cloudflare/clef",
+        inputs: { state: DECIDE.state, questions: DECIDE.questions },
+      },
+    ]);
+    // 400 input tokens at 1 micro-USD each; a decide model bills no output.
+    const [row] = await spend(EXECUTION);
+    expect(row!.settled).toBe(400);
+  });
+
+  it("[FD-MDL-072] never sends a chat call to a decide entry", async () => {
+    const b = binding("the completion");
+    const { env } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: MIXED });
+    const answer = await call(env, await token(), {
+      body: { ...BODY, tier: "transform" },
+    });
+    expect(answer).toEqual({ status: 200, body: { text: "the completion" } });
+    expect(b.inputs.map((i) => i.model)).toEqual(["@cf/example/small"]);
+  });
+
+  it("[FD-MDL-073] answers a decide call from a chat entry by reading its JSON, keeping only listed options", async () => {
+    const b = binding('Sure:\n```json\n{"verdict":"duplicate","original":3}\n```');
+    const { env } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: REGISTRY });
+    const answer = await call(env, await token(), { body: DECIDE_BODY });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body["text"] as string)).toEqual({
+      verdict: "duplicate",
+      original: "3",
+    });
+    expect(b.inputs[0]!.model).toBe("@cf/example/small");
+    const invented = binding('{"verdict":"praise","original":"9"}');
+    const plane2 = await plane({ [EXECUTION]: 1 }, { AI: invented.ai, MODEL_REGISTRY: REGISTRY });
+    const refused = await call(plane2.env, await token(), { body: DECIDE_BODY });
+    expect(JSON.parse(refused.body["text"] as string)).toEqual({});
+  });
+
+  it("[FD-MDL-071] refuses a decide call with no question or a question of one option", async () => {
+    const { env } = await plane({ [EXECUTION]: 1 }, { MODEL_REGISTRY: MIXED });
+    for (const questions of [
+      {},
+      { q: { type: "choice", instructions: "x", criteria: { only: "one" } } },
+    ]) {
+      const answer = await call(env, await token(), {
+        body: { ...DECIDE_BODY, decide: { state: "s", questions } },
+      });
+      expect([answer.status, answer.body["error"]]).toEqual([400, "model_request_invalid"]);
     }
   });
 });

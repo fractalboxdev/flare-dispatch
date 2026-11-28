@@ -419,3 +419,40 @@ describe("githubIssuesReadLayer", () => {
     expect(JSON.stringify(exit)).toContain("ReadFailed");
   });
 });
+
+describe("triage-issues on a decide model", () => {
+  it("[FD-AGT-096] classifies through a decide call: the verdict over every verdict, the original over none and each candidate", async () => {
+    const seen: ModelRequest[] = [];
+    await run([issue(12), issue(3), issue(7)], (n, request) => {
+      seen.push(request);
+      return n === 12
+        ? JSON.stringify({ verdict: "duplicate", original: "3" })
+        : '{"verdict":"feature"}';
+    });
+    const first = seen.find((r) => issueOf(r) === 12)!;
+    expect(first.callSite).toBe("classify");
+    expect(first.tier).toBe("transform");
+    const decide = first.decide!;
+    // The state is the chat prompt's user message, so untrusted text stays inside its delimiters.
+    expect(decide.state).toBe(first.messages[1]!.content);
+    expect(Object.keys(decide.questions["verdict"]!.criteria)).toEqual([...TRIAGE_VERDICTS]);
+    expect(Object.keys(decide.questions["original"]!.criteria).sort()).toEqual(["3", "7", "none"]);
+  });
+
+  it("[FD-AGT-096] reads the original as the decide answer's text, and a duplicate of none is unclassified", () => {
+    const candidates = new Set([3, 7]);
+    expect(parseClassification('{"verdict":"duplicate","original":"3"}', candidates)).toEqual({
+      verdict: "duplicate",
+      original: 3,
+    });
+    expect(parseClassification('{"verdict":"duplicate","original":"none"}', candidates)).toEqual({
+      verdict: "unclassified",
+    });
+    expect(parseClassification('{"verdict":"duplicate","original":"9"}', candidates)).toEqual({
+      verdict: "unclassified",
+    });
+    expect(parseClassification('{"verdict":"needs-repro","original":"none"}', candidates)).toEqual({
+      verdict: "needs-repro",
+    });
+  });
+});

@@ -27,6 +27,25 @@ mameko lets an application register a route kind through the provider registry's
 
 FlareDispatch composes only `host-cloudflare`, so the `workers-ai` route always has its binding. The `bedrock` route exists on a deploy whose overlay sets `models.bedrock.region` and `models.bedrock.roleArn` and whose Worker holds the secrets `BEDROCK_ACCESS_KEY_ID` and `BEDROCK_SECRET_ACCESS_KEY`, the IAM credentials the `AssumeRole` call is signed with. The route calls `InvokeModel` on `bedrock-runtime.<region>.amazonaws.com` with the model entry's `upstreamModel` as the model id, signed under the role's temporary credentials; on any other deploy, the gateway skips `bedrock` entries.
 
+### Decide calls
+
+A decide call asks single-choice questions about one text instead of a free completion. The request carries the text as `state` and up to 64 `questions`, each with `instructions` and its options as `criteria`, an option-to-description map. It also carries chat `messages` that pose the same questions, from which a chat entry answers it and with which the gateway reserves the call maximum. A registry entry whose `api` is `decide` takes the state and questions natively. Workers AI's Clef (`@cf/cloudflare/clef`) is one: it answers each question with a `choice`, a `confidence` and per-option `probabilities`, and charges input tokens alone. Every answer reaches the job in one shape: `text` is one JSON object from question id to the chosen option, and `answers` carries each choice with whatever confidence the entry gave.
+
+```json
+{
+  "providerId": "workers-ai",
+  "routeKind": "workers-ai",
+  "serves": ["transform"],
+  "upstreamModel": "@cf/cloudflare/clef",
+  "api": "decide",
+  "neuronsPerMTok": { "input": 21819, "output": 0 },
+  "inputPriceMicroUsdPerMTok": 240009,
+  "outputPriceMicroUsdPerMTok": 0
+}
+```
+
+The call goes through the control plane's model route, which a Container reaches through its egress proxy under the lease's model-lease token, so the model is the same whether the control plane serves it from a deploy or from `wrangler dev`, whose `AI` binding runs remotely.
+
 ## Requirements
 
 ### Provider registry
@@ -37,6 +56,14 @@ FlareDispatch composes only `host-cloudflare`, so the `workers-ai` route always 
 - **FD-MDL-024** · phase 0 · `V-UNIT` — The `bedrock` route must sign its requests in the control plane, and the control plane must be the only component that reaches `bedrock`.
 - **FD-MDL-070** · phase 0 · `V-UNIT` — The `bedrock` route must sign each `InvokeModel` request with SigV4 under the temporary credentials of an STS `AssumeRole` of `models.bedrock.roleArn` on `sts.<region>.amazonaws.com`, itself signed under `BEDROCK_ACCESS_KEY_ID` and `BEDROCK_SECRET_ACCESS_KEY`, and must reuse those credentials until 5 min before they expire; if the `AssumeRole` call fails, then the model route must answer 503 `unavailable` and send no `InvokeModel` request.
 
+### Decide calls
+
+- **FD-MDL-071** · phase 2 · `V-UNIT` — When a model call carries a decide request and the selected entry's `api` is `decide`, the `workers-ai` route must send the entry's model the request's `state` and `questions` and no messages; if the request holds no question, more than 64, or a question with fewer than two options, then the model route must answer 400 `model_request_invalid`.
+- **FD-MDL-072** · phase 2 · `V-UNIT` — The model route must send a decide call to the first registry entry serving its tier whose `api` is `decide`, else to the first chat entry serving it, and must never send a call without a decide request to an entry whose `api` is `decide`.
+- **FD-MDL-073** · phase 2 · `V-UNIT` — When a decide call ends, the model route must answer `text` as one JSON object from question id to the chosen option, keeping only answers that name one of their question's options, whether a decide entry answered natively or a chat entry answered in its text.
+
 ## Open items
+
+- TODO(maintainer): agentic recipes run on the cloud executor alone. A device run of `triage-issues` reaches the model route only once the device's runner child sends its requests through the device's egress proxy, which attaches the lease's model-lease token.
 
 - TODO(operator): set each class's share of the per-(provider, class) buckets of [MAMEKO-MDL-044](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/model-gateway.md) in the operator overlay: a reserved share for `interactive`, a share for `required` once a `required` run makes hosted calls, and the remainder for `batch`.

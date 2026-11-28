@@ -50,6 +50,8 @@ export const ModelEntryValues = Schema.Struct({
   contextWindow: opt(Count),
   weights: opt(NonEmpty),
   quantization: opt(NonEmpty),
+  /** `decide` for a model that takes decide requests natively, such as `@cf/cloudflare/clef` (FD-MDL-071). */
+  api: opt(Schema.Literals(["chat", "decide"])),
 });
 
 /**
