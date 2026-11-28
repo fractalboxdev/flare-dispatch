@@ -108,6 +108,8 @@ export interface LocalExecution {
   readonly recipe: LocalRecipe;
   readonly repository: string;
   readonly dir: string;
+  /** The run's decoded input as it executed; undefined for a record written without one. */
+  readonly input: unknown;
   readonly result: RunResult;
   readonly intents: readonly LocalIntent[];
 }
@@ -212,7 +214,12 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
     });
     const run = recipeRun(config.recipe);
     const now = Date.now();
-    const payloadOf = (input: unknown) => localPayload(run, executionId, repository, input, now);
+    // The input the run executed with, kept with the execution so `fd local apply` checks a replay against it.
+    let input: unknown = undefined;
+    const payloadOf = (used: unknown) => {
+      input = used;
+      return localPayload(run, executionId, repository, used, now);
+    };
 
     const result: RunResult = yield* (() => {
       switch (config.recipe) {
@@ -310,7 +317,11 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
         writeFile(join(dir, "intents.json"), JSON.stringify(log.intents, null, 2)),
         writeFile(
           join(dir, "execution.json"),
-          JSON.stringify({ executionId, recipe: config.recipe, repository, result }, null, 2),
+          JSON.stringify(
+            { executionId, recipe: config.recipe, repository, input, result },
+            null,
+            2,
+          ),
         ),
       ]),
     );
@@ -319,6 +330,7 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
       recipe: config.recipe,
       repository,
       dir,
+      input,
       result,
       intents: log.intents,
     } satisfies LocalExecution;

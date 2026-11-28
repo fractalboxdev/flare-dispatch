@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { RunResult } from "@fractalboxdev/mameko-run";
 import { Cause, Effect, Exit, Schema } from "effect";
 import { applyWrites, planWrites, previewWrites, type ApplyFailed } from "./applier.ts";
 import { githubApiLayer, resolveToken, type GithubApi, type GithubFailed } from "./github.ts";
@@ -31,6 +32,7 @@ export const EXIT = {
 export const USAGE = `usage:
   fd local run <recipe> --repo <owner/name> [--input <json>] [--apply] [--json]
                [--context <dir>] [--checkout <dir>] [--edit-loop claude|codex] [--state-dir <dir>]
+               [--allow-untrusted-author]
   fd local apply <execution id> [--json] [--state-dir <dir>]
 
 recipes: ${LOCAL_RECIPES.join(", ")}
@@ -76,6 +78,7 @@ export const parseCommand = (
         checkout: { type: "string" },
         "edit-loop": { type: "string" },
         "state-dir": { type: "string" },
+        "allow-untrusted-author": { type: "boolean", default: false },
       },
     });
   } catch (e) {
@@ -102,7 +105,11 @@ export const parseCommand = (
     } catch {
       return { _tag: "usage", detail: "--input takes a JSON object" };
     }
+    if (Object.hasOwn(input, "allowUntrustedAuthor"))
+      return { _tag: "usage", detail: "allow an untrusted author with --allow-untrusted-author" };
   }
+  // Only the operator's flag lets an issue from an untrusted author drive the edit loop (FD-AGT-098).
+  if (values["allow-untrusted-author"] === true) input = { ...input, allowUntrustedAuthor: true };
   const editLoop = values["edit-loop"] ?? env["FD_EDIT_LOOP"] ?? "claude";
   if (editLoop !== "claude" && editLoop !== "codex")
     return { _tag: "usage", detail: "--edit-loop takes claude or codex" };
@@ -165,7 +172,8 @@ const ExecutionFile = Schema.Struct({
   executionId: Schema.String,
   recipe: Schema.String,
   repository: Schema.String,
-  result: Schema.Unknown,
+  input: Schema.optionalKey(Schema.Unknown),
+  result: RunResult,
 });
 
 /** The stored execution `fd local apply` applies: its record and its intents, as the run wrote them. */
@@ -179,13 +187,15 @@ const storedExecution = (stateDir: string, executionId: string) =>
         try: () => readFile(join(dir, name), "utf8"),
         catch: () => new UsageError({ detail: `no ${name} for ${executionId} under ${stateDir}` }),
       });
-    const record = Schema.decodeUnknownSync(Schema.fromJsonString(ExecutionFile))(
+    const unreadable = (name: string) => () =>
+      new UsageError({ detail: `the ${name} of ${executionId} does not decode` });
+    const record = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ExecutionFile))(
       yield* read("execution.json"),
-    );
-    const intents = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(LocalIntent)))(
-      yield* read("intents.json"),
-    );
-    return { ...record, dir, intents, result: record.result as LocalExecution["result"] };
+    ).pipe(Effect.mapError(unreadable("execution.json")));
+    const intents = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(Schema.Array(LocalIntent)),
+    )(yield* read("intents.json")).pipe(Effect.mapError(unreadable("intents.json")));
+    return { ...record, dir, intents, input: record.input };
   });
 
 const out = (text: string) => Effect.sync(() => void process.stdout.write(`${text}\n`));
@@ -213,7 +223,12 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
             fetch: globalThis.fetch,
           })
         : yield* storedExecution(parsed.stateDir, parsed.executionId);
-    const writes = yield* planWrites(execution.recipe, execution.repository, execution.intents);
+    const writes = yield* planWrites(
+      execution.recipe,
+      execution.repository,
+      execution.intents,
+      execution.input,
+    );
     const apply = parsed._tag === "apply" || parsed.apply;
     if (apply && execution.result._tag !== "success" && writes.length > 0) {
       yield* err(`not applying: the verdict is ${verdictText(execution.result)}`);
@@ -264,13 +279,13 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
  * stderr are flushed, so no handle a child process left open can hold the process or change its exit code.
  */
 export const main = (argv: readonly string[]): void => {
-  void Effect.runPromiseExit(command(argv, process.env).pipe(Effect.provide(LocalProcessLive))).then(
-    (exit) => {
-      let code: number = EXIT.noVerdict;
-      if (Exit.isSuccess(exit)) code = exit.value;
-      else process.stderr.write(`internal: ${Cause.pretty(exit.cause)}\n`);
-      process.exitCode = code;
-      process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
-    },
-  );
+  void Effect.runPromiseExit(
+    command(argv, process.env).pipe(Effect.provide(LocalProcessLive)),
+  ).then((exit) => {
+    let code: number = EXIT.noVerdict;
+    if (Exit.isSuccess(exit)) code = exit.value;
+    else process.stderr.write(`internal: ${Cause.pretty(exit.cause)}\n`);
+    process.exitCode = code;
+    process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
+  });
 };

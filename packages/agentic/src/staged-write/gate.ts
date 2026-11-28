@@ -93,10 +93,25 @@ const REGISTRY_CONFIGS = new Set([
 ]);
 const CI_FILES = new Set([".gitlab-ci.yml", "jenkinsfile", "azure-pipelines.yml"]);
 
-/** FD-AGT-023: package manifests, lockfiles, registry configuration, Dockerfiles and CI definitions. */
+/** The coding-agent instruction files a coding agent loads from the directory it runs in or above. */
+const AGENT_INSTRUCTION_FILES = new Set(["agents.md", "claude.md"]);
+
+/** A `.claude` or `.codex` directory segment: coding-agent settings, hooks and skills a coding agent loads. */
+const agentConfigDir = (path: string) =>
+  lower(path)
+    .split("/")
+    .slice(0, -1)
+    .some((segment) => segment === ".claude" || segment === ".codex");
+
+/**
+ * FD-AGT-023: package manifests, lockfiles, registry configuration, Dockerfiles, CI definitions, and coding-agent
+ * configuration and instruction files.
+ */
 export const sensitivePath = (path: string): boolean => {
   const name = fileName(path);
   return (
+    AGENT_INSTRUCTION_FILES.has(name) ||
+    agentConfigDir(path) ||
     PACKAGE_MANIFESTS.has(name) ||
     LOCKFILES.has(name) ||
     /^requirements[\w.-]*\.txt$/.test(name) ||

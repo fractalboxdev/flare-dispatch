@@ -128,6 +128,26 @@ describe("the fd local command line", () => {
     );
   });
 
+  it("[FD-AGT-098] lets an untrusted author's issue through only with --allow-untrusted-author", () => {
+    expect(
+      parseCommand(
+        ["run", "issue-pr", "--repo", "o/r", "--input", '{"issue":3}', "--allow-untrusted-author"],
+        {},
+      ),
+    ).toMatchObject({ _tag: "run", input: { issue: 3, allowUntrustedAuthor: true } });
+    expect(
+      parseCommand(
+        ["run", "issue-pr", "--repo", "o/r", "--input", '{"issue":3,"allowUntrustedAuthor":true}'],
+        {},
+      )._tag,
+    ).toBe("usage");
+    expect(
+      parseCommand(["run", "issue-pr", "--repo", "o/r", "--input", '{"issue":3}'], {}),
+    ).toMatchObject({
+      input: { issue: 3 },
+    });
+  });
+
   it("[FD-IFC-065] exits 1 from run and from apply when the verdict is failure", async () => {
     const stateDir = mkdtempSync(join(tmpdir(), "fd-local-exit-"));
     const failing = fakeProcesses((c) =>
@@ -146,7 +166,12 @@ describe("the fd local command line", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, "execution.json"),
-      JSON.stringify({ executionId: id, recipe: "issue-pr", repository: "o/r", result: { _tag: "failure", reason: "verify: pnpm test exited 1" } }),
+      JSON.stringify({
+        executionId: id,
+        recipe: "issue-pr",
+        repository: "o/r",
+        result: { _tag: "failure", reason: "verify: pnpm test exited 1" },
+      }),
     );
     writeFileSync(join(dir, "intents.json"), "[]");
     const applied = await Effect.runPromise(

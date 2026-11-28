@@ -1,9 +1,16 @@
 // The local applier: one local execution's intents as GitHub writes made with the operator's token (specs/interfaces.md
 // § `fd local`). `planWrites` maps the intents to writes without any call, so a run without `--apply` prints exactly what
 // `--apply` would write; `applyWrites` makes them in order.
-import { NEUTRAL_PR_REVIEW_MARKER, PR_REVIEW_MARKER } from "@fractalboxdev/flare-dispatch-agentic";
+import {
+  DEFAULT_BRANCH_PREFIX,
+  issueBranch,
+  IssuePrInput,
+  NEUTRAL_PR_REVIEW_MARKER,
+  NEXT_STEP_MARKER_PREFIX,
+  PR_REVIEW_MARKER,
+} from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Match, Schema } from "effect";
-import { GithubApi, gitTokenEnv, httpsRemote, type GithubFailed } from "./github.ts";
+import { GithubApi, GithubFailed, gitTokenEnv, httpsRemote } from "./github.ts";
 import type { LocalIntent } from "./intents.ts";
 import { LocalProcess, processDetail } from "./process.ts";
 
@@ -83,6 +90,8 @@ export type Write =
       readonly title: string;
       readonly body: string;
       readonly labels: readonly string[];
+      /** The recipe's marker in the body, which an open issue of the token user carrying it already answers. */
+      readonly marker: string | undefined;
     }
   | {
       readonly _tag: "ProposePr";
@@ -152,7 +161,12 @@ export const annotationsSection = (a: typeof AnnotationsPayload.Type, comment: s
  * review posted as `COMMENT`, its `check.annotations` folded into the review's body, since a token opens no check run
  * (FD-IFC-110). Any other kind refuses the whole plan, so nothing is applied in part.
  */
-export const planWrites = (recipe: string, repository: string, intents: readonly LocalIntent[]) =>
+export const planWrites = (
+  recipe: string,
+  repository: string,
+  intents: readonly LocalIntent[],
+  input: unknown = undefined,
+) =>
   Effect.gen(function* () {
     const annotations = intents.find((i) => i.kind === "check.annotations");
     const review =
@@ -223,6 +237,7 @@ export const planWrites = (recipe: string, repository: string, intents: readonly
                   title: p.title,
                   body: p.body ?? "",
                   labels: p.labels ?? [],
+                  marker: recipeMarker(p.body ?? ""),
                 },
               ]);
             return Effect.fail(
@@ -231,20 +246,35 @@ export const planWrites = (recipe: string, repository: string, intents: readonly
           }),
         ),
         Match.when("pr.propose", () =>
-          Effect.map(decode(LocalPrPropose, intent), (p): Write[] => [
-            {
-              _tag: "ProposePr",
-              repository: `${p.repo.owner}/${p.repo.name}`,
-              worktree: p.worktree,
-              branch: p.branch,
-              base: p.base,
-              head: p.head,
-              title: p.title,
-              body: p.body,
-              draft: p.draft,
-              labels: p.labels,
-            },
-          ]),
+          Effect.flatMap(decode(LocalPrPropose, intent), (p) => {
+            const expected = expectedBranch(recipe, input);
+            return expected === p.branch
+              ? Effect.succeed(p)
+              : Effect.fail(
+                  new PlanRefused({
+                    key: intent.key,
+                    detail:
+                      expected === null
+                        ? `${recipe} proposes no branch from this execution's input`
+                        : `the branch ${p.branch} is not ${expected}, the branch the input names`,
+                  }),
+                );
+          }).pipe(
+            Effect.map((p): Write[] => [
+              {
+                _tag: "ProposePr",
+                repository: `${p.repo.owner}/${p.repo.name}`,
+                worktree: p.worktree,
+                branch: p.branch,
+                base: p.base,
+                head: p.head,
+                title: p.title,
+                body: p.body,
+                draft: p.draft,
+                labels: p.labels,
+              },
+            ]),
+          ),
         ),
         Match.when("check.annotations", () =>
           recipe === "pr-review"
@@ -261,6 +291,22 @@ export const planWrites = (recipe: string, repository: string, intents: readonly
     }
     return writes;
   });
+
+/** The one marker a local write searches for: `next-steps`' issue marker; any other hidden comment is no marker. */
+export const recipeMarker = (body: string): string | undefined =>
+  (body.match(/<!--[\s\S]*?-->/g) ?? []).find((m) => m.startsWith(NEXT_STEP_MARKER_PREFIX));
+
+/**
+ * The branch `issue-pr`'s input names, `<branchPrefix><issue>`; null for any other recipe or an input that does not
+ * decode, so `fd local apply` pushes no branch a replayed or edited journal names (FD-IFC-109).
+ */
+export const expectedBranch = (recipe: string, input: unknown): string | null => {
+  if (recipe !== "issue-pr") return null;
+  const decoded = Schema.decodeUnknownOption(IssuePrInput)(input);
+  return decoded._tag === "None"
+    ? null
+    : issueBranch(decoded.value.issue, decoded.value.branchPrefix ?? DEFAULT_BRANCH_PREFIX);
+};
 
 /** The markers of `pr-review`'s one review: the signed one and the neutral one `fd local` posts. */
 export const isPrReviewMarker = (marker: string) =>
@@ -310,13 +356,30 @@ const Issues = Schema.Array(
     body: Schema.NullOr(Schema.String),
     html_url: Schema.String,
     pull_request: Schema.optionalKey(Schema.Unknown),
+    user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
   }),
 );
 const Pulls = Schema.Array(Schema.Struct({ number: Schema.Number, html_url: Schema.String }));
 const urlOf = (body: unknown) => String((body as { html_url?: unknown } | null)?.html_url ?? "");
 
-/** The hidden markers a body carries: every `<!-- ... -->` comment. */
-const markersIn = (body: string) => body.match(/<!--[\s\S]*?-->/g) ?? [];
+/** A GitHub answer decoded with `schema`; an answer outside the shape is `GithubFailed`, never a defect. */
+const decodeBody = <S extends Schema.Decoder<unknown>>(
+  schema: S,
+  method: string,
+  path: string,
+  body: unknown,
+) =>
+  Schema.decodeUnknownEffect(schema)(body).pipe(
+    Effect.mapError(
+      () =>
+        new GithubFailed({
+          method,
+          path,
+          status: 200,
+          detail: "the answer is not the expected shape",
+        }),
+    ),
+  );
 
 /** Pages of 100 a marker search reads before it stops. */
 const MARKER_PAGES = 10;
@@ -337,8 +400,9 @@ const findMarked = (path: string, marker: string) =>
     const github = yield* GithubApi;
     const me = yield* tokenUser;
     for (let page = 1; page <= MARKER_PAGES; page++) {
-      const r = yield* github.request("GET", `${path}?per_page=100&page=${page}`);
-      const items = Schema.decodeUnknownSync(Marked)(r.body);
+      const pagePath = `${path}?per_page=100&page=${page}`;
+      const r = yield* github.request("GET", pagePath);
+      const items = yield* decodeBody(Marked, "GET", pagePath, r.body);
       const mine = items.find((c) => c.user?.login === me && c.body?.includes(marker) === true);
       if (mine !== undefined) return mine;
       if (items.length < 100) break;
@@ -346,19 +410,22 @@ const findMarked = (path: string, marker: string) =>
     return undefined;
   });
 
-/** The open issue whose body carries one of `markers`; undefined when there is none. */
-const findIssueWithMarker = (repository: string, markers: readonly string[]) =>
+/**
+ * The token user's open issue whose body carries `marker`; undefined when there is none or no marker is given. An
+ * issue someone else opened never answers it, so no other author can suppress the write (FD-IFC-109).
+ */
+const findIssueWithMarker = (repository: string, marker: string | undefined) =>
   Effect.gen(function* () {
     const github = yield* GithubApi;
-    if (markers.length === 0) return undefined;
+    if (marker === undefined) return undefined;
+    const me = yield* tokenUser;
     for (let page = 1; page <= MARKER_PAGES; page++) {
-      const r = yield* github.request(
-        "GET",
-        `/repos/${repository}/issues?state=open&per_page=100&page=${page}`,
-      );
-      const issues = Schema.decodeUnknownSync(Issues)(r.body);
+      const pagePath = `/repos/${repository}/issues?state=open&creator=${encodeURIComponent(me)}&per_page=100&page=${page}`;
+      const r = yield* github.request("GET", pagePath);
+      const issues = yield* decodeBody(Issues, "GET", pagePath, r.body);
       const found = issues.find(
-        (i) => i.pull_request === undefined && markers.some((m) => i.body?.includes(m)),
+        (i) =>
+          i.pull_request === undefined && i.user?.login === me && i.body?.includes(marker) === true,
       );
       if (found !== undefined) return found;
       if (issues.length < 100) break;
@@ -394,7 +461,7 @@ export const previewWrite = (w: Write) =>
             : `updates review ${r.id}${r.commit_id === undefined || r.commit_id === null ? "" : ` (at ${r.commit_id.slice(0, 7)})`} in place`,
         ),
       CreateIssue: (x) =>
-        Effect.map(findIssueWithMarker(x.repository, markersIn(x.body)), (i) =>
+        Effect.map(findIssueWithMarker(x.repository, x.marker), (i) =>
           i === undefined ? "opens a new issue" : `exists ${i.html_url}`,
         ),
     }),
@@ -467,7 +534,7 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
             }),
           CreateIssue: (x) =>
             Effect.gen(function* () {
-              const found = yield* findIssueWithMarker(x.repository, markersIn(x.body));
+              const found = yield* findIssueWithMarker(x.repository, x.marker);
               if (found !== undefined) return `exists ${found.html_url}`;
               const c = yield* github.request("POST", `/repos/${x.repository}/issues`, {
                 title: x.title,
@@ -483,6 +550,26 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
                   write: describeWrite(x),
                   detail: `the branch ${x.branch} is the base branch or not a branch name`,
                 });
+              // A protected branch is never pushed to, whatever the prefix allows.
+              const branchPath = `/repos/${x.repository}/branches/${encodeURIComponent(x.branch)}`;
+              const branch = yield* github.request("GET", branchPath).pipe(
+                Effect.flatMap((r) =>
+                  decodeBody(
+                    Schema.Struct({ protected: Schema.Boolean }),
+                    "GET",
+                    branchPath,
+                    r.body,
+                  ),
+                ),
+                Effect.catchTag("GithubFailed", (e) =>
+                  e.status === 404 ? Effect.succeed({ protected: false }) : Effect.fail(e),
+                ),
+              );
+              if (branch.protected)
+                return yield* new ApplyFailed({
+                  write: describeWrite(x),
+                  detail: `the branch ${x.branch} is protected`,
+                });
               // A plain push: a branch someone else moved fails here instead of being overwritten.
               const pushed = yield* processes.run(
                 "git",
@@ -495,11 +582,12 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
                   detail: `git push exited ${pushed.exitCode}: ${processDetail(pushed)}`,
                 });
               const owner = x.repository.split("/")[0] ?? "";
-              const open = Schema.decodeUnknownSync(Pulls)(
-                (yield* github.request(
-                  "GET",
-                  `/repos/${x.repository}/pulls?state=open&head=${encodeURIComponent(`${owner}:${x.branch}`)}`,
-                )).body,
+              const pullsPath = `/repos/${x.repository}/pulls?state=open&head=${encodeURIComponent(`${owner}:${x.branch}`)}`;
+              const open = yield* decodeBody(
+                Pulls,
+                "GET",
+                pullsPath,
+                (yield* github.request("GET", pullsPath)).body,
               );
               const existing = open[0];
               const pr =
@@ -516,7 +604,12 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
                       body: x.body,
                       draft: x.draft,
                     })).body;
-              const number = Number((pr as { number?: unknown }).number);
+              const { number } = yield* decodeBody(
+                Schema.Struct({ number: Schema.Number }),
+                existing === undefined ? "POST" : "PATCH",
+                `/repos/${x.repository}/pulls`,
+                pr,
+              );
               if (x.labels.length > 0)
                 yield* github.request("POST", `/repos/${x.repository}/issues/${number}/labels`, {
                   labels: x.labels,

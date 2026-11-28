@@ -10,10 +10,10 @@ import { fakeGithub, fakeProcesses, ok } from "./fakes.test-support.ts";
 import type { LocalIntent } from "./intents.ts";
 
 const repo = { owner: "o", name: "r" };
-const plan = (recipe: string, intents: readonly LocalIntent[]) =>
-  Effect.runPromiseExit(planWrites(recipe, "o/r", intents));
-const planned = async (recipe: string, intents: readonly LocalIntent[]) => {
-  const exit = await plan(recipe, intents);
+const plan = (recipe: string, intents: readonly LocalIntent[], input?: unknown) =>
+  Effect.runPromiseExit(planWrites(recipe, "o/r", intents, input));
+const planned = async (recipe: string, intents: readonly LocalIntent[], input?: unknown) => {
+  const exit = await plan(recipe, intents, input);
   if (Exit.isFailure(exit)) throw new Error("plan refused");
   return exit.value;
 };
@@ -107,7 +107,11 @@ describe("the local applier's plan", () => {
       message: "m",
     });
     const writes = await planned("pr-review", [
-      { key: "run:comment:0", kind: "comment", payload: { repo, issue_number: 9, marker: NEUTRAL_PR_REVIEW_MARKER, body: comment } },
+      {
+        key: "run:comment:0",
+        kind: "comment",
+        payload: { repo, issue_number: 9, marker: NEUTRAL_PR_REVIEW_MARKER, body: comment },
+      },
       {
         key: "run:annotate:0",
         kind: "check.annotations",
@@ -146,7 +150,7 @@ describe("the local applier's plan", () => {
     ).toBe(true);
   });
 
-  it("[FD-IFC-109] refuses a pr.propose whose branch is not a branch name, and pushes none onto its base", async () => {
+  it("[FD-IFC-109] plans a pr.propose only onto the branch the execution's input names", async () => {
     const payload = (branch: string) => ({
       repo,
       worktree: "/w",
@@ -158,20 +162,21 @@ describe("the local applier's plan", () => {
       draft: true,
       labels: [],
     });
+    const intent = (branch: string): LocalIntent => ({
+      key: "run:propose:0",
+      kind: "pr.propose",
+      payload: payload(branch),
+    });
+    const input = { repo, issue: 7 };
+    expect(Exit.isFailure(await plan("issue-pr", [intent("-x")], input))).toBe(true);
+    expect(Exit.isFailure(await plan("issue-pr", [intent("main")], input))).toBe(true);
+    // A journal with no input, or another recipe's, proposes no branch.
+    expect(Exit.isFailure(await plan("issue-pr", [intent("issue-7")]))).toBe(true);
+    expect(Exit.isFailure(await plan("next-steps", [intent("issue-7")], input))).toBe(true);
+    expect(await planned("issue-pr", [intent("issue-7")], input)).toHaveLength(1);
     expect(
-      Exit.isFailure(
-        await plan("issue-pr", [
-          { key: "run:propose:0", kind: "pr.propose", payload: payload("-x") },
-        ]),
-      ),
-    ).toBe(true);
-    const onBase = await planned("issue-pr", [
-      { key: "run:propose:0", kind: "pr.propose", payload: payload("main") },
-    ]);
-    const github = fakeGithub(() => ({ status: 200, body: [] }));
-    const { exit, processes } = await apply(onBase, github);
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(processes.calls).toHaveLength(0);
+      await planned("issue-pr", [intent("fix/issue-7")], { ...input, branchPrefix: "fix/issue-" }),
+    ).toHaveLength(1);
   });
 });
 
@@ -225,21 +230,46 @@ describe("the local applier", () => {
       title: "t",
       body: "b\n<!-- next-step: t -->",
       labels: ["triage:next-step"],
+      marker: "<!-- next-step: t -->",
     };
-    const found = fakeGithub(() => ({
-      status: 200,
-      body: [{ number: 5, body: "x <!-- next-step: t -->", html_url: "https://h/5" }],
-    }));
+    const found = fakeGithub((c) =>
+      c.path === "/user"
+        ? { status: 200, body: { login: "me" } }
+        : {
+            status: 200,
+            body: [
+              {
+                number: 5,
+                body: "x <!-- next-step: t -->",
+                html_url: "https://h/5",
+                user: { login: "me" },
+              },
+            ],
+          },
+    );
     const { exit } = await apply([write], found);
     expect(exit).toEqual(
       Exit.succeed([{ write: describeWrite(write), outcome: "exists https://h/5" }]),
     );
     expect(found.calls.some((c) => c.method === "POST")).toBe(false);
 
+    // An issue someone else opened with the same marker answers nothing.
     const fresh = fakeGithub((c) =>
-      c.method === "GET"
-        ? { status: 200, body: [] }
-        : { status: 201, body: { html_url: "https://h/6" } },
+      c.path === "/user"
+        ? { status: 200, body: { login: "me" } }
+        : c.method === "GET"
+          ? {
+              status: 200,
+              body: [
+                {
+                  number: 9,
+                  body: "<!-- next-step: t -->",
+                  html_url: "https://h/9",
+                  user: { login: "other" },
+                },
+              ],
+            }
+          : { status: 201, body: { html_url: "https://h/6" } },
     );
     await apply([write], fresh);
     expect(fresh.calls.at(-1)).toMatchObject({
@@ -263,9 +293,11 @@ describe("the local applier", () => {
       labels: [],
     };
     const github = fakeGithub((c) =>
-      c.method === "GET"
-        ? { status: 200, body: [] }
-        : { status: 201, body: { number: 11, html_url: "https://h/pull/11" } },
+      c.path.includes("/branches/")
+        ? 404
+        : c.method === "GET"
+          ? { status: 200, body: [] }
+          : { status: 201, body: { number: 11, html_url: "https://h/pull/11" } },
     );
     const { exit, processes } = await apply([write], github);
     expect(exit).toEqual(
@@ -284,6 +316,59 @@ describe("the local applier", () => {
       path: "/repos/o/r/pulls",
       body: { head: "issue-7", base: "main", draft: true },
     });
+  });
+
+  it("[FD-IFC-109] pushes nothing onto the base branch or a protected branch", async () => {
+    const write = (branch: string): Write => ({
+      _tag: "ProposePr",
+      repository: "o/r",
+      worktree: "/w",
+      branch,
+      base: "main",
+      head: "a".repeat(40),
+      title: "t",
+      body: "b",
+      draft: true,
+      labels: [],
+    });
+    const onBase = await apply(
+      [write("main")],
+      fakeGithub(() => 404),
+    );
+    expect(Exit.isFailure(onBase.exit)).toBe(true);
+    expect(onBase.processes.calls).toHaveLength(0);
+    const guarded = await apply(
+      [write("issue-7")],
+      fakeGithub((c) =>
+        c.path.includes("/branches/") ? { status: 200, body: { protected: true } } : 404,
+      ),
+    );
+    expect(Exit.isFailure(guarded.exit) && JSON.stringify(guarded.exit.cause)).toContain(
+      "is protected",
+    );
+    expect(guarded.processes.calls).toHaveLength(0);
+  });
+
+  it("[FD-IFC-109] a marker that is not the recipe's marks nothing, so it cannot suppress an issue", async () => {
+    const { recipeMarker } = await import("./applier.ts");
+    expect(recipeMarker("x <!-- anything --> <!-- next-step: a-b -->")).toBe(
+      "<!-- next-step: a-b -->",
+    );
+    expect(recipeMarker("x <!-- anything -->")).toBeUndefined();
+  });
+
+  it("an answer outside the expected shape fails the write, never the process", async () => {
+    const github = fakeGithub((c) =>
+      c.path === "/user"
+        ? { status: 200, body: { login: "me" } }
+        : { status: 200, body: { not: "a list" } },
+    );
+    const { exit } = await apply(
+      [{ _tag: "Comment", repository: "o/r", issue: 3, body: "b", marker: "<!-- m -->" }],
+      github,
+    );
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("ApplyFailed");
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).not.toContain("Die");
   });
 
   const review: Write = {

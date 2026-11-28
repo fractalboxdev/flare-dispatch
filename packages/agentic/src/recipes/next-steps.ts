@@ -126,9 +126,12 @@ const normalize = (text: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 
+/** The prefix of `next-steps`' marker, by which the local applier tells it from any other hidden comment. */
+export const NEXT_STEP_MARKER_PREFIX = "<!-- next-step: ";
+
 /** The marker an issue `next-steps` opens carries in its body: the normalized title, so a repeat finds it. */
 export const nextStepMarker = (title: string) =>
-  `<!-- next-step: ${normalize(title).replace(/ /g, "-").slice(0, 80)} -->`;
+  `${NEXT_STEP_MARKER_PREFIX}${normalize(title).replace(/ /g, "-").slice(0, 80)} -->`;
 
 /**
  * Whether an open issue already covers the item: one carries its marker or its title, or names one of its requirement

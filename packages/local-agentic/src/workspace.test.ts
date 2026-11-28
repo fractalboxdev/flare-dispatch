@@ -107,7 +107,7 @@ describe("issue-pr's local workspace", () => {
           branchPrefix: "issue-",
           base: undefined,
         });
-        yield* ws.edit("fix it");
+        yield* ws.edit("fix it", { shell: true });
         const changed = yield* ws.changedPaths();
         const manifest = yield* ws.stage({
           message: "fix: a\n\nCloses #7.",
@@ -180,11 +180,19 @@ describe("issue-pr's local workspace", () => {
         env: process.env,
         intents: log,
       }).pipe(
-        Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+        Layer.provide(
+          Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+        ),
       );
     const open = (branch: string) =>
       Effect.flatMap(IssueWorkspaces, (w) =>
-        w.open({ repository: "o/r", name: "issue-5", branch, branchPrefix: "issue-", base: "main" }),
+        w.open({
+          repository: "o/r",
+          name: "issue-5",
+          branch,
+          branchPrefix: "issue-",
+          base: "main",
+        }),
       );
     const first = await Effect.runPromise(
       Effect.gen(function* () {
@@ -199,7 +207,10 @@ describe("issue-pr's local workspace", () => {
       Effect.gen(function* () {
         const ws = yield* open("issue-5");
         const changed = yield* ws.changedPaths();
-        yield* ws.stage({ message: "fix: a", pr: { title: "fix: a", body: "b", draft: true, labels: [] } });
+        yield* ws.stage({
+          message: "fix: a",
+          pr: { title: "fix: a", body: "b", draft: true, labels: [] },
+        });
         return { ws, changed };
       }).pipe(Effect.provide(layer(log))),
     );
@@ -244,11 +255,86 @@ describe("issue-pr's local workspace", () => {
     );
   });
 
-  it("[FD-AGT-099] runs the edit loop with edit tools and no web tool, and keeps the GitHub token from it", () => {
-    const claude = editLoopCommand("claude", "claude-opus-5-5");
+  it("[FD-AGT-099] runs the edit loop with file tools, no web tool, no MCP server and only the user's settings, and keeps the GitHub token from it", () => {
+    const claude = editLoopCommand("claude", "claude-opus-5-5", true) ?? ([] as readonly string[]);
+    const arg = (flag: string) => claude[claude.indexOf(flag) + 1];
     expect(claude).toContain("acceptEdits");
-    expect(claude[claude.indexOf("--disallowedTools") + 1]).toBe("WebFetch WebSearch");
-    expect(editLoopCommand("codex", "m").slice(0, 2)).toEqual(["codex", "exec"]);
+    expect(claude).toContain("--strict-mcp-config");
+    expect(arg("--setting-sources")).toBe("user");
+    expect(arg("--tools")).toBe("Read,Edit,Write,Glob,Grep,Bash");
+    expect(arg("--disallowedTools")).toBe("WebFetch WebSearch");
+    expect(arg("--allowedTools")).toContain("Bash(pnpm test*)");
+    expect(arg("--allowedTools")).not.toContain("Bash(node");
+    expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
     expect(workEnv({ GH_TOKEN: "x", GITHUB_TOKEN: "y", PATH: "/bin" })).toEqual({ PATH: "/bin" });
+  });
+
+  it("[FD-AGT-098] gives an edit loop without a shell file tools alone, and starts no codex loop", () => {
+    const claude = editLoopCommand("claude", "m", false) ?? ([] as readonly string[]);
+    expect(claude[claude.indexOf("--tools") + 1]).toBe("Read,Edit,Write,Glob,Grep");
+    expect(claude[claude.indexOf("--allowedTools") + 1]).not.toContain("Bash");
+    expect(editLoopCommand("codex", "m", false)).toBeNull();
+  });
+
+  it("[FD-AGT-099] reports a reuse whose requested branch already exists as that conflict", async () => {
+    const f = fixture();
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: intentLog(),
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const open = (branch: string) =>
+      Effect.flatMap(IssueWorkspaces, (w) =>
+        w.open({
+          repository: "o/r",
+          name: "issue-6",
+          branch,
+          branchPrefix: "issue-",
+          base: "main",
+        }),
+      );
+    await Effect.runPromise(open("old/issue-6").pipe(Effect.provide(layer)));
+    git(f.checkout, "branch", "issue-6", "main");
+    const exit = await Effect.runPromiseExit(open("issue-6").pipe(Effect.provide(layer)));
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain(
+      "the branch issue-6 already exists; the worktree issue-6 is on old/issue-6",
+    );
+  });
+
+  it("[FD-AGT-100] reads a file at the base commit, not as the worktree holds it", async () => {
+    const f = fixture();
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: intentLog(),
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-11",
+          branch: "issue-11",
+          branchPrefix: "issue-",
+          base: "main",
+        });
+        writeFileSync(join(ws.dir, "a.txt"), "edited\n");
+        return {
+          base: yield* ws.readBase("a.txt"),
+          now: yield* ws.read("a.txt"),
+          none: yield* ws.readBase("b.txt"),
+        };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(read).toEqual({ base: "one\n", now: "edited\n", none: null });
   });
 });

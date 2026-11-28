@@ -5,6 +5,7 @@ import type { RunResult } from "@fractalboxdev/mameko-run";
 import { Context, Effect, Exit, Schema } from "effect";
 import { promptMessages, sanitizeModelText } from "../boundary.ts";
 import { TRUSTED_ASSOCIATIONS } from "../declaration.ts";
+import { modelDenied, pathInvalid, sensitivePath } from "../staged-write/gate.ts";
 import type { Manifest, PullRequestFields } from "../staged-write/manifest.ts";
 import { extractJson } from "./pr-review.ts";
 import { ReadFailed } from "./spec-drift-pr.ts";
@@ -23,6 +24,11 @@ export const IssuePrInput = Schema.Struct({
   /** The branch the pull request targets; the repository's default branch when absent. */
   baseBranch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** The prefix of the pull request's branch, `issue-` when absent: the branch is `<prefix><issue>` (FD-AGT-098). */
+  /**
+   * Whether an issue from an author outside the repository's trusted members may drive the edit loop; false when
+   * absent. `fd local` sets it only from its `--allow-untrusted-author` flag (FD-AGT-098).
+   */
+  allowUntrustedAuthor: Schema.optionalKey(Schema.Boolean),
   branchPrefix: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,60}$/)),
   ),
@@ -59,13 +65,22 @@ export interface IssueWorkspace {
   readonly baseCommit: string;
   /** Whether an earlier execution left this worktree, whose uncommitted edits the edit loop continues from. */
   readonly reused: boolean;
-  readonly edit: (prompt: string) => Effect.Effect<EditLoopResult>;
+  /**
+   * One edit-loop run in the worktree. With `shell` false the loop gets file tools alone and runs no command, which
+   * an issue from an untrusted author requires (FD-AGT-098).
+   */
+  readonly edit: (
+    prompt: string,
+    options: { readonly shell: boolean },
+  ) => Effect.Effect<EditLoopResult>;
   readonly run: (command: string, timeoutMs: number) => Effect.Effect<CommandResult>;
   /** The paths the worktree changes against `baseCommit`, untracked files included. */
   readonly changedPaths: () => Effect.Effect<readonly string[]>;
   /** The worktree's unified diff against `baseCommit`, untracked files included. */
   readonly diff: () => Effect.Effect<string>;
   readonly read: (path: string) => Effect.Effect<string | null>;
+  /** A file's text at `baseCommit`, null when it is absent there: what the checks are taken from (FD-AGT-100). */
+  readonly readBase: (path: string) => Effect.Effect<string | null>;
   /** Gates the changes as a staged write and records them on the branch; a refused write is `StageFailed`. */
   readonly stage: (input: {
     readonly message: string;
@@ -138,7 +153,12 @@ const quoted = (text: string) => text.replaceAll("`", "'");
  * The edit loop's prompt: the issue as data, then the rules. Text from an author outside the repository's trusted
  * members is marked as data from an untrusted principal (FD-AGT-006).
  */
-export const issuePrompt = (issue: IssueDetail, checks: readonly string[], reused = false) => {
+export const issuePrompt = (
+  issue: IssueDetail,
+  checks: readonly string[],
+  reused = false,
+  shell = true,
+) => {
   const trusted = TRUSTED_ASSOCIATIONS.has(issue.authorAssociation);
   return [
     `Resolve GitHub issue #${issue.number} in this worktree with the smallest complete change.`,
@@ -150,7 +170,9 @@ export const issuePrompt = (issue: IssueDetail, checks: readonly string[], reuse
     "Do not edit package manifests, lockfiles, CI workflows or secrets.",
     checks.length === 0
       ? "The repository defines no checks."
-      : `These checks must pass afterwards; run them before you finish: ${checks.map((c) => `\`${c}\``).join(", ")}.`,
+      : shell
+        ? `These checks must pass afterwards; run them before you finish: ${checks.map((c) => `\`${c}\``).join(", ")}.`
+        : `You cannot run commands. These checks run after you finish and must pass: ${checks.map((c) => `\`${c}\``).join(", ")}.`,
     "",
     trusted
       ? "<issue>"
@@ -384,6 +406,20 @@ const putVerifyLog = (log: readonly string[]) =>
       );
   });
 
+/**
+ * The first changed path the staged write would refuse, as the refusal reason, or null: an invalid path, a path a
+ * model-authored write never touches, or a sensitive path, coding-agent configuration included. It runs before any
+ * check, so no edited manifest, script configuration or agent hook runs on the machine (FD-AGT-099).
+ */
+export const refusedChange = (changed: readonly string[]): string | null => {
+  for (const path of changed) {
+    if (pathInvalid(path)) return `writeback: path-invalid ${path}`;
+    if (modelDenied(path)) return `writeback: protected-path ${path}`;
+    if (sensitivePath(path)) return `writeback: sensitive-not-opted-in ${path}`;
+  }
+  return null;
+};
+
 /** The `issue-pr` body. */
 export const runIssuePr = (input: IssuePrInput) =>
   Effect.gen(function* () {
@@ -391,6 +427,11 @@ export const runIssuePr = (input: IssuePrInput) =>
     const issue = yield* (yield* IssueRead).issue(repository, input.issue);
     if (issue.state !== "open")
       return { _tag: "skipped", detail: "not-applicable: issue-closed" } satisfies RunResult;
+    const trusted = TRUSTED_ASSOCIATIONS.has(issue.authorAssociation);
+    if (!trusted && input.allowUntrustedAuthor !== true)
+      return { _tag: "skipped", detail: "not-applicable: author-not-trusted" } satisfies RunResult;
+    // An untrusted author's issue drives an edit loop with file tools alone; a trusted one may run the checks.
+    const shell = trusted;
 
     const branchPrefix = input.branchPrefix ?? DEFAULT_BRANCH_PREFIX;
     const workspace = yield* (yield* IssueWorkspaces).open({
@@ -400,11 +441,18 @@ export const runIssuePr = (input: IssuePrInput) =>
       branchPrefix,
       base: input.baseBranch,
     });
-    const manifest = yield* workspace.read("package.json");
-    const lock = (yield* workspace.read("pnpm-lock.yaml")) !== null;
+    // The checks come from the base commit, so an edit to the worktree's manifest never chooses what runs.
+    const manifest = yield* workspace.readBase("package.json");
+    const lock = (yield* workspace.readBase("pnpm-lock.yaml")) !== null;
+    const refused = Effect.map(workspace.changedPaths(), refusedChange);
+    if (workspace.reused) {
+      const earlier = yield* refused;
+      if (earlier !== null) return { _tag: "failure", reason: earlier } satisfies RunResult;
+    }
 
     const loop = yield* workspace.edit(
-      issuePrompt(issue, checkCommands(manifest, lock, ["crates/"]), workspace.reused),
+      issuePrompt(issue, checkCommands(manifest, lock, ["crates/"]), workspace.reused, shell),
+      { shell },
     );
     if (editLoopUnavailable(loop))
       return { _tag: "failure", reason: "infra: edit loop unavailable" } satisfies RunResult;
@@ -414,22 +462,27 @@ export const runIssuePr = (input: IssuePrInput) =>
     const log: string[] = [];
     const runChecks = Effect.gen(function* () {
       const changed = yield* workspace.changedPaths();
-      const checks = checkCommands(yield* workspace.read("package.json"), lock, changed);
+      const blocked = refusedChange(changed);
+      const checks = blocked === null ? checkCommands(manifest, lock, changed) : [];
       for (const command of checks) {
         const failed = yield* runCheck(workspace, command, log);
-        if (failed !== null) return { changed, checks, failed };
+        if (failed !== null) return { changed, checks, failed, blocked };
       }
-      return { changed, checks, failed: null };
+      return { changed, checks, failed: null, blocked };
     });
 
     let verify = yield* runChecks;
-    if (verify.failed !== null) {
+    if (verify.blocked === null && verify.failed !== null) {
       // One fix cycle: the edit loop reads the failing check's output, then every check runs again.
-      const fix = yield* workspace.edit(fixPrompt(verify.failed.command, verify.failed.output));
+      const fix = yield* workspace.edit(fixPrompt(verify.failed.command, verify.failed.output), {
+        shell,
+      });
       log.push(`# fix cycle after ${verify.failed.command}: edit loop exited ${fix.exitCode ?? "unstarted"}`);
       if (!editLoopUnavailable(fix)) verify = yield* runChecks;
     }
     yield* putVerifyLog(log);
+    if (verify.blocked !== null)
+      return { _tag: "failure", reason: verify.blocked } satisfies RunResult;
     if (verify.failed !== null)
       return {
         _tag: "failure",

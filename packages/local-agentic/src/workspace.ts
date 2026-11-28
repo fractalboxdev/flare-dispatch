@@ -27,58 +27,64 @@ export type EditLoopKind = "claude" | "codex";
 /** The edit loop's timeout: 45 min. */
 export const EDIT_LOOP_TIMEOUT_MS = 2_700_000;
 
-/** Tools the Claude Code edit loop may use: file edits, and the repository's checks and read-only git commands. */
-export const EDIT_LOOP_TOOLS = [
-  "Read",
-  "Edit",
-  "Write",
-  "Glob",
-  "Grep",
+/** File tools: what the edit loop always has. */
+export const EDIT_LOOP_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] as const;
+
+/** The commands the edit loop may run where the issue's author is trusted: the repository's checks and read-only git. */
+export const EDIT_LOOP_COMMANDS = [
   "Bash(pnpm lint*)",
   "Bash(pnpm typecheck*)",
   "Bash(pnpm test*)",
   "Bash(pnpm vitest*)",
   "Bash(pnpm spec:renumber*)",
-  "Bash(pnpm format*)",
   "Bash(pnpm rust:check*)",
   "Bash(cargo fmt*)",
   "Bash(cargo check*)",
   "Bash(cargo clippy*)",
   "Bash(cargo test*)",
-  "Bash(node --experimental-strip-types scripts/*)",
   "Bash(git diff*)",
   "Bash(git status*)",
   "Bash(git log*)",
-  "Bash(ls*)",
 ] as const;
 
 /**
- * The edit loop's command. Claude Code runs in print mode with edits accepted, the tools above alone, every other
- * permission prompt denied and no web tool; Codex runs `exec` sandboxed to the worktree. Both read the prompt on stdin.
+ * The edit loop's command. Claude Code runs in print mode with edits accepted; its built-in tools are the file tools,
+ * plus `Bash` limited to the commands above only when `shell` is true; every other permission prompt is denied; it
+ * loads no MCP server and only the user's own settings, so no `.claude/` settings or hooks in the worktree run. Codex
+ * runs `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the
+ * loop does not start. Both read the prompt on stdin.
  */
 export const editLoopCommand = (
   kind: EditLoopKind,
   model: string,
-): readonly [string, ...string[]] =>
+  shell: boolean,
+): readonly [string, ...string[]] | null =>
   kind === "claude"
     ? [
         "claude",
         "-p",
         "--model",
         model,
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--tools",
+        [...EDIT_LOOP_FILE_TOOLS, ...(shell ? ["Bash"] : [])].join(","),
         "--permission-mode",
         "acceptEdits",
         "--permission-prompts",
         "none",
         "--allowedTools",
-        EDIT_LOOP_TOOLS.join(" "),
+        [...EDIT_LOOP_FILE_TOOLS, ...(shell ? EDIT_LOOP_COMMANDS : [])].join(" "),
         "--disallowedTools",
         "WebFetch WebSearch",
         "--no-session-persistence",
         "--output-format",
         "json",
       ]
-    : ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"];
+    : shell
+      ? ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]
+      : null;
 
 /** The variables a check or the edit loop never receives: the GitHub token stays with local mode. */
 const WITHHELD = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"] as const;
@@ -187,7 +193,19 @@ export const localIssueWorkspacesLayer = (
               // A rerun continues in the worktree an earlier execution left, edits included, on the requested branch.
               dir = earlier;
               const current = (yield* gitOk(dir, ["branch", "--show-current"])).trim();
-              if (current !== input.branch) yield* gitOk(dir, ["branch", "-m", input.branch]);
+              if (current !== input.branch) {
+                const taken = yield* git(dir, [
+                  "show-ref",
+                  "--verify",
+                  "--quiet",
+                  `refs/heads/${input.branch}`,
+                ]);
+                if (taken.exitCode === 0)
+                  return yield* new WorkspaceFailed({
+                    detail: `the branch ${input.branch} already exists; the worktree ${input.name} is on ${current}`,
+                  });
+                yield* gitOk(dir, ["branch", "-m", input.branch]);
+              }
               baseCommit = (yield* gitOk(dir, ["merge-base", "HEAD", `origin/${base}`])).trim();
             } else {
               const added = yield* processes.run(
@@ -207,8 +225,16 @@ export const localIssueWorkspacesLayer = (
               dir,
               baseCommit,
               reused: earlier !== null,
-              edit: (prompt) => {
-                const [command, ...args] = editLoopCommand(config.editLoop, config.editModel);
+              edit: (prompt, options) => {
+                const argv = editLoopCommand(config.editLoop, config.editModel, options.shell);
+                if (argv === null)
+                  return Effect.as(
+                    Effect.logWarning(
+                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
+                    ),
+                    { started: false, exitCode: null },
+                  );
+                const [command, ...args] = argv;
                 return Effect.map(
                   processes.run(command, args, {
                     cwd: dir,
@@ -255,6 +281,10 @@ export const localIssueWorkspacesLayer = (
                   ]);
                   return [...new Set([...nul(changed.stdout), ...nul(untracked.stdout)])].sort();
                 }),
+              readBase: (path) =>
+                Effect.map(git(dir, ["show", `${baseCommit}:${path}`]), (r) =>
+                  r.exitCode === 0 ? r.stdout : null,
+                ),
               read: (path) =>
                 Effect.promise(() => readFile(join(dir, path), "utf8").catch(() => null)),
               stage: (stageInput) =>
