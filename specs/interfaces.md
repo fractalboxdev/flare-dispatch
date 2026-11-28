@@ -286,7 +286,7 @@ stateDiagram-v2
 | `issue` with `number` | Close the issue, with the state reason `duplicate` where it names an original |
 | `issue` with `title` | Create the issue, unless an open issue carries its body's marker |
 | `pr.propose` | Push the branch over HTTPS with the token, never forced and never onto the base branch, then open a draft pull request or update the open one |
-| `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` and the reviewed commit are listed in the body |
+| `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` the review comment does not already show, and the reviewed commit, are listed in the body |
 
 ### MCP tools
 
@@ -459,8 +459,8 @@ A `containment` identity tightens controls and does not release them. The order 
 ### `fd local`
 
 - **FD-IFC-108** · phase 2 · `V-UNIT` — `fd local run` must execute `triage-issues`, `next-steps`, `issue-pr` and `pr-review` in its own process on mameko's local runner, journaled in a SQLite file in the execution's directory under the state directory, and must write the execution's intents and verdict beside the journal.
-- **FD-IFC-109** · phase 2 · `V-UNIT` — Without `--apply`, `fd local run` must make no GitHub write; with `--apply`, or through `fd local apply <id>` after a `success` verdict, the local applier must make the writes the § `fd local` intent table maps the intents to, in intent order, and must refuse every write of an execution with an intent kind outside that table.
-- **FD-IFC-110** · phase 2 · `V-UNIT` — The local applier must keep `pr-review`'s output as one pull-request review per pull request, posted with event `COMMENT` on the reviewed head commit, because a personal token opens no check run, and updated in place on a later execution when the token user's earlier review carries the marker; a run without `--apply` must print which review it would update, reading GitHub without writing.
+- **FD-IFC-109** · phase 2 · `V-UNIT` — Without `--apply`, `fd local run` must make no GitHub write; with `--apply`, or through `fd local apply <id>` after a `success` verdict, the local applier must make the writes the § `fd local` intent table maps the intents to, in intent order, and must refuse every write of an execution with an intent kind outside that table; `fd local run` and `fd local apply` must exit with the code the exit-code table assigns to the execution's verdict.
+- **FD-IFC-110** · phase 2 · `V-UNIT` — The local applier must keep `pr-review`'s output as one pull-request review per pull request that lists each finding once, posted with event `COMMENT` on the reviewed head commit, because a personal token opens no check run, and updated in place on a later execution when the token user's earlier review carries the marker; a run without `--apply` must print which review it would update, reading GitHub without writing.
 - **FD-IFC-113** · phase 2 · `V-UNIT` — `fd local` must post unsigned text: `pr-review`'s heading `## Review: <outcome>` and marker `<!-- review: pr-review -->`, `triage-issues`' marker `<!-- triage: triage-issues -->`, and no footer, so no comment, review, issue or pull request it writes names FlareDispatch.
 - **FD-IFC-111** · phase 2 · `V-UNIT` — `fd local run pr-review` must build the `pr-review` input from the pull request's GitHub record, must review a draft as though it carried `request-ai-review`, since the command names the pull request, and must read the review diff in a detached worktree at the head that it removes when the execution ends.
 - **FD-IFC-112** · phase 2 · `V-UNIT` — `fd local` must pass the GitHub token to `git` only through `GIT_CONFIG_*` environment variables, never in an argument or a remote URL, and must withhold it from the model client, the edit loop and every check process.
