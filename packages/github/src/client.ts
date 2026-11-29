@@ -121,6 +121,12 @@ export const observeHeaders = (headers: Headers, now: number): QuotaObservation 
  * One REST call under an installation token. Every response's rate-limit headers reach the installation quota
  * before the status is read, so a refused call still informs the next permit.
  */
+/**
+ * The `User-Agent` of every request FlareDispatch sends to GitHub's REST API: GitHub refuses a request without one, and
+ * a Worker's `fetch` sends none (FD-GH-103).
+ */
+export const GITHUB_USER_AGENT = "flare-dispatch";
+
 export const restRequest =
   (options: GithubClientOptions, quota: InstallationQuota["Service"]) =>
   <A>(
@@ -142,6 +148,7 @@ export const restRequest =
               accept: "application/vnd.github+json",
               authorization: `Bearer ${token}`,
               "x-github-api-version": "2022-11-28",
+              "user-agent": GITHUB_USER_AGENT,
               ...(body === undefined ? {} : { "content-type": "application/json" }),
             },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),

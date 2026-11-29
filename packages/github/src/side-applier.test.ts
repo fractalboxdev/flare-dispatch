@@ -758,7 +758,14 @@ describe("releases", () => {
         id: expect.any(Number),
         tag_name: "v1.2.0",
         draft: true,
-        assets: [{ name: "fd.tgz", digest: `sha256:${createHash("sha256").update(new Uint8Array([1, 2])).digest("hex")}` }],
+        assets: [
+          {
+            name: "fd.tgz",
+            digest: `sha256:${createHash("sha256")
+              .update(new Uint8Array([1, 2]))
+              .digest("hex")}`,
+          },
+        ],
       },
     ]);
     expect(await lookup(w, r)).toMatchObject({ _tag: "found" });
@@ -802,7 +809,8 @@ describe("the release provenance gate", () => {
       draft: true,
       assets: [{ name: ARTIFACT.name, digest }],
     });
-  const publish = (artifacts: unknown[] = [ARTIFACT]) => row("release.publish", { tag: "v1.2.0", artifacts });
+  const publish = (artifacts: unknown[] = [ARTIFACT]) =>
+    row("release.publish", { tag: "v1.2.0", artifacts });
   const published = (w: World) => w.side.calls.filter((c) => c === "publishRelease").length;
 
   it("asks the gate about each asset by the digest GitHub holds, attributed to the row's execution, before it publishes", async () => {
@@ -842,7 +850,10 @@ describe("the release provenance gate", () => {
   });
 
   it("ends the row refused with the gate's provenance reason and leaves the release a draft", async () => {
-    for (const reason of ["provenance: release statement missing", "provenance: release built warm"]) {
+    for (const reason of [
+      "provenance: release statement missing",
+      "provenance: release built warm",
+    ]) {
       const w = world();
       drafted(w);
       w.releaseGate = { _tag: "refused", reason, artifact: "fd.tgz" };
@@ -856,7 +867,10 @@ describe("the release provenance gate", () => {
     const w = world();
     drafted(w);
     w.releaseGate = { _tag: "unavailable", reason: "statements: D1 unavailable" };
-    expect(await apply(w, publish())).toEqual({ _tag: "retryable", reason: "statements: D1 unavailable" });
+    expect(await apply(w, publish())).toEqual({
+      _tag: "retryable",
+      reason: "statements: D1 unavailable",
+    });
     const bare = world();
     drafted(bare);
     bare.releaseGate = undefined;
@@ -871,7 +885,10 @@ describe("the release provenance gate", () => {
     const w = world();
     w.releaseGate = undefined;
     w.side.releases.push({ id: 1, tag_name: "v1.2.0", draft: true, assets: [] });
-    expect(await apply(w, row("release.publish", { tag: "v1.2.0" }))).toEqual({ _tag: "applied", externalRef: "1" });
+    expect(await apply(w, row("release.publish", { tag: "v1.2.0" }))).toEqual({
+      _tag: "applied",
+      externalRef: "1",
+    });
     expect(published(w)).toBe(1);
   });
 });
