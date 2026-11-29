@@ -561,3 +561,24 @@ describe("unit budgets and the unit queue", () => {
     expect(storage.alarm()).toBe(at(3, 0));
   });
 });
+
+describe("an installation with an empty repository", () => {
+  it("[FD-INT-073] skips a repository whose default branch has no head and still runs the next repository's schedules", async () => {
+    const scheduled = manifest([
+      { recipe: "triage-issues", triggers: ["cron"], schedules: [{ cron: "0 3 * * *" }] },
+    ]);
+    const h = await harness({
+      settings: { catalog: catalogRuns("development") },
+      repos: {
+        "acme/empty": repoWithManifest(undefined, { branches: {} }),
+        [REPO]: repoWithManifest(scheduled),
+      },
+      installations: { "acme/empty": 7, [REPO]: 7 },
+    });
+    const result = await h.run(
+      runTickUnit({ _tag: "schedules", installation: 7, scheduledAt: at(3, 0), repoIndex: 0 }),
+    );
+    expect(result.skipped).toBeNull();
+    expect(h.records().map((r) => [r.run, r.scope_id ?? REPO])).toEqual([["triage-issues", REPO]]);
+  });
+});
