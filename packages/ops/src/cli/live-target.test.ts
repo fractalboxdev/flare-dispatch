@@ -3,10 +3,12 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   APP_PERMISSIONS,
+  canonicalJson,
   DeployTarget,
   MERGE_GATE_CHECKS,
   parseJsonc,
   placeholderOverlay,
+  settingsDrift,
   settingsFromConfig,
   type RenderedWorker,
 } from "../index.ts";
@@ -31,7 +33,8 @@ const OBJECT_STORE = { accessKeyId: "r2-key-id", secretAccessKey: "r2-secret" };
 const TEMPLATE = `{
   "name": "fd-cp",
   "keep_vars": false,
-  "vars": { "PLANE_ID": "fd" },
+  "vars": { "PLANE_ID": "fd", "SPEND": { "budgetUsd": 50, "fixedUsd": 0 } },
+  "ai": { "binding": "AI" },
   "d1_databases": [{ "binding": "DB", "database_name": "fd-db", "database_id": "d1-id", "migrations_dir": "migrations" }],
   "durable_objects": { "bindings": [{ "name": "MONITOR", "class_name": "LivenessMonitor" }] },
   "triggers": { "crons": ["* * * * *"] },
@@ -46,7 +49,16 @@ const worker: RenderedWorker = {
 };
 
 /** A fake Cloudflare API, GitHub API, Worker hostname and alert sink behind one fetch. */
-const world = (over: { deployed?: boolean; health?: number; record?: string | null } = {}) => {
+const world = (
+  over: {
+    deployed?: boolean;
+    health?: number;
+    record?: string | null;
+    /** The account's Container applications, and each one's rollouts by application id. */
+    applications?: unknown[];
+    rollouts?: Record<string, unknown[]>;
+  } = {},
+) => {
   const calls: string[] = [];
   const objects = new Map<string, string>();
   if (over.record !== undefined && over.record !== null)
@@ -77,13 +89,18 @@ const world = (over: { deployed?: boolean; health?: number; record?: string | nu
             { type: "d1", name: "DB", id: "d1-id" },
             { type: "durable_object_namespace", name: "MONITOR", class_name: "LivenessMonitor" },
             { type: "plain_text", name: "PLANE_ID", text: "fd" },
+            // The API answers a JSON var with its keys sorted, and a Workers AI binding by name.
+            { type: "json", name: "SPEND", json: { fixedUsd: 0, budgetUsd: 50 } },
+            { type: "ai", name: "AI" },
             { type: "secret_text", name: "GITHUB_APP_PRIVATE_KEY" },
           ],
         });
       if (path.endsWith("/workers/scripts/fd-cp/schedules"))
         return ok({ schedules: [{ cron: "* * * * *" }] });
       if (path.includes("/workers/domains")) return ok([]);
-      if (path.endsWith("/containers/applications")) return ok([]);
+      if (path.endsWith("/containers/applications")) return ok(over.applications ?? []);
+      const rollouts = /\/containers\/applications\/([^/]+)\/rollouts$/.exec(path);
+      if (rollouts !== null) return ok(over.rollouts?.[rollouts[1]!] ?? []);
       if (path.endsWith("/workers/scripts/fd-cp/deployments"))
         return ok({ deployments: [{ versions: [{ version_id: "prev-version" }] }] });
     }
@@ -185,6 +202,52 @@ describe("live deploy target", () => {
     expect(
       await use(layerFor(world({ deployed: false })).layer, (t) => t.deployedSettings(worker)),
     ).toBeNull();
+  });
+
+  it("[FD-OPS-105] reads a Container class's image as its newest rollout's target, so a record written while the rollout runs matches the next drift check", async () => {
+    const app = (image: string) => ({
+      id: "app-1",
+      name: "fd-cp-agentpool",
+      max_instances: 16,
+      configuration: { image },
+    });
+    const rollouts = {
+      "app-1": [
+        {
+          created_at: "2026-11-30T19:38:50Z",
+          target_configuration: { image: "reg/agentpool@sha256:old" },
+        },
+        {
+          created_at: "2026-11-30T19:45:22Z",
+          target_configuration: { image: "reg/agentpool@sha256:new" },
+        },
+      ],
+    };
+    // The deploy's rollout is running: the application still names the previous image.
+    const during = world({ applications: [app("reg/agentpool@sha256:old")], rollouts });
+    await use(layerFor(during).layer, (t) => t.writeRecord(worker));
+    const record = [...during.objects.values()][0]!;
+    expect(JSON.parse(record).containers).toEqual([
+      { class_name: "agentpool", max_instances: 16, image: "reg/agentpool@sha256:new" },
+    ]);
+    // The rollout completed: the application names the new image, and nothing drifted.
+    const after = world({ applications: [app("reg/agentpool@sha256:new")], rollouts, record });
+    const { layer } = layerFor(after);
+    const recorded = await use(layer, (t) => t.lastRecord(worker));
+    const deployed = await use(layer, (t) => t.deployedSettings(worker));
+    expect(settingsDrift("fd-cp", recorded!, deployed!)).toEqual([]);
+    expect(after.calls).toContain(
+      `GET api.cloudflare.com${ACCOUNT}/containers/applications/app-1/rollouts`,
+    );
+  });
+
+  it("[FD-OPS-105] compares a JSON var by value whatever its key order, and reads a Workers AI binding from the rendered configuration", () => {
+    expect(canonicalJson({ b: 1, a: { d: [{ f: 1, e: 2 }], c: 3 } })).toBe(
+      '{"a":{"c":3,"d":[{"e":2,"f":1}]},"b":1}',
+    );
+    const settings = settingsFromConfig("fd-cp", worker.config, []);
+    expect(settings.vars["SPEND"]).toBe('{"budgetUsd":50,"fixedUsd":0}');
+    expect(settings.bindings).toContainEqual({ name: "AI", type: "ai" });
   });
 
   it("[FD-OPS-015] stores each Worker's rendered configuration in the artifacts bucket, and reads it back as the record", async () => {
