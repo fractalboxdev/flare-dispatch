@@ -99,6 +99,10 @@ The runner workflow lives in the runner repository, not in this one. For a deplo
 - **FD-EXEC-091** · phase 4 · `V-DEPLOY` — The runner workflow must grant its `GITHUB_TOKEN` no permission except `id-token: write`.
 - **FD-EXEC-092** · phase 4 · `V-SIM` — When the control plane calls `cancel` on the `gha` launcher port, the GitHub Actions launcher must cancel the workflow run of that (execution, epoch) through the Actions API.
 
+### Container pools
+
+- **FD-EXEC-103** · phase 0 · `V-LIVE` — When a Container pool starts the gate image, the image's entry must add the CA certificate the Containers runtime mounts for HTTPS interception to the system trust store and to Node's extra CA certificates before the device executor starts, and must then run the device executor as the unprivileged `node` user ([MAMEKO-ISO-018](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/isolation-egress.md)).
+
 ## Open items
 
 - TODO(operator): set the AWS launch cap and the GitHub Actions concurrency cap in the operator overlay before phase 3 and phase 4.
