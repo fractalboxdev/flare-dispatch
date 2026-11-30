@@ -11,7 +11,7 @@ import {
 } from "@fractalboxdev/flare-dispatch-github";
 import { Cause, Clock, Effect, Exit, Match, Option, Schema } from "effect";
 import { IntakeConfig } from "./config.ts";
-import { cronMatches, parseCron } from "./cron.ts";
+import { cronMatches, cronPeriodMs, parseCron } from "./cron.ts";
 import type { WebhookEvent, WebhookFields } from "./event.ts";
 import { submission } from "./submit.ts";
 import {
@@ -304,6 +304,8 @@ const schedules = (unit: TickUnit & { readonly _tag: "schedules" }) =>
           };
           const inputs = run.trigger(event, viewOf(entry, manifest.value), { defaultBranch });
           if (Option.isNone(inputs)) continue;
+          // Admission times a `batch` run's staleness from the schedule's period (FD-INT-074).
+          const periodMs = cronPeriodMs(cron, unit.scheduledAt);
           outcome = merge(
             outcome,
             yield* submitEach([
@@ -317,6 +319,10 @@ const schedules = (unit: TickUnit & { readonly _tag: "schedules" }) =>
                 inputs: inputs.value,
                 installation: unit.installation,
                 cronMinute: unit.scheduledAt,
+                schedule:
+                  periodMs === null
+                    ? null
+                    : { periodMs, instantMs: Math.floor(unit.scheduledAt / 60_000) * 60_000 },
                 applyCooldown: false,
               }),
             ]),
