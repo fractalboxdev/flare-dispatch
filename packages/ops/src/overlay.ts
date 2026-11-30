@@ -282,6 +282,8 @@ export interface RoutedModelEntry {
   readonly upstreamModel: string;
   readonly inputPriceMicroUsdPerMTok?: number;
   readonly outputPriceMicroUsdPerMTok?: number;
+  /** Whether the entry takes decide requests natively (FD-MDL-071, FD-MDL-072); a chat entry when absent. */
+  readonly api?: "chat" | "decide";
 }
 
 /**
@@ -303,6 +305,7 @@ const routedRegistryOf = (overlay: OverlayValues): Readonly<Record<string, Route
         ...(e.outputPriceMicroUsdPerMTok === undefined
           ? {}
           : { outputPriceMicroUsdPerMTok: e.outputPriceMicroUsdPerMTok }),
+        ...(e.api === undefined ? {} : { api: e.api }),
       },
     ]),
   );
