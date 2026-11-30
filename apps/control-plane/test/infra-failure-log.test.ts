@@ -9,10 +9,10 @@ const result = (outcome: unknown) =>
 describe("an infrastructure failure's log line", () => {
   it("MAMEKO-ADM-083 names the execution, epoch and reason of an `infra:` failure, and nothing else", () => {
     expect(
-      infraFailureOf(result({ outcome: "failure", reason: "infra: CheckoutFailed: 403" })),
+      infraFailureOf(result({ status: "failure", reason: "infra: CheckoutFailed: 403" })),
     ).toEqual({ executionId: "01JEX", epoch: 4, reason: "infra: CheckoutFailed: 403" });
-    expect(infraFailureOf(result({ outcome: "failure", reason: "tests failed" }))).toBeNull();
-    expect(infraFailureOf(result({ outcome: "success" }))).toBeNull();
+    expect(infraFailureOf(result({ status: "failure", reason: "tests failed" }))).toBeNull();
+    expect(infraFailureOf(result({ status: "success" }))).toBeNull();
     expect(infraFailureOf(JSON.stringify({ type: "exec.heartbeat", id: "2" }))).toBeNull();
     expect(infraFailureOf('{"type":"exec.result",')).toBeNull();
     expect(infraFailureOf(new ArrayBuffer(4))).toBeNull();

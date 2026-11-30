@@ -331,11 +331,11 @@ export const infraFailureOf = (
       type?: unknown;
       execution_id?: unknown;
       epoch?: unknown;
-      outcome?: { outcome?: unknown; reason?: unknown };
+      outcome?: { status?: unknown; reason?: unknown };
     };
     const reason = frame.outcome?.reason;
     return frame.type === "exec.result" &&
-      frame.outcome?.outcome === "failure" &&
+      frame.outcome?.status !== "success" &&
       typeof reason === "string" &&
       reason.startsWith("infra:")
       ? { executionId: frame.execution_id, epoch: frame.epoch, reason: reason.slice(0, 500) }
