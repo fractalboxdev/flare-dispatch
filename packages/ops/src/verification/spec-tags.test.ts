@@ -21,7 +21,10 @@ import {
 } from "./spec-tags.ts";
 
 const ROOT = join(import.meta.dirname, "../../../..");
-const tree = (dir: string, keep: (p: string) => boolean = (p) => p.endsWith(".md")): Map<string, string> => {
+const tree = (
+  dir: string,
+  keep: (p: string) => boolean = (p) => p.endsWith(".md"),
+): Map<string, string> => {
   const out = new Map<string, string>();
   const walk = (d: string) => {
     for (const n of readdirSync(d)) {
@@ -142,12 +145,10 @@ describe("spec-tags", () => {
     const verification = specs.get("verification.md")!;
     const roadmap = specs.get("roadmap.md")!;
     expect(countChecks(reqs, verification, roadmap)).toEqual([]);
-    const off = verification.replace(
-      /^\| `OPS` \| (\d+) \|/m,
-      (_m, n) => `| \`OPS\` | ${Number(n) + 1} |`,
-    );
+    const ops = Number(/^\| `OPS` \| (\d+) \|/m.exec(verification)![1]);
+    const off = verification.replace(/^\| `OPS` \| (\d+) \|/m, `| \`OPS\` | ${ops + 1} |`);
     expect(countChecks(reqs, off, roadmap).map((f) => f.message)).toContain(
-      "OPS total: the table says 75, the lines count 74",
+      `OPS total: the table says ${ops + 1}, the lines count ${ops}`,
     );
     const ids = roadmap.replace("| `OPS` | 1 | 071 |", "| `OPS` | 1 | 072 |");
     expect(countChecks(reqs, verification, ids).map((f) => f.message)).toContain(
