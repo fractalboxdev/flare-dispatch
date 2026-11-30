@@ -436,7 +436,13 @@ export const modelGatewayFetch = async (
         AllowanceExhausted: () =>
           Effect.succeed(refuse("allowance_exhausted", "the execution's model allowance is spent")),
         ModelRequestInvalid: (e) => Effect.succeed(refuse("model_request_invalid", e.reason)),
-        ModelCallFailed: (e) => Effect.succeed(failedCall(e.reason)),
+        // The caller sees only the refusal's code, so the upstream's reason is logged here.
+        ModelCallFailed: (e) =>
+          Effect.logWarning("model call failed", {
+            executionId,
+            callSite: call.call_site,
+            reason: e.reason.slice(0, 300),
+          }).pipe(Effect.as(failedCall(e.reason))),
       }),
       Effect.provide(d1AllowanceStore(env.DB)),
     ),

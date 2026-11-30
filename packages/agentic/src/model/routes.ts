@@ -165,7 +165,7 @@ export interface WorkersAiBinding {
           readonly messages: readonly { readonly role: string; readonly content: string }[];
           readonly max_tokens: number;
         }
-      | DecideRequest,
+      | (DecideRequest & { readonly model: string }),
   ): Promise<unknown>;
 }
 
@@ -211,13 +211,25 @@ export const workersAiRoute = (ai: WorkersAiBinding): HostedRoute => ({
 });
 
 /**
+ * The `model` selector a decide model's input names, which its input schema requires beside `state` and `questions`:
+ * the last segment of the entry's Workers AI model id, `clef` for `@cf/cloudflare/clef` (FD-MDL-071).
+ */
+export const decideSelector = (upstreamModel: string): string =>
+  upstreamModel.slice(upstreamModel.lastIndexOf("/") + 1);
+
+/**
  * A decide call to a decide entry: the request's state and questions as the model's input. The answer's `text` is the
  * flat JSON of the chosen options and `answers` carries each choice's confidence and probabilities; a decide model
  * charges no output tokens.
  */
 const workersAiDecide = (ai: WorkersAiBinding, entry: HostedEntry, decide: DecideRequest) =>
   Effect.tryPromise({
-    try: () => ai.run(entry.upstreamModel, { state: decide.state, questions: decide.questions }),
+    try: () =>
+      ai.run(entry.upstreamModel, {
+        model: decideSelector(entry.upstreamModel),
+        state: decide.state,
+        questions: decide.questions,
+      }),
     catch: (cause) => fail(cause instanceof Error ? cause.message : String(cause)),
   }).pipe(
     Effect.flatMap((output) => {
