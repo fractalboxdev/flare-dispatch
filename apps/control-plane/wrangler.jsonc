@@ -92,6 +92,9 @@
   // The minute tick (FD-INT-050): outbox drain, liveness, the enqueue of intake's units, the retention sweeps and the
   // daily advisory refresh.
   "triggers": { "crons": ["* * * * *"] },
+  // Workers Logs for the control plane and its Container pools: a Container's stdout and stderr, which hold the device
+  // executor's own account of a lease, reach no other log.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": true } },
   "d1_databases": [
     {
       "binding": "DB",
