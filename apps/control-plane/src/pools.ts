@@ -23,7 +23,8 @@ import {
   type PoolControllerSettings,
 } from "@fractalboxdev/mameko-host-cloudflare";
 import { LeaseStore } from "@fractalboxdev/mameko-ports";
-import { Effect } from "effect";
+import { GithubApp, InstallationDirectory } from "@fractalboxdev/flare-dispatch-github";
+import { type Context, Effect } from "effect";
 import type { ControlPlaneEnv } from "./config.ts";
 import {
   CONTROL_PLANE_READ_CREDENTIAL,
@@ -130,7 +131,7 @@ export const poolGrants = (
       headers: CLIENT_HEADERS,
     },
     {
-      name: "github-api-read",
+      name: GITHUB_API_READ_CREDENTIAL,
       host: "api.github.com",
       methods: ["GET"],
       pathPrefix: "/repos/",
@@ -231,7 +232,13 @@ export const RUN_GRANTS: PoolControllerSettings["runGrants"] = Object.fromEntrie
 export const mintedGrants = (
   env: Pick<
     ControlPlaneEnv,
-    "DEPLOY_API_TOKEN" | "PUBLIC_ORIGIN" | "MODEL_LEASE_SECRET" | "CONTROL_PLANE_READ_SECRET"
+    | "DEPLOY_API_TOKEN"
+    | "PUBLIC_ORIGIN"
+    | "MODEL_LEASE_SECRET"
+    | "CONTROL_PLANE_READ_SECRET"
+    | "GITHUB_APP_ID"
+    | "GITHUB_APP_SLUG"
+    | "GITHUB_APP_PRIVATE_KEY"
   >,
 ): readonly string[] => {
   const granted = new Set(poolGrants(env).map((g) => g.name));
@@ -243,8 +250,60 @@ export const mintedGrants = (
     ...(granted.has(CONTROL_PLANE_READ_CREDENTIAL) && held(env.CONTROL_PLANE_READ_SECRET)
       ? [CONTROL_PLANE_READ_CREDENTIAL]
       : []),
+    ...(granted.has(GITHUB_API_READ_CREDENTIAL) &&
+    held(env.GITHUB_APP_ID) &&
+    held(env.GITHUB_APP_SLUG) &&
+    held(env.GITHUB_APP_PRIVATE_KEY)
+      ? [GITHUB_API_READ_CREDENTIAL]
+      : []),
   ];
 };
+
+/** The grant whose credential is an installation token for the lease's repository (FD-AGT-097). */
+export const GITHUB_API_READ_CREDENTIAL = "github-api-read";
+
+/** What a `github-api-read` token may read: the routes `triage-issues` and `triage-prs` call, and nothing else. */
+export const GITHUB_READ_PERMISSIONS = {
+  contents: "read",
+  issues: "read",
+  pull_requests: "read",
+  checks: "read",
+} as const;
+
+/**
+ * The `github-api-read` grant's credential for one launch (FD-AGT-097): an App installation token scoped to the lease's
+ * repository with read permissions alone, expiring at the token's expiry or the lease's `deadline_at`, whichever is
+ * sooner. GitHub refuses an unauthenticated read from the Containers' shared egress addresses once their hourly limit
+ * is spent. A repository with no installation fails the mint, and so the launch.
+ */
+export const mintGithubReadCredential =
+  (services: () => Promise<Context.Context<GithubApp | InstallationDirectory>>) =>
+  (lease: {
+    readonly scopeId: string;
+    readonly deadlineAt: number;
+  }): Promise<{ readonly credential: string; readonly expiresAt: number }> =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const context = yield* Effect.promise(services);
+        return yield* Effect.gen(function* () {
+          const directory = yield* InstallationDirectory;
+          const installation = yield* directory.installationFor(lease.scopeId);
+          if (installation === null)
+            return yield* Effect.fail(new Error(`${lease.scopeId}: no App installation`));
+          const github = yield* GithubApp;
+          const token = yield* github.token(installation, {
+            scope: {
+              repositories: [lease.scopeId.slice(lease.scopeId.indexOf("/") + 1)],
+              permissions: GITHUB_READ_PERMISSIONS,
+            },
+          });
+          return {
+            credential: `Bearer ${token.token}`,
+            expiresAt: Math.min(token.expiresAt, lease.deadlineAt),
+          };
+        }).pipe(Effect.provide(context));
+      }),
+    );
 
 /**
  * The credential the controller mints for one launch's grant (MAMEKO-HOST-050), as a bearer credential expiring at the

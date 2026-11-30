@@ -34,6 +34,7 @@ import { CONTROL_POOL, type ExecutorKind } from "@fractalboxdev/mameko-kernel";
 import type { CatalogRun } from "@fractalboxdev/mameko-runner/program";
 import { type ExecutionRecord, ObjectStorePresigner } from "@fractalboxdev/mameko-ports";
 import { DurableObject } from "cloudflare:workers";
+import type { GithubApp, InstallationDirectory } from "@fractalboxdev/flare-dispatch-github";
 import { Context, Effect, Match } from "effect";
 import { guardLease } from "./agentic.ts";
 import { isolateServices, presignerLayer } from "./composition.ts";
@@ -47,7 +48,13 @@ import { leaseModelCredentials } from "./model-gateway.ts";
 import { AcceptedPayloads, type AcceptedExecution } from "./pr-propose.ts";
 import { type ChannelSocket, cloudStatementOnFrame } from "./provenance.ts";
 import { imageDigestOf, leaseNonce, requestLeaseFields, revokeLeaseCredentials } from "./lease.ts";
-import { launchKeysOf, mintPoolCredential, poolSettings } from "./pools.ts";
+import {
+  GITHUB_API_READ_CREDENTIAL,
+  launchKeysOf,
+  mintGithubReadCredential,
+  mintPoolCredential,
+  poolSettings,
+} from "./pools.ts";
 import {
   channelConfig,
   deployment,
@@ -418,7 +425,15 @@ export class PoolController extends MamekoControlPool<PoolEnv> {
       readonly deadlineAt: number;
     },
   ): Promise<{ readonly credential: string; readonly expiresAt: number }> {
-    return mintPoolCredential(this.env)(grant, lease);
+    return grant === GITHUB_API_READ_CREDENTIAL
+      ? mintGithubReadCredential(
+          () =>
+            // The isolate's App services, present wherever `mintedGrants` names this grant.
+            isolateServices(this.env) as unknown as Promise<
+              Context.Context<GithubApp | InstallationDirectory>
+            >,
+        )(lease)
+      : mintPoolCredential(this.env)(grant, lease);
   }
 
   protected override revokeCredentials(executionId: string, epoch: number): Promise<void> {
