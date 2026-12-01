@@ -2,7 +2,7 @@
 // loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
 // that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import {
@@ -52,7 +52,8 @@ export const EDIT_LOOP_COMMANDS = [
  * so no operator `additionalDirectories`, plugin or hook and no `.claude/` file in the worktree applies; its file tools
  * reach the worktree alone; and it needs a person to approve a write to git or tool configuration, which print mode
  * denies (FD-AGT-116). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
- * `Bash` is added only with `shell`, held to the commands above. It loads no MCP server and has no web tool. Codex runs
+ * `Bash` is added only with `shell`, held to the commands above. `settings` names the file of `editLoopSettings`, read
+ * under restricted mode as the only settings. It loads no MCP server and has no web tool. Codex runs
  * `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the loop
  * does not start. Both read the prompt on stdin.
  */
@@ -60,6 +61,7 @@ export const editLoopCommand = (
   kind: EditLoopKind,
   model: string,
   shell: boolean,
+  settings?: string,
 ): readonly [string, ...string[]] | null =>
   kind === "claude"
     ? [
@@ -68,6 +70,7 @@ export const editLoopCommand = (
         "--model",
         model,
         "--restricted",
+        ...(settings === undefined ? [] : ["--settings", settings]),
         "--strict-mcp-config",
         "--tools",
         [...EDIT_LOOP_FILE_TOOLS, ...(shell ? ["Bash"] : [])].join(","),
@@ -85,6 +88,29 @@ export const editLoopCommand = (
     : shell
       ? ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]
       : null;
+
+/**
+ * The only settings the restricted edit loop reads: the operator's API key helper, so an operator whose Claude Code
+ * authenticates through one keeps it; no permission, directory or plugin of the operator's settings applies (FD-AGT-116).
+ */
+export const editLoopSettings = (apiKeyHelper: string) => JSON.stringify({ apiKeyHelper });
+
+/**
+ * Whether the loop reported that it could not work: Claude Code's JSON result marks an error, as a missing or rejected
+ * credential does, or a loop that exited non-zero says it is not logged in (FD-AGT-116).
+ */
+export const loopFailed = (r: {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}): boolean => {
+  try {
+    if ((JSON.parse(r.stdout) as { is_error?: unknown } | null)?.is_error === true) return true;
+  } catch {
+    // Codex prints text.
+  }
+  return r.exitCode !== 0 && /not logged in/i.test(`${r.stdout}\n${r.stderr}`);
+};
 
 /** Characters of the edit loop's report an execution keeps. */
 const LOOP_REPORT_MAX = 20_000;
@@ -157,6 +183,8 @@ export interface LocalWorkspaceConfig {
   readonly env: NodeJS.ProcessEnv;
   /** Where the `pr.propose` the staged write records goes. */
   readonly intents: IntentLog;
+  /** The command Claude Code runs for an API key, the only setting the restricted edit loop reads (FD-AGT-116). */
+  readonly claudeApiKeyHelper?: string | undefined;
 }
 
 const NUL = String.fromCharCode(0);
@@ -183,6 +211,31 @@ export const localIssueWorkspacesLayer = (
       // Every git and wt in the worktree runs with no hook and no fsmonitor (FD-IFC-116).
       const gitWork = gitEnv(work);
       const checkHome = join(config.executionDir, "check-home");
+      /**
+       * The `--settings` file of a Claude Code loop the operator gave an API key helper: written once, holding that
+       * helper alone; undefined without one, null when it cannot be written (FD-AGT-116).
+       */
+      const settingsPath = join(config.executionDir, "edit-loop.settings.json");
+      const helper = config.editLoop === "claude" ? config.claudeApiKeyHelper : undefined;
+      const editSettings: Effect.Effect<string | undefined | null> =
+        helper === undefined
+          ? Effect.succeed(undefined)
+          : yield* Effect.cached(
+              Effect.tryPromise(async () => {
+                await mkdir(config.executionDir, { recursive: true });
+                await writeFile(settingsPath, editLoopSettings(helper), { mode: 0o600 });
+                return settingsPath;
+              }).pipe(
+                Effect.catch((e) =>
+                  Effect.as(
+                    Effect.logWarning("issue-pr: the edit loop's settings were not written", {
+                      detail: String(e),
+                    }),
+                    null,
+                  ),
+                ),
+              ),
+            );
       const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = gitWork) =>
         processes.run("git", args, { cwd, timeoutMs: 600_000, env });
       const gitOk = (cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
@@ -343,31 +396,37 @@ export const localIssueWorkspacesLayer = (
               baseCommit,
               reused: earlier !== null,
               mergeBase,
-              edit: (prompt, options) => {
-                const argv = editLoopCommand(config.editLoop, config.editModel, options.shell);
-                if (argv === null)
-                  return Effect.as(
-                    Effect.logWarning(
-                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
-                    ),
-                    { started: false, exitCode: null },
+              edit: (prompt, options) =>
+                Effect.gen(function* () {
+                  const settings = yield* editSettings;
+                  if (settings === null) return { started: false, exitCode: null };
+                  const argv = editLoopCommand(
+                    config.editLoop,
+                    config.editModel,
+                    options.shell,
+                    settings,
                   );
-                const [command, ...args] = argv;
-                return Effect.map(
-                  processes.run(command, args, {
+                  if (argv === null) {
+                    yield* Effect.logWarning(
+                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
+                    );
+                    return { started: false, exitCode: null };
+                  }
+                  const [command, ...args] = argv;
+                  const r = yield* processes.run(command, args, {
                     cwd: dir,
                     timeoutMs: EDIT_LOOP_TIMEOUT_MS,
                     stdin: prompt,
                     // The loop's own git commands carry the same guard.
                     env: gitWork,
-                  }),
-                  (r) => ({
+                  });
+                  return {
                     started: r.started,
                     exitCode: r.exitCode,
                     output: loopReport(r.stdout),
-                  }),
-                );
-              },
+                    ...(r.started && loopFailed(r) ? { unavailable: true } : {}),
+                  };
+                }),
               run: (command, timeoutMs) =>
                 Effect.gen(function* () {
                   // A failed mkdir leaves HOME unwritable, which fails the check, never widens its environment.

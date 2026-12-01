@@ -48,7 +48,7 @@ const detail = (over: Partial<IssueDetail> = {}): IssueDetail => ({
 interface Script {
   readonly issue?: IssueDetail;
   readonly open?: "fail";
-  readonly edit?: { started: boolean; exitCode: number | null };
+  readonly edit?: { started: boolean; exitCode: number | null; unavailable?: boolean };
   readonly changed?: readonly string[];
   readonly failing?: string;
   /** How many runs of a command fail before it passes. */
@@ -470,6 +470,16 @@ describe("issue-pr", () => {
   it("[FD-AGT-110] proposes a trusted author's change for push", async () => {
     expect((await run()).log.staged[0]?.push).toBe(true);
     expect((await run({ input: { revise: 245 } })).log.staged[0]?.push).toBe(true);
+  });
+
+  it("[FD-AGT-116] fails a loop that started but reported it could not work as an unavailable loop, never no-fix", async () => {
+    const { result, log } = await run({
+      edit: { started: true, exitCode: 1, unavailable: true },
+      changed: [],
+    });
+    expect(result).toEqual({ _tag: "failure", reason: "infra: edit loop unavailable" });
+    expect(log.commands).toEqual([]);
+    expect(log.staged).toEqual([]);
   });
 
   it("[FD-AGT-099] refuses a sensitive or protected change before any check runs", async () => {

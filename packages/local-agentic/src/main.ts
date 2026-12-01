@@ -39,12 +39,12 @@ export const EXIT = {
 export const USAGE = `usage:
   fd local run <recipe> --repo <owner/name> [--input <json>] [--apply] [--json]
                [--context <dir>] [--checkout <dir>] [--edit-loop claude|codex] [--state-dir <dir>]
-               [--allow-untrusted-author]
+               [--allow-untrusted-author] [--claude-api-key-helper <command>]
   fd local apply <execution id> [--json] [--state-dir <dir>]
 
 recipes: ${LOCAL_RECIPES.join(", ")}
 env: GH_TOKEN (else \`gh auth token\`), ANTHROPIC_API_KEY (else \`claude -p\`), FD_CONTEXTFUL_DIR, FD_CHECKOUT,
-     FD_STATE_DIR, FD_EDIT_LOOP, FD_MODEL_TRANSFORM, FD_MODEL_JUDGMENT`;
+     FD_STATE_DIR, FD_EDIT_LOOP, FD_CLAUDE_API_KEY_HELPER, FD_MODEL_TRANSFORM, FD_MODEL_JUDGMENT`;
 
 export interface ParsedRun {
   readonly _tag: "run";
@@ -56,6 +56,8 @@ export interface ParsedRun {
   readonly contextDir: string | undefined;
   readonly checkout: string | undefined;
   readonly editLoop: EditLoopKind;
+  /** `--claude-api-key-helper`, else `FD_CLAUDE_API_KEY_HELPER`: the edit loop's only setting (FD-AGT-116). */
+  readonly claudeApiKeyHelper: string | undefined;
   readonly stateDir: string;
 }
 
@@ -86,6 +88,7 @@ export const parseCommand = (
         "edit-loop": { type: "string" },
         "state-dir": { type: "string" },
         "allow-untrusted-author": { type: "boolean", default: false },
+        "claude-api-key-helper": { type: "string" },
       },
     });
   } catch (e) {
@@ -130,6 +133,7 @@ export const parseCommand = (
     contextDir: values.context ?? env["FD_CONTEXTFUL_DIR"],
     checkout: values.checkout ?? env["FD_CHECKOUT"],
     editLoop,
+    claudeApiKeyHelper: values["claude-api-key-helper"] ?? env["FD_CLAUDE_API_KEY_HELPER"],
     stateDir,
   };
 };
@@ -258,6 +262,7 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
             contextDir: parsed.contextDir,
             checkout: parsed.checkout,
             editLoop: parsed.editLoop,
+            claudeApiKeyHelper: parsed.claudeApiKeyHelper,
             env,
             fetch: globalThis.fetch,
           })

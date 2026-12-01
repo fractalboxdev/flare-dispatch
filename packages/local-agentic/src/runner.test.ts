@@ -280,7 +280,7 @@ describe("fd local run", () => {
 });
 
 describe("the fd local command line", () => {
-  it("[FD-IFC-108] parses run with --repo, --input and --apply, and apply with an execution id", () => {
+  it("[FD-IFC-108] [FD-AGT-116] parses run with --repo, --input, --apply and the edit loop's API key helper, and apply with an execution id", () => {
     expect(
       parseCommand(["run", "issue-pr", "--repo", "o/r", "--input", '{"issue":3}', "--apply"], {
         FD_CHECKOUT: "/c",
@@ -297,6 +297,17 @@ describe("the fd local command line", () => {
     expect(parseCommand(["apply", "local-x-1"], {})).toMatchObject({
       _tag: "apply",
       executionId: "local-x-1",
+    });
+    expect(
+      parseCommand(["run", "issue-pr", "--repo", "o/r", "--claude-api-key-helper", "op read k"], {
+        FD_CLAUDE_API_KEY_HELPER: "ignored",
+      }),
+    ).toMatchObject({ claudeApiKeyHelper: "op read k" });
+    expect(
+      parseCommand(["run", "issue-pr", "--repo", "o/r"], { FD_CLAUDE_API_KEY_HELPER: "pass k" }),
+    ).toMatchObject({ claudeApiKeyHelper: "pass k" });
+    expect(parseCommand(["run", "issue-pr", "--repo", "o/r"], {})).toMatchObject({
+      claudeApiKeyHelper: undefined,
     });
     expect(parseCommand(["run", "nope", "--repo", "o/r"], {})._tag).toBe("usage");
     expect(parseCommand(["run", "triage-issues", "--repo", "bad"], {})._tag).toBe("usage");

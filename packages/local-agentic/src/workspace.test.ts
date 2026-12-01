@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { IssueWorkspaces } from "@fractalboxdev/flare-dispatch-agentic";
+import { editLoopUnavailable, IssueWorkspaces } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import { fakeGithub, type ProcessCall } from "./fakes.test-support.ts";
@@ -12,6 +12,8 @@ import {
   checkEnv,
   EDIT_LOOP_COMMANDS,
   editLoopCommand,
+  editLoopSettings,
+  loopFailed,
   localIssueWorkspacesLayer,
   workEnv,
 } from "./workspace.ts";
@@ -33,7 +35,9 @@ const git = (cwd: string, ...args: string[]) =>
  * A repository and a stand-in for `wt add`: `git fetch` is answered locally, and `wt add` makes a worktree in a
  * temporary directory, so the test reaches neither GitHub nor the real worktree root.
  */
-const fixture = () => {
+const fixture = (
+  claude: { readonly exitCode: number; readonly stdout: string } = { exitCode: 0, stdout: "{}" },
+) => {
   const root = mkdtempSync(join(tmpdir(), "fd-ws-"));
   const checkout = join(root, "repo");
   execFileSync("git", ["init", "-q", "-b", "main", checkout]);
@@ -72,7 +76,12 @@ const fixture = () => {
           if (command === "claude")
             return Effect.sync(() => {
               writeFileSync(join(options.cwd, "a.txt"), "two\n");
-              return { started: true, exitCode: 0, stdout: "{}", stderr: "" };
+              return {
+                started: true,
+                exitCode: claude.exitCode,
+                stdout: claude.stdout,
+                stderr: "",
+              };
             });
           return live.run(command, args, {
             ...options,
@@ -470,6 +479,101 @@ describe("issue-pr's local workspace", () => {
     expect(EDIT_LOOP_COMMANDS.every((c) => c.startsWith("Bash("))).toBe(true);
     expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
   });
+
+  it("[FD-AGT-116] gives the restricted loop the operator's API key helper as its only setting", async () => {
+    expect(JSON.parse(editLoopSettings("op read secret"))).toEqual({
+      apiKeyHelper: "op read secret",
+    });
+    const argv = editLoopCommand("claude", "m", false, "/x/edit-loop.settings.json") ?? [];
+    expect(argv.slice(4, 7)).toEqual(["--restricted", "--settings", "/x/edit-loop.settings.json"]);
+    expect(argv).not.toContain("--setting-sources");
+    const f = fixture();
+    const executionDir = join(f.root, "exec");
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir,
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: intentLog(),
+      claudeApiKeyHelper: "op read secret",
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-12",
+          branch: "issue-12",
+          branchPrefix: "issue-",
+          base: "main",
+        });
+        yield* ws.edit("fix it", { shell: false });
+      }).pipe(Effect.provide(layer)),
+    );
+    const settings = join(executionDir, "edit-loop.settings.json");
+    const call = f.calls.find((c) => c.command === "claude");
+    expect(
+      call?.args.slice(call.args.indexOf("--settings"), call.args.indexOf("--settings") + 2),
+    ).toEqual(["--settings", settings]);
+    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ apiKeyHelper: "op read secret" });
+    expect(statSync(settings).mode & 0o777).toBe(0o600);
+  }, 30_000);
+
+  it("[FD-AGT-116] reads a loop whose result is an error, or that is not logged in, as unavailable", async () => {
+    expect(
+      loopFailed({
+        exitCode: 1,
+        stdout: JSON.stringify({ is_error: true, result: "Not logged in · Please run /login" }),
+        stderr: "",
+      }),
+    ).toBe(true);
+    expect(
+      loopFailed({
+        exitCode: 0,
+        stdout: JSON.stringify({ is_error: true, result: "x" }),
+        stderr: "",
+      }),
+    ).toBe(true);
+    expect(loopFailed({ exitCode: 1, stdout: "", stderr: "Error: Not logged in" })).toBe(true);
+    expect(
+      loopFailed({
+        exitCode: 0,
+        stdout: JSON.stringify({ is_error: false, result: "Fixed the Not logged in banner." }),
+        stderr: "",
+      }),
+    ).toBe(false);
+    expect(loopFailed({ exitCode: 1, stdout: "edited", stderr: "" })).toBe(false);
+    const f = fixture({
+      exitCode: 1,
+      stdout: JSON.stringify({ is_error: true, result: "Not logged in · Please run /login" }),
+    });
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: intentLog(),
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const loop = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-13",
+          branch: "issue-13",
+          branchPrefix: "issue-",
+          base: "main",
+        });
+        return yield* ws.edit("fix it", { shell: false });
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(loop).toMatchObject({ started: true, exitCode: 1, unavailable: true });
+    expect(editLoopUnavailable(loop)).toBe(true);
+  }, 30_000);
 
   it("[FD-IFC-112] keeps the GitHub token from the edit loop", () => {
     expect(workEnv({ GH_TOKEN: "x", GITHUB_TOKEN: "y", PATH: "/bin" })).toEqual({ PATH: "/bin" });

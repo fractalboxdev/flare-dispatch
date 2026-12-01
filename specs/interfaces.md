@@ -277,6 +277,7 @@ stateDiagram-v2
 | Model client | [model-gateway.md](model-gateway.md) § Local mode's model client |
 | Context store | `--context <dir>` or `FD_CONTEXTFUL_DIR`: a contextful project directory ([runs/agentic.md](runs/agentic.md) § Local recipes); without one, `triage-issues` reads open issues from GitHub |
 | Canonical checkout | `--checkout <dir>` or `FD_CHECKOUT`, for `issue-pr` and `pr-review` |
+| Edit loop credential | `--claude-api-key-helper <command>` or `FD_CLAUDE_API_KEY_HELPER`: the `apiKeyHelper` of `issue-pr`'s restricted Claude Code edit loop, which reads no user settings file; without one, the loop authenticates with `ANTHROPIC_API_KEY` or the operator's Claude Code login ([runs/agentic.md](runs/agentic.md) FD-AGT-116) |
 | State directory | `--state-dir <dir>`, `FD_STATE_DIR`, else `$XDG_STATE_HOME/flare-dispatch/local`; each execution's journal, intents and artifacts live in `executions/<id>/` |
 
 | Intent | Local write |
