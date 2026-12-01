@@ -552,6 +552,7 @@ describe("the side-output applier's execution run read", () => {
     expect(await Effect.runPromise(runOf("e-triage"))).toEqual({
       run: "triage-issues",
       labels: Object.values(TRIAGE_LABELS),
+      closesDuplicates: true,
     });
     expect(await Effect.runPromise(runOf("e-none"))).toBeNull();
   });

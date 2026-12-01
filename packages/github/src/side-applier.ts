@@ -326,14 +326,16 @@ const declaredLabels = (kind: string, ctx: Ctx, labels: readonly string[]) =>
   });
 
 /**
- * Refuses a title and body rewrite of an issue no execution of the row's run created: the issue's body must end with
- * the marker of an execution of the same run (FD-GH-106).
+ * Refuses a title and body rewrite of an issue no execution of the row's run created: the App must have opened the
+ * issue, and its body must end with the marker of an execution of the same run (FD-GH-106).
  */
 const ownIssue = (ctx: Ctx, number: number) =>
   Effect.gen(function* () {
     const { run } = yield* runOfExecution("issue", ctx.row.executionId);
+    const { appBot } = yield* SideOutputConfig.use((s) => Effect.succeed(s));
     const issue = yield* (yield* writes).issue({ ...ctx, issue: number });
-    const creator = issue.pull_request === undefined ? markedExecution(issue.body) : null;
+    const opened = issue.pull_request === undefined && issue.user?.login === appBot.login;
+    const creator = opened ? markedExecution(issue.body) : null;
     const created = creator === null ? null : yield* readRun("issue", creator);
     if (created?.run !== run) return yield* refuse("issue: an issue the run did not create");
   });
@@ -572,6 +574,8 @@ const handlers: { readonly [K in SideKind]: Handler<K> } = {
           )
             return yield* refuse("issue: close repository does not match execution scope");
           if (p.number === undefined) return yield* refuse("issue: a close names no issue");
+          if (!(yield* runOfExecution("issue", ctx.row.executionId)).closesDuplicates)
+            return yield* refuse("issue: the run does not close issues as duplicates");
           const issue = yield* w.issue({ ...ctx, issue: p.number });
           if (issue.pull_request !== undefined)
             return yield* refuse("issue: a close names a pull request");

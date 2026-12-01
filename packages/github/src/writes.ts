@@ -24,6 +24,8 @@ export interface IssueRef {
   readonly number: number;
   readonly body: string | null;
   readonly pull_request?: unknown;
+  /** The account that opened the issue. */
+  readonly user?: { readonly login: string } | null;
 }
 /** The current state read immediately before an issue close or its adoption. */
 export interface IssueState extends IssueRef {

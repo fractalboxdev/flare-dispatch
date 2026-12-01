@@ -98,7 +98,9 @@ const world = (): World => ({
   releaseGated: [],
   blobs: new Map(),
   deliveries: [{ id: 10, guid: "g-1", redelivery: false }],
-  runs: new Map([["exec-1", { run: "triage-issues", labels: ["a", "b", "ci"] }]]),
+  runs: new Map([
+    ["exec-1", { run: "triage-issues", labels: ["a", "b", "ci"], closesDuplicates: true }],
+  ]),
   runsUnread: false,
 });
 
@@ -633,18 +635,28 @@ describe("issue rewrites", () => {
 
   it("[FD-GH-106] rewrites the title and body only of an issue an execution of the same run created", async () => {
     const w = world();
-    w.runs.set("exec-0", { run: "triage-issues", labels: [] });
-    w.runs.set("exec-other", { run: "next-steps", labels: [] });
+    w.runs.set("exec-0", { run: "triage-issues", labels: [], closesDuplicates: true });
+    w.runs.set("exec-other", { run: "next-steps", labels: [], closesDuplicates: false });
     const created = row("issue", {}, { executionId: "exec-0", intentKey: "run:issue:0" });
     const other = row("issue", {}, { executionId: "exec-other", intentKey: "run:issue:0" });
+    const issue = (number: number, body: string, login: string) => ({
+      id: number,
+      number,
+      title: "Before",
+      body,
+      labels: [],
+      user: { login },
+    });
     w.side.issues.push(
-      { id: 1, number: 1, title: "Own", body: `Text\n\n${intentMarker(created)}`, labels: [] },
-      { id: 2, number: 2, title: "Human", body: "A maintainer's report", labels: [] },
-      { id: 3, number: 3, title: "Other", body: `Text\n\n${intentMarker(other)}`, labels: [] },
+      issue(1, `Text\n\n${intentMarker(created)}`, BOT.login),
+      issue(2, "A maintainer's report", "dev"),
+      issue(3, `Text\n\n${intentMarker(other)}`, BOT.login),
+      // A person's issue whose body ends with a copied marker of the same run.
+      issue(4, `Text\n\n${intentMarker(created)}`, "dev"),
     );
     expect((await apply(w, rewrite(1)))._tag).toBe("applied");
     expect(w.side.issues[0]).toMatchObject({ title: "Renamed" });
-    for (const number of [2, 3]) {
+    for (const number of [2, 3, 4]) {
       expect(await apply(w, rewrite(number)), String(number)).toEqual({
         _tag: "refused",
         reason: "issue: an issue the run did not create",
@@ -661,6 +673,20 @@ describe("issue rewrites", () => {
       reason: "issue: a label the run does not declare",
     });
     expect(w.side.issues).toHaveLength(0);
+  });
+
+  it("[FD-GH-106] closes an issue as a duplicate only for a run that declares duplicate closing", async () => {
+    const w = world();
+    w.runs.set("exec-1", { run: "next-steps", labels: [], closesDuplicates: false });
+    w.side.issues.push(
+      { id: 9, number: 9, title: "dup", body: "same crash", labels: [] },
+      { id: 33, number: 3, title: "original", body: "crash", labels: [] },
+    );
+    expect(await apply(w, row("issue", { number: 9, close_as_duplicate_of: 3 }))).toEqual({
+      _tag: "refused",
+      reason: "issue: the run does not close issues as duplicates",
+    });
+    expect(writes(w)).toEqual([]);
   });
 });
 

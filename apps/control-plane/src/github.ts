@@ -40,7 +40,7 @@ import {
   d1CommentWrites,
   type AppOptions,
 } from "@fractalboxdev/flare-dispatch-github";
-import { agenticLabels } from "@fractalboxdev/flare-dispatch-agentic";
+import { agenticClosesDuplicates, agenticLabels } from "@fractalboxdev/flare-dispatch-agentic";
 import { d1IntakeStore, IntakeStore } from "@fractalboxdev/flare-dispatch-intake";
 import { APP_BINDINGS, unsetBindings } from "@fractalboxdev/flare-dispatch-ops";
 import type { ActuatorRateLimit, Actuators, AlarmPort } from "@fractalboxdev/mameko-ports";
@@ -105,8 +105,8 @@ export const recordsEndpointOf = (env: ControlPlaneEnv) => {
 };
 
 /**
- * The run of an execution, from mameko's executions row, with the labels the agentic catalogue declares for it
- * (FD-GH-106); null for an execution with no row.
+ * The run of an execution, from mameko's executions row, with the labels the agentic catalogue declares for it and
+ * whether it closes issues as duplicates (FD-GH-106); null for an execution with no row.
  */
 export const executionRunOf =
   (db: ControlPlaneEnv["DB"]) =>
@@ -118,7 +118,13 @@ export const executionRunOf =
     }).pipe(
       Effect.map(({ results }) => {
         const row = results[0] as { readonly run: string } | undefined;
-        return row === undefined ? null : { run: row.run, labels: agenticLabels(row.run) };
+        return row === undefined
+          ? null
+          : {
+              run: row.run,
+              labels: agenticLabels(row.run),
+              closesDuplicates: agenticClosesDuplicates(row.run),
+            };
       }),
     );
 

@@ -143,6 +143,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, true, false),
       intentKinds: ["label", "comment", "issue"],
       labels: Object.values(TRIAGE_LABELS),
+      closesDuplicates: true,
     },
     triggers: ["cron", "dispatch"],
   },
@@ -209,6 +210,12 @@ export const agenticClassRanks: Readonly<Record<string, number>> = Object.fromEn
 export const agenticLabels = (run: string): readonly string[] => {
   const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
   return entry?.declaration.labels ?? [];
+};
+
+/** Whether a recipe's `issue` intents may close an issue as a duplicate (FD-GH-106); false for any other run. */
+export const agenticClosesDuplicates = (run: string): boolean => {
+  const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
+  return entry?.declaration.closesDuplicates === true;
 };
 
 /** The `writeback` view the `pr.propose` applier and the writeback gate read (FD-AGT-016, FD-LOCAL-094). */

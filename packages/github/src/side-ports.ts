@@ -117,10 +117,11 @@ export class RunRecordUnread extends Schema.TaggedError<RunRecordUnread>()("RunR
   reason: Schema.String,
 }) {}
 
-/** The run an execution ran, and the labels that run declares (FD-GH-106). */
+/** The run an execution ran, the labels that run declares, and whether it closes issues as duplicates (FD-GH-106). */
 export interface ExecutionRun {
   readonly run: string;
   readonly labels: readonly string[];
+  readonly closesDuplicates: boolean;
 }
 
 export interface SideOutputSettings {
