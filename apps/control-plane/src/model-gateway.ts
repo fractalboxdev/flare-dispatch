@@ -413,7 +413,7 @@ export const modelGatewayFetch = async (
   return Effect.runPromise(
     Effect.gen(function* () {
       const allowance = yield* AllowanceStore;
-      const { body, record } = yield* sendFdHostedCall({
+      const { answer, record } = yield* sendFdHostedCall({
         allowance,
         route: routes[entry.routeKind as FdRouteKind]!,
         entry: { ...entry, providerPath: "" },
@@ -430,7 +430,9 @@ export const modelGatewayFetch = async (
         ...(fallback === undefined ? {} : { fallbackPriceUsdPerMTok: fallback }),
       });
       yield* Effect.logInfo("model call", { ...record, callSite: call.call_site });
-      return Response.json(call.decide === undefined ? body : decideBody(call.decide, body));
+      return Response.json(
+        call.decide === undefined ? answer.body : decideBody(call.decide, answer.body),
+      );
     }).pipe(
       Effect.catchTags({
         AllowanceExhausted: () =>
