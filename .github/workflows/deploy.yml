@@ -268,7 +268,13 @@ jobs:
       # (main: apps/dispatcher/src/index.ts). Uses the pnpm-pinned wrangler.
       # The `dispatcher` target adds `--containers-rollout none`: wrangler then
       # builds no image and leaves every container application unchanged.
-      - run: pnpm exec wrangler deploy ${{ github.event.inputs.target == 'dispatcher' && '--containers-rollout none' || '' }}
+      - run: |
+          if [ "$TARGET" = dispatcher ]; then
+            pnpm exec wrangler deploy --containers-rollout none
+          else
+            pnpm exec wrangler deploy
+          fi
         env:
+          TARGET: ${{ github.event.inputs.target }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

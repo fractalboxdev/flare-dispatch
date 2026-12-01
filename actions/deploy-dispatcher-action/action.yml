@@ -135,14 +135,24 @@ runs:
       shell: bash
       env:
         REF: ${{ inputs.upstream-ref }}
+        D1_BINDING: ${{ inputs.d1-database-binding }}
       run: |
+        # The binding reaches wrangler-action's `command`, which splits on newlines into separate commands.
+        binding_pattern='^[A-Za-z0-9_-]{1,64}$'
+        if ! [[ $D1_BINDING =~ $binding_pattern ]]; then
+          echo "::error title=d1-database-binding invalid::inputs.d1-database-binding may hold only letters, digits, '_' and '-', at most 64 characters." >&2
+          exit 1
+        fi
+        # Surrounding whitespace is dropped, as actions/checkout drops it from its own ref input.
+        REF="${REF#"${REF%%[![:space:]]*}"}"
+        REF="${REF%"${REF##*[![:space:]]}"}"
         if [ -z "$REF" ]; then
           echo "::error title=upstream-ref empty::Set inputs.upstream-ref to a SHA from fractalboxdev/flare-dispatch (typically the contents of your repo's UPSTREAM_SHA pin file)." >&2
           exit 1
         fi
-        ref_pattern='^[A-Za-z0-9._/-]{1,255}$'
+        ref_pattern='^[A-Za-z0-9._/+@-]{1,255}$'
         if ! [[ $REF =~ $ref_pattern ]]; then
-          echo "::error title=upstream-ref invalid::inputs.upstream-ref may hold only letters, digits, '.', '_', '/' and '-', at most 255 characters." >&2
+          echo "::error title=upstream-ref invalid::inputs.upstream-ref may hold only letters, digits, '.', '_', '/', '+', '@' and '-', at most 255 characters." >&2
           exit 1
         fi
         sha_pattern='^[0-9a-f]{40}$'

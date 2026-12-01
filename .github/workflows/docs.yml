@@ -82,7 +82,7 @@ jobs:
           name: docs-site
           path: apps/docs/dist
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
   # Its own job, so the Cloudflare credentials reach no job that builds
   # pull-request code: it runs on push to main only, in the `production`
@@ -103,7 +103,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      # The docs package alone, for its wrangler: the credentialed job runs no other package's install scripts.
+      - run: pnpm install --frozen-lockfile --filter @fractalboxdev/flare-dispatch-docs
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: docs-site
