@@ -1,18 +1,24 @@
 // FlareDispatch Dispatcher — the GitHub App manifest flow's `state`.
 //
-// `GET /v1/github/install/new` issues a random state, stores it in D1 and sets
-// it in a `__Host-` cookie on the browser that started the flow. GitHub echoes
-// the state to `GET /v1/github/installed`, which accepts it once: the query
-// state must equal the cookie, be one the dispatcher stored, be unused and be
-// younger than 600 s. The acceptance marks it used in the same conditional
-// update, so a second callback with the same state is refused.
+// `GET /v1/github/install/new` issues `<issued-ms>.<nonce>.<mac>`: the MAC is
+// an HMAC over `<issued-ms>.<nonce>` under a key derived from `HMAC_SECRET`
+// with a fixed label (capability-token.ts). The same value goes into a
+// `__Host-` cookie on the browser that started the flow. Nothing is stored, so
+// an unauthenticated request to start a flow writes nothing.
+//
+// `GET /v1/github/installed` exchanges the manifest code only when the query
+// state equals the cookie, its MAC verifies, and it is at most 600 s old. The
+// callback clears the cookie, and GitHub converts a manifest code only once,
+// so a replayed callback has nothing left to exchange.
 //
 // The cookie is what stops login CSRF. Anyone can start the flow and get a
-// stored state, so a stored state alone would let a stranger send an operator
-// a callback URL carrying the stranger's own manifest code, and the operator's
+// valid state, so a valid state alone would let a stranger send an operator a
+// callback URL carrying the stranger's own manifest code, and the operator's
 // browser would show the stranger's App credentials as the operator's. The
 // stranger cannot set a `__Host-` cookie on the dispatcher origin, so that
 // callback arrives without a matching cookie and is refused.
+
+import { makeCapabilityToken } from "./capability-token";
 
 /** How long an install `state` stays acceptable. */
 export const INSTALL_STATE_TTL_MS = 600_000;
@@ -22,9 +28,12 @@ export const INSTALL_STATE_COOKIE = "__Host-fd-install-state";
 
 const COOKIE_ATTRIBUTES = "Path=/; HttpOnly; Secure; SameSite=Lax";
 
-/** 256 random bits, base64url without padding. */
-const randomState = (): string => {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
+/** HKDF `info` label — separates the state key from every other use of `HMAC_SECRET`. */
+const mac = makeCapabilityToken("flare-dispatch/github-install-state/v1");
+
+/** 128 random bits, base64url without padding. */
+const randomNonce = (): string => {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
   return btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
@@ -53,50 +62,31 @@ export const readInstallStateCookie = (request: Request): string | undefined => 
   return undefined;
 };
 
-/**
- * Issue a new state at `now` and store it. Expired states are deleted in the
- * same batch, so the table holds only the states of the last 600 s.
- */
-export const issueInstallState = async (db: D1Database, now: number): Promise<string> => {
-  const state = randomState();
-  await db.batch([
-    db
-      .prepare("DELETE FROM github_install_states WHERE created_at <= ?")
-      .bind(now - INSTALL_STATE_TTL_MS),
-    db
-      .prepare("INSERT INTO github_install_states (state, created_at) VALUES (?, ?)")
-      .bind(state, now),
-  ]);
-  return state;
+/** Issue a signed state at `now` under `secret`. */
+export const issueInstallState = async (secret: string, now: number): Promise<string> => {
+  const payload = `${now}.${randomNonce()}`;
+  return `${payload}.${await mac.sign(secret, payload)}`;
 };
 
 /** Why a callback state is refused. */
-export type InstallStateRefusal = "missing" | "other-browser" | "unknown" | "used" | "expired";
+export type InstallStateRefusal = "missing" | "other-browser" | "forged" | "expired";
 
 /**
- * Accept the callback's `state` once, or say why it is refused. `null` means
- * accepted, and the state is now marked used.
+ * Check the callback's `state`: present, equal to this browser's cookie,
+ * signed under `secret`, and at most 600 s old at `now`. `null` means accepted.
  */
 export const acceptInstallState = async (
-  db: D1Database,
+  secret: string,
   state: string | null,
   cookieState: string | undefined,
   now: number,
 ): Promise<InstallStateRefusal | null> => {
   if (state === null || state === "") return "missing";
   if (cookieState !== state) return "other-browser";
-  const row = await db
-    .prepare("SELECT created_at, used_at FROM github_install_states WHERE state = ?")
-    .bind(state)
-    .first<{ created_at: number; used_at: number | null }>();
-  if (row === null) return "unknown";
-  if (row.used_at !== null) return "used";
-  if (now - row.created_at >= INSTALL_STATE_TTL_MS) return "expired";
-  const marked = await db
-    .prepare(
-      "UPDATE github_install_states SET used_at = ? WHERE state = ? AND used_at IS NULL RETURNING state",
-    )
-    .bind(now, state)
-    .all();
-  return marked.results.length === 1 ? null : "used";
+  const parts = state.split(".");
+  if (parts.length !== 3) return "forged";
+  const [issued, nonce, presented] = parts as [string, string, string];
+  if (!/^\d{1,16}$/.test(issued) || nonce === "") return "forged";
+  if (!(await mac.verify(secret, `${issued}.${nonce}`, presented))) return "forged";
+  return now - Number(issued) > INSTALL_STATE_TTL_MS ? "expired" : null;
 };

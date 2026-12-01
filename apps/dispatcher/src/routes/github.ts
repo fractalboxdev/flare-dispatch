@@ -26,13 +26,14 @@
 //     `request.url`) — so the same code works on `*.workers.dev`, a custom
 //     domain, and `wrangler dev`.
 //
-//     The form's `state` is issued per flow, stored in D1 and bound to the
-//     browser by a `__Host-` cookie (install-state.ts).
+//     The form's `state` is signed per flow under a key derived from
+//     `HMAC_SECRET` and bound to the browser by a `__Host-` cookie
+//     (install-state.ts). Nothing is stored.
 //
 //   GET /v1/github/installed?code=<code>&state=<state>
-//     GitHub's `redirect_url` callback. Accepts `state` once — it must match
-//     the browser's cookie, be one this dispatcher issued, be unused and be
-//     younger than 600 s — and only then exchanges `code` for the App's
+//     GitHub's `redirect_url` callback. Checks `state` — it must match the
+//     browser's cookie, carry a valid signature and be at most 600 s old —
+//     and only then exchanges `code` for the App's
 //     credentials via `POST https://api.github.com/app-manifests/<code>/
 //     conversions` (no auth — the code IS the credential, valid for one minute
 //     after creation). Renders a one-shot, `no-store` "Success" page with the
@@ -434,6 +435,18 @@ const renderInstallForm = (
   });
 };
 
+/** The key material install states are signed under, or `undefined` when unset. */
+const installStateSecret = (env: Env): string | undefined =>
+  typeof env.HMAC_SECRET === "string" && env.HMAC_SECRET.length > 0 ? env.HMAC_SECRET : undefined;
+
+/** 503 for a deploy with no `HMAC_SECRET`: no state can be signed or checked. */
+const installStateUnavailable = (): Response =>
+  jsonError(
+    "install_state_unavailable",
+    "the GitHub App flow signs its state with HMAC_SECRET — run `wrangler secret put HMAC_SECRET`, then restart the flow",
+    503,
+  );
+
 /**
  * Handle `GET /v1/github/install/new` — render either the owner chooser or
  * the manifest-form page, depending on whether `owner` was supplied.
@@ -449,9 +462,9 @@ const renderInstallForm = (
  * both POST `owner`, one with a value, one without.
  *
  * The form's `manifest` is a fresh resolution of `MANIFEST_TEMPLATE` against
- * `new URL(request.url).origin`. Each form gets a new state, stored in D1 and
- * set as this browser's `__Host-` cookie (install-state.ts); the page is
- * `no-store`.
+ * `new URL(request.url).origin`. Each form gets a new signed state, also set
+ * as this browser's `__Host-` cookie (install-state.ts); the page is
+ * `no-store`. With no `HMAC_SECRET` to sign under, the flow cannot start (503).
  */
 export const handleInstallNew = async (
   request: Request,
@@ -473,8 +486,11 @@ export const handleInstallNew = async (
     );
   }
 
+  const secret = installStateSecret(env);
+  if (secret === undefined) return installStateUnavailable();
+
   const manifest = resolveManifest(url.origin);
-  const state = await issueInstallState(env.RUNS_METADATA, now);
+  const state = await issueInstallState(secret, now);
   return flowResponse(renderInstallForm(manifest, state, owner), 200, installStateCookie(state));
 };
 
@@ -691,8 +707,7 @@ const renderStateRefused = (refusal: InstallStateRefusal): string => {
       "other-browser",
       () => "This browser did not start the App-creation flow this callback belongs to.",
     ),
-    Match.when("unknown", () => "This dispatcher never issued the callback's state."),
-    Match.when("used", () => "The callback's state was already used."),
+    Match.when("forged", () => "The callback's state does not carry this dispatcher's signature."),
     Match.when("expired", () => "The callback's state is older than 10 minutes."),
     Match.exhaustive,
   );
@@ -731,8 +746,11 @@ export const handleInstalled = async (
     );
   }
 
+  const secret = installStateSecret(env);
+  if (secret === undefined) return installStateUnavailable();
+
   const refusal = await acceptInstallState(
-    env.RUNS_METADATA,
+    secret,
     url.searchParams.get("state"),
     readInstallStateCookie(request),
     now,
@@ -809,6 +827,9 @@ const renderInstallLlms = (origin: string): string => `# Install FlareDispatch �
 2. The Dispatcher is already deployed and reachable at the origin above
    (\`curl -fsS ${origin}/health\` returns 200). If not, deploy it first with
    \`wrangler deploy\` from the checkout, then re-check.
+3. \`HMAC_SECRET\` is set on the Worker (\`wrangler secret list\` shows it). The
+   App-creation step signs its \`state\` with it; if it is missing, run
+   \`wrangler secret put HMAC_SECRET\` first.
 
 ## Step 1 — Human creates the App (interactive, hand this off)
 

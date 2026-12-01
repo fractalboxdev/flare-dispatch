@@ -4,7 +4,7 @@
 //
 //   GET /v1/github/install/new   → renders auto-submitting form with
 //                                  origin-substituted manifest.
-//   GET /v1/github/installed     → accepts the flow's state once from the
+//   GET /v1/github/installed     → accepts the flow's signed state from the
 //                                  browser that started it, then POSTs to
 //                                  /app-manifests/{code}/conversions and
 //                                  renders success or error page.
@@ -12,10 +12,6 @@
 // XSS-escape regression: a mocked GitHub response with `<script>` / `"` in
 // fields is asserted to be HTML-escaped on the rendered page.
 
-import {
-  makeTestBindings,
-  type TestBindings,
-} from "@fractalboxdev/flare-dispatch-runtime-cf/testing";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -27,23 +23,22 @@ import { handleInstalled, handleInstallLlms, handleInstallNew, htmlEscape } from
 
 const HMAC_SECRET = "github-route-tests-secret-please-rotate";
 
-// One Miniflare D1 with every migration applied, shared by the file — each
-// flow issues its own random state, so tests never see each other's rows. A
-// cold Miniflare boot can outlast the default hook timeout.
-let bindings: TestBindings;
-beforeAll(async () => {
-  bindings = await makeTestBindings();
-}, 60_000);
-afterAll(async () => {
-  await bindings.dispose();
+/**
+ * The install flow stores nothing, so its `RUNS_METADATA` throws on any use —
+ * a test that reaches D1 fails loudly.
+ */
+const untouchableD1 = new Proxy({} as Env["RUNS_METADATA"], {
+  get: (_target, key) => {
+    throw new Error(`the install flow touched D1 (${String(key)})`);
+  },
 });
 
-const makeEnv = (): Env => {
+const makeEnv = (hmacSecret = HMAC_SECRET): Env => {
   const workflow = makeFakeWorkflow();
   const storage = makeFakeR2();
   return {
-    ...makeFakeEnv({ hmacSecret: HMAC_SECRET, workflow, storage }),
-    RUNS_METADATA: bindings.db,
+    ...makeFakeEnv({ hmacSecret, workflow, storage }),
+    RUNS_METADATA: untouchableD1,
   };
 };
 
@@ -313,13 +308,16 @@ const callback = (code: string, state: string, cookie?: string): Request =>
   });
 
 describe("GET /v1/github/install/new — state issue", () => {
-  it("binds a new stored state to the browser with a __Host- cookie", async () => {
+  it("binds a signed state to the browser with a __Host- cookie and stores nothing", async () => {
     const env = makeEnv();
     const res = await handleRequest(new Request(`${INSTALL_NEW_URL}?owner=`), env);
+    expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
 
     const setCookie = res.headers.get("set-cookie") ?? "";
-    expect(setCookie).toMatch(new RegExp(`^${INSTALL_STATE_COOKIE}=[A-Za-z0-9_-]{43};`));
+    expect(setCookie).toMatch(
+      new RegExp(`^${INSTALL_STATE_COOKIE}=\\d+\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{22};`),
+    );
     for (const attribute of ["Path=/", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=600"]) {
       expect(setCookie).toContain(attribute);
     }
@@ -328,11 +326,6 @@ describe("GET /v1/github/install/new — state issue", () => {
     // The form hands GitHub the same state the cookie carries.
     const state = /=([^;]+)/.exec(setCookie)![1]!;
     expect(await res.text()).toContain(`apps/new?state=${state}"`);
-    const row = await bindings.db
-      .prepare("SELECT used_at FROM github_install_states WHERE state = ?")
-      .bind(state)
-      .first<{ used_at: number | null }>();
-    expect(row).toEqual({ used_at: null });
   });
 
   it("issues a different state per flow", async () => {
@@ -340,6 +333,12 @@ describe("GET /v1/github/install/new — state issue", () => {
     const a = await startFlow(env);
     const b = await startFlow(env);
     expect(a.state).not.toBe(b.state);
+  });
+
+  it("503s when there is no HMAC_SECRET to sign the state with", async () => {
+    const res = await handleRequest(new Request(`${INSTALL_NEW_URL}?owner=`), makeEnv(""));
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe("install_state_unavailable");
   });
 });
 
@@ -400,15 +399,27 @@ describe("GET /v1/github/installed", () => {
     expect(calls.count).toBe(0);
   });
 
-  it("refuses a state this dispatcher never issued", async () => {
+  it("refuses a state without this dispatcher's signature", async () => {
     const calls = stubConversion(() => HttpResponse.json(validConversion()));
-    const forged = "f".repeat(43);
-    const res = await handleRequest(
-      callback("somecode", forged, `${INSTALL_STATE_COOKIE}=${forged}`),
-      makeEnv(),
-    );
-    expect(res.status).toBe(403);
-    expect(await res.text()).toContain("never issued");
+    const env = makeEnv();
+    const { state } = await startFlow(env);
+    const [issued, nonce, mac] = state.split(".") as [string, string, string];
+    const flipped = `${mac.slice(0, -1)}${mac.endsWith("A") ? "B" : "A"}`;
+    const otherKey = (await startFlow(makeEnv("a-different-hmac-secret"))).state;
+    const forgeries = [
+      `${issued}.${nonce}.${flipped}`, // MAC altered
+      `${Number(issued) + 60_000}.${nonce}.${mac}`, // timestamp moved, MAC kept
+      otherKey, // signed under another secret
+      "f".repeat(43), // not a state at all
+    ];
+    for (const forged of forgeries) {
+      const res = await handleRequest(
+        callback("somecode", forged, `${INSTALL_STATE_COOKIE}=${forged}`),
+        env,
+      );
+      expect(res.status, forged).toBe(403);
+      expect(await res.text(), forged).toContain("signature");
+    }
     expect(calls.count).toBe(0);
   });
 
@@ -419,19 +430,7 @@ describe("GET /v1/github/installed", () => {
     expect(calls.count).toBe(0);
   });
 
-  it("accepts a state once", async () => {
-    const calls = stubConversion(() => HttpResponse.json(validConversion()));
-    const env = makeEnv();
-    const { state, cookie } = await startFlow(env);
-
-    expect((await handleRequest(callback("code-1", state, cookie), env)).status).toBe(200);
-    const replay = await handleRequest(callback("code-2", state, cookie), env);
-    expect(replay.status).toBe(403);
-    expect(await replay.text()).toContain("already used");
-    expect(calls.count).toBe(1);
-  });
-
-  it("refuses a state 600 s after it was issued", async () => {
+  it("accepts a state up to 600 s after it was issued, and refuses it after", async () => {
     const calls = stubConversion(() => HttpResponse.json(validConversion()));
     const env = makeEnv();
     const issuedAt = 1_800_000_000_000;
@@ -443,20 +442,27 @@ describe("GET /v1/github/installed", () => {
       callback("somecode", state, cookie),
       env,
       fetch,
-      issuedAt + INSTALL_STATE_TTL_MS,
+      issuedAt + INSTALL_STATE_TTL_MS + 1,
     );
     expect(late.status).toBe(403);
     expect(await late.text()).toContain("older than 10 minutes");
     expect(calls.count).toBe(0);
 
-    // One millisecond earlier the same state is still good.
     const inTime = await handleInstalled(
       callback("somecode", state, cookie),
       env,
       fetch,
-      issuedAt + INSTALL_STATE_TTL_MS - 1,
+      issuedAt + INSTALL_STATE_TTL_MS,
     );
     expect(inTime.status).toBe(200);
+  });
+
+  it("503s when there is no HMAC_SECRET to check the state with", async () => {
+    const calls = stubConversion(() => HttpResponse.json(validConversion()));
+    const { state, cookie } = await startFlow(makeEnv());
+    const res = await handleRequest(callback("somecode", state, cookie), makeEnv(""));
+    expect(res.status).toBe(503);
+    expect(calls.count).toBe(0);
   });
 
   it("HTML-escapes XSS payloads carried in any conversion field", async () => {
