@@ -432,6 +432,23 @@ describe("issue-pr", () => {
     expect(log.prompts).toHaveLength(0);
   });
 
+  it("[FD-AGT-099] refuses file-only install hooks before the package manager runs", async () => {
+    for (const path of [".pnpmfile.cjs", ".pnpmfile.mjs"]) {
+      const { result, log } = await run({
+        issue: detail({ authorAssociation: "NONE" }),
+        input: { allowUntrustedAuthor: true },
+        changed: [path],
+      });
+      expect(log.shells, path).toEqual([false]);
+      expect(result, path).toEqual({
+        _tag: "failure",
+        reason: `writeback: sensitive-not-opted-in ${path}`,
+      });
+      expect(log.commands, path).toEqual([]);
+      expect(log.staged, path).toEqual([]);
+    }
+  });
+
   it("[FD-AGT-100] takes the checks from the base commit's manifest, never the worktree's", async () => {
     const { log } = await run();
     // The worktree's manifest defines `test` alone; the base commit's defines lint, typecheck and test.

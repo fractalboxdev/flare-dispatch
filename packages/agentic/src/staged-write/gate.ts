@@ -83,6 +83,8 @@ const LOCKFILES = new Set([
 ]);
 const REGISTRY_CONFIGS = new Set([
   ".npmrc",
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
   ".yarnrc",
   ".yarnrc.yml",
   ".pypirc",
