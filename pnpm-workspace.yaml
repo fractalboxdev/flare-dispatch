@@ -12,6 +12,12 @@ packages:
 overrides:
   effect: 3.21.2
 
+# A version resolves only once it has been on the registry for three days
+# (4320 minutes), long enough for a compromised publish to be caught and
+# unpublished first. Explicit rather than pnpm 11's one-day default, so the
+# window is visible in review and survives a default change.
+minimumReleaseAge: 4320
+
 # The Merlion packages install from tarballs in apps/docs/vendor/merlion and are
 # not on the npm registry, so the release-age check has no publish date to read.
 minimumReleaseAgeExclude:
@@ -19,19 +25,19 @@ minimumReleaseAgeExclude:
   - wrangler@4.140.0
 
 # pnpm 10+ gates dependency lifecycle (build) scripts behind an explicit
-# allowlist. These are the packages whose install/postinstall scripts pnpm 9
-# ran implicitly; allowing them keeps `pnpm install` from erroring with
-# ERR_PNPM_IGNORED_BUILDS after the bump to pnpm 11.
+# allowlist; pnpm 11 fails the install on a package with no decision. `true`
+# runs the package's install script, `false` skips it.
 allowBuilds:
-  # Pulled in transitively by `tsx` (used by @fractalboxdev/flare-dispatch-cli to
-  # run src/main.ts). `@parcel/watcher` ships native bindings via
-  # `msgpackr-extract`; both run a postinstall to pick the right prebuilt binary.
-  "@parcel/watcher": true
+  # Each selects or verifies the platform binary its package runs.
   esbuild: true
-  msgpackr-extract: true
-  msw: true
-  # Transitive dep of the OTLP/protobuf exporter. Its postinstall is not needed
-  # for the browser bundle, but pnpm requires an explicit decision.
-  protobufjs: true
   sharp: true
   workerd: true
+  # Transitive: `@parcel/watcher` through @effect/platform-node-shared,
+  # `msgpackr-extract` through msgpackr. Both ship prebuilt binaries as optional
+  # platform packages and load them at runtime; the install script only
+  # compiles from source when no prebuilt matches the platform.
+  "@parcel/watcher": false
+  msgpackr-extract: false
+  # The postinstall copies the service worker into `msw.workerDirectory`, and
+  # no package here sets one.
+  msw: false
