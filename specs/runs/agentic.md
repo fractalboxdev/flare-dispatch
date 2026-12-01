@@ -26,6 +26,7 @@ An **agentic recipe** declares, in its catalogue entry ([../run-model.md](../run
 - `needsModel`, true when the recipe produces no verdict without a model call;
 - its data classes `privateData`, `untrustedInput` and `outbound` (below);
 - the intent kinds it may return;
+- the labels it may put on an issue or pull request, which its staged writes' pull requests and its `label` and `issue` intents carry alone ([../github-output.md](../github-output.md) FD-GH-103, FD-GH-104);
 - for a recipe that proposes file changes, a `writeback` block: branch, base branch, path allowlist, `allowSensitivePaths`, `allowWorkflows`, `maxFiles` and `maxBytes`.
 
 The **edit loop** is the process inside the job sandbox that calls models, edits the checkout and runs the recipe's verify command. It reaches the model gateway and the local route only through the egress proxy, which attaches the execution's per-lease token ([isolation-egress.md](../isolation-egress.md)). The job sandbox holds no credential: no per-lease token, no GitHub App key, no write-scoped installation token and no provider key.
