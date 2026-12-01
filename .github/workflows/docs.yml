@@ -27,11 +27,17 @@ concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: true
 
+# Every job reads the repository and writes nothing to it.
+permissions:
+  contents: read
+
 jobs:
   reference:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # vendor/mameko is a private submodule: a read-only deploy key on that
       # repository fetches the pinned commit, so a fork's pull request, which
       # receives no secrets, cannot install the workspace.
@@ -67,6 +73,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # vendor/mameko is a private submodule: a read-only deploy key on that
       # repository fetches the pinned commit, so a fork's pull request, which
       # receives no secrets, cannot install the workspace.

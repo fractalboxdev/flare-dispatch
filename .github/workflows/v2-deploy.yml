@@ -34,9 +34,14 @@ concurrency:
   group: flare-dispatch-v2-deploy
   cancel-in-progress: false
 
+# Each job names the permissions it holds.
+permissions: {}
+
 jobs:
   ci:
     if: github.event_name != 'schedule'
+    permissions:
+      contents: read
     uses: ./.github/workflows/v2-ci.yml
     secrets: inherit
 
@@ -59,6 +64,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fd"
           printf '%s' "$FD_OPERATOR_OVERLAY" > "$RUNNER_TEMP/fd/overlay.json"
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -99,6 +106,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fd"
           printf '%s' "$FD_OPERATOR_OVERLAY" > "$RUNNER_TEMP/fd/overlay.json"
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}

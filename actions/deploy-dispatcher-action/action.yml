@@ -113,6 +113,8 @@ runs:
         repository: ${{ inputs.upstream-repo }}
         ref: ${{ steps.resolve-pin.outputs.sha }}
         path: ${{ inputs.upstream-checkout-path }}
+        # The caller's token stays out of the upstream tree, whose install runs upstream's dependency scripts.
+        persist-credentials: false
 
     - name: Fetch vendor/mameko
       shell: bash
