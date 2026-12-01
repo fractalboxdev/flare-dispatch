@@ -182,9 +182,22 @@ const DIFF_FILE = "/tmp/pr-review.diff";
 // Best-effort by construction: oxlint runs via `npx` (no image change), and ANY
 // failure — no lintable files, fetch error, read error — degrades to an empty
 // block, so the review proceeds ungrounded and never goes red on this step.
+//
+// The checkout is the PR author's, so nothing in it configures the lint:
+// oxlint runs from a scratch directory outside the checkout (so `npx` reads
+// neither the repository's `.npmrc` nor a binary in its `node_modules`), with
+// `-c` pointing at the config this run writes and `--disable-nested-config`
+// (so no committed `.oxlintrc.json`, and none of its `jsPlugins`, loads). The
+// changed files are passed by absolute path, and the checkout prefix is
+// stripped from the output so findings keep repo-relative anchors.
 
 /** Where the oxlint run writes its findings inside the container. */
 const OXLINT_FILE = "/tmp/pr-review.oxlint.txt";
+/** The scratch directory oxlint runs from — outside every checkout. */
+const OXLINT_DIR = "/tmp/pr-review-oxlint";
+/** The config oxlint loads: its defaults (the `correctness` category), no plugins. */
+const OXLINT_CONFIG = "{}";
+const OXLINT_CONFIG_FILE = `${OXLINT_DIR}/oxlintrc.json`;
 /**
  * oxlint version fetched via `npx` for the grounding block — the SAME exact
  * pin the `oxlint` gate runs, so the findings quoted to the reviewer are the
@@ -234,12 +247,27 @@ const changedLintableFiles = (diff: string): readonly string[] => {
 };
 
 /**
- * The oxlint command for `files`. Each path is one quoted argv element after
+ * The oxlint command for `files` under `repoDir`, run from `OXLINT_DIR` with
+ * the run's own config. Each path is one quoted, absolute argv element after
  * `--`, so a file name can neither break out into the shell nor read as an
- * option; only the constant redirect is shell text.
+ * option; everything else is constant shell text.
  */
-const oxlintCommand = (files: readonly string[]): string =>
-  `${flattenCommand(["npx", "--yes", `oxlint@${OXLINT_VERSION}`, "--", ...files])} > ${OXLINT_FILE} 2>&1`;
+const oxlintCommand = (repoDir: string, files: readonly string[]): string =>
+  [
+    `mkdir -p ${OXLINT_DIR}`,
+    `cd ${OXLINT_DIR}`,
+    `printf '%s' '${OXLINT_CONFIG}' > ${OXLINT_CONFIG_FILE}`,
+    `${flattenCommand([
+      "npx",
+      "--yes",
+      `oxlint@${OXLINT_VERSION}`,
+      "-c",
+      OXLINT_CONFIG_FILE,
+      "--disable-nested-config",
+      "--",
+      ...files.map((file) => `${repoDir}/${file}`),
+    ])} > ${OXLINT_FILE} 2>&1`,
+  ].join(" && ");
 
 /**
  * Wrap raw oxlint output in a labelled, capped grounding block — "" when there
@@ -681,11 +709,11 @@ const reviewBody = (input: RunInput, viewerUrl?: string) =>
         // 16KB stdout tail would truncate a busy lint report).
         yield* sandbox.exec({
           container,
-          cwd: repoDir,
-          command: oxlintCommand(files),
+          cwd: "/tmp",
+          command: oxlintCommand(repoDir, files),
         });
         const out = yield* sandbox.readFile({ container, path: OXLINT_FILE });
-        return groundingBlock(out);
+        return groundingBlock(out.replaceAll(`${repoDir}/`, ""));
       }),
     ).pipe(Effect.catchAllCause(() => Effect.succeed("")));
     const groundedDiff = oxlintBlock.length > 0 ? `${oxlintBlock}\n\n${diff}` : diff;

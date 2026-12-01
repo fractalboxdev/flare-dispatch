@@ -126,8 +126,10 @@ describe("pr-review", () => {
     // sandbox fake doesn't execute the `> file` redirect, so OXLINT_FILE is
     // seeded directly with a findings report — `oxlint-scan` reads it back
     // and prepends a labelled grounding block to every reviewer's message.
+    // oxlint reports the absolute path it was given; the grounding block
+    // carries the repo-relative anchor.
     const oxlintReport =
-      "src/x.ts:1:7: error eslint(no-unused-vars): 'foo' is declared but never used.";
+      "/workspace/name/src/x.ts:1:7: error eslint(no-unused-vars): 'foo' is declared but never used.";
     const { layer, handles } = makeCFRuntimeTest({
       config: backendConfig,
       sandboxProgram: { "git diff": { exitCode: 0, stdout: "" } },
@@ -151,9 +153,43 @@ describe("pr-review", () => {
       expect(handles.modelGateway.requests.length).toBeGreaterThan(0);
       for (const req of handles.modelGateway.requests) {
         expect(req.user).toContain("Static analysis — oxlint findings");
-        expect(req.user).toContain("no-unused-vars");
+        expect(req.user).toContain("src/x.ts:1:7: error eslint(no-unused-vars)");
+        expect(req.user).not.toContain("/workspace/name/");
         expect(req.user).toContain("+const foo = 1;");
       }
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("oxc grounding — oxlint runs outside the checkout under the run's own config", () => {
+    // The checkout is the PR author's: a committed `.oxlintrc.json` (with
+    // `jsPlugins`), `.npmrc` or `node_modules/.bin/oxlint` must never take
+    // effect. oxlint runs from a scratch directory with `-c <run config>` and
+    // `--disable-nested-config`, on absolute paths into the checkout.
+    const { layer, handles } = makeCFRuntimeTest({
+      config: backendConfig,
+      sandboxProgram: { "git diff": { exitCode: 0, stdout: "" } },
+      sandboxFiles: {
+        [DIFF_FILE]: "diff --git a/src/x.ts b/src/x.ts\n+++ b/src/x.ts\n+const foo = 1;\n",
+        "/tmp/pr-review.oxlint.txt": "",
+      },
+      modelGateway: { responses: Array(7).fill(emptyReport) },
+    });
+
+    return Effect.gen(function* () {
+      yield* Effect.exit(prReview.run(baseInput));
+
+      const oxlintExec = handles.sandbox.execs.find((e) => e.command.includes("oxlint"));
+      expect(oxlintExec?.cwd).toBe("/tmp");
+      expect(oxlintExec?.command).toBe(
+        [
+          "mkdir -p /tmp/pr-review-oxlint",
+          "cd /tmp/pr-review-oxlint",
+          "printf '%s' '{}' > /tmp/pr-review-oxlint/oxlintrc.json",
+          `npx --yes oxlint@${OXLINT_VERSION_DEFAULT} -c /tmp/pr-review-oxlint/oxlintrc.json --disable-nested-config -- /workspace/name/src/x.ts > /tmp/pr-review.oxlint.txt 2>&1`,
+        ].join(" && "),
+      );
+      // An exact pin, never a range or a tag.
+      expect(OXLINT_VERSION_DEFAULT).toMatch(/^\d+\.\d+\.\d+$/);
     }).pipe(Effect.provide(layer));
   });
 
@@ -224,8 +260,8 @@ describe("pr-review", () => {
         yield* Effect.exit(prReview.run(baseInput));
 
         const oxlintExec = handles.sandbox.execs.find((e) => e.command.includes("oxlint"));
-        expect(oxlintExec?.command).toBe(
-          `npx --yes oxlint@${OXLINT_VERSION_DEFAULT} -- 'src/a;touch pwned;.ts' 'src/it'\\''s.ts' > /tmp/pr-review.oxlint.txt 2>&1`,
+        expect(oxlintExec?.command).toContain(
+          ` --disable-nested-config -- '/workspace/name/src/a;touch pwned;.ts' '/workspace/name/src/it'\\''s.ts' > /tmp/pr-review.oxlint.txt 2>&1`,
         );
         expect(oxlintExec?.command).not.toContain("attacker.example");
         expect(oxlintExec?.command).not.toContain("evil.ts");
