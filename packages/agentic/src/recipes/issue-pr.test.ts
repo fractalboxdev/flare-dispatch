@@ -22,6 +22,7 @@ import {
   issuePrompt,
   WorkspaceFailed,
   type IssueDetail,
+  UNCHECKED_NOTE,
 } from "./issue-pr.ts";
 import { issuePrRun } from "./runs.ts";
 import { ModelCallError, StageFailed } from "./services.ts";
@@ -402,8 +403,40 @@ describe("issue-pr", () => {
     const allowed = await run({ issue: outsider, input: { allowUntrustedAuthor: true } });
     expect(allowed.result).toEqual({ _tag: "success" });
     expect(allowed.log.shells).toEqual([false]);
-    expect(allowed.log.prompts[0]).toContain("You cannot run commands.");
+    expect(allowed.log.prompts[0]).toContain("You cannot run commands");
     expect((await run()).log.shells).toEqual([true]);
+  });
+
+  it("[FD-AGT-110] runs none of the repository's commands for an untrusted author, and opens the draft saying the checks did not run", async () => {
+    const { result, log, rec } = await run({
+      issue: detail({ authorAssociation: "NONE" }),
+      input: { allowUntrustedAuthor: true },
+    });
+    expect(result).toEqual({ _tag: "success" });
+    expect(log.commands).toEqual([]);
+    expect(log.prompts[0]).toContain("no command runs on this change before it is reviewed");
+    expect(log.prompts[0]).not.toContain("run them before you finish");
+    const [staged] = log.staged;
+    expect(staged?.pr.draft).toBe(true);
+    const checks = staged?.pr.body.split("## Checks")[1] ?? "";
+    expect(checks).toContain(UNCHECKED_NOTE);
+    expect(checks).toContain("- `pnpm install --frozen-lockfile`");
+    expect(checks).toContain("- `pnpm test`");
+    expect(checks).not.toContain("Each passes on the branch");
+    const verifyLog = rec.artifacts.find((a) => a.name === "issue-pr.verify.log")?.text ?? "";
+    expect(verifyLog).toContain("# not run: pnpm test");
+    expect(verifyLog).not.toContain("$ ");
+  });
+
+  it("[FD-AGT-110] gives an untrusted author's change no fix cycle and runs no check in revise mode", async () => {
+    const { result, log } = await run({
+      input: { revise: 245, allowUntrustedAuthor: true },
+      issue: detail({ authorAssociation: "NONE" }),
+    });
+    expect(result).toEqual({ _tag: "success" });
+    expect(log.commands).toEqual([]);
+    expect(log.shells.every((s) => !s)).toBe(true);
+    expect(log.staged[0]?.pr.body).toContain(UNCHECKED_NOTE);
   });
 
   it("[FD-AGT-099] refuses a sensitive or protected change before any check runs", async () => {
