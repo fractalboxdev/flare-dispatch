@@ -38,23 +38,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # vendor/mameko is a private submodule: a read-only deploy key on that
-      # repository fetches the pinned commit, so a fork's pull request, which
-      # receives no secrets, cannot install the workspace.
-      - name: Fetch vendor/mameko
-        env:
-          MAMEKO_DEPLOY_KEY: ${{ secrets.MAMEKO_DEPLOY_KEY }}
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$MAMEKO_DEPLOY_KEY" > ~/.ssh/mameko
-          chmod 600 ~/.ssh/mameko
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/mameko -o IdentitiesOnly=yes" git submodule update --init vendor/mameko
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      # Fetches the private vendor/mameko submodule with its deploy key and installs the workspace.
+      - uses: ./.github/actions/v2-setup
         with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
       - run: pnpm docs:reference
       # Staged, not `git diff` on the worktree: typedoc cleans its output
       # directory and rewrites it, so a regenerate can add or drop a file as
@@ -75,22 +62,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # vendor/mameko is a private submodule: a read-only deploy key on that
-      # repository fetches the pinned commit, so a fork's pull request, which
-      # receives no secrets, cannot install the workspace.
-      - name: Fetch vendor/mameko
-        env:
-          MAMEKO_DEPLOY_KEY: ${{ secrets.MAMEKO_DEPLOY_KEY }}
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$MAMEKO_DEPLOY_KEY" > ~/.ssh/mameko
-          chmod 600 ~/.ssh/mameko
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/mameko -o IdentitiesOnly=yes" git submodule update --init vendor/mameko
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      # Fetches the private vendor/mameko submodule with its deploy key and installs the workspace.
+      - uses: ./.github/actions/v2-setup
         with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
       - run: pnpm --filter @fractalboxdev/flare-dispatch-docs run test
       - run: pnpm --filter @fractalboxdev/flare-dispatch-docs run build
