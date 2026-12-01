@@ -34,7 +34,7 @@ export const RECENT_COMMITS = 40;
 export const ROADMAP_MAX_CHARS = 40_000;
 /** Characters of open-item lines the prompt carries. */
 export const OPEN_ITEMS_MAX_CHARS = 12_000;
-/** Open issues the prompt lists and the coverage check reads. */
+/** Open issues the prompt lists. Coverage reads every open issue. */
 export const OPEN_ISSUES_LISTED = 60;
 
 /** One section of a spec file. */
@@ -199,7 +199,7 @@ export const runNextSteps = (input: NextStepsInput) =>
     const openItems = yield* context.openItems();
     const commits = yield* context.recentCommits(RECENT_COMMITS);
     const paths = yield* context.specPaths();
-    const open = (yield* issues.openIssues(repository)).slice(0, OPEN_ISSUES_LISTED);
+    const open = yield* issues.openIssues(repository);
 
     const retrieval = yield* Effect.serviceOption(Retrieval);
     const passages = Option.isNone(retrieval)
@@ -228,7 +228,7 @@ export const runNextSteps = (input: NextStepsInput) =>
           ...(passages === "" ? [] : [passages]),
           open.length === 0 ? "Open issues: none." : "Open issues follow.",
         ].join("\n\n"),
-        texts: open.map((i) => ({
+        texts: open.slice(0, OPEN_ISSUES_LISTED).map((i) => ({
           author: i.author,
           association: i.authorAssociation,
           text: `Open issue #${i.number}: ${i.title}\n${i.body.slice(0, 600)}`,

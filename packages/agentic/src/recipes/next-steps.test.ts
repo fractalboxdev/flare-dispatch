@@ -153,6 +153,17 @@ describe("next-steps", () => {
     expect(rec.intents).toHaveLength(0);
   });
 
+  it("[FD-AGT-097] checks coverage beyond the sixty issues listed in the prompt", async () => {
+    const open = Array.from({ length: 60 }, (_, i) => openIssue(i + 1));
+    open.push(openIssue(61, { body: "Implements MAMEKO-HOST-048" }));
+    const { result, rec } = await run(JSON.stringify({ items: [item()] }), open);
+    expect(result).toEqual({ _tag: "success" });
+    expect(rec.intents).toHaveLength(0);
+    const prompt = rec.modelCalls[0]?.messages[1]?.content ?? "";
+    expect(prompt).toContain("Open issue #60:");
+    expect(prompt).not.toContain("Open issue #61:");
+  });
+
   it("fails the run on a failed planning read and on a model failure", async () => {
     expect((await run("{}", [], true)).result).toEqual({
       _tag: "failure",
