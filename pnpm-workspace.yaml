@@ -19,9 +19,18 @@ packages:
 # @effect/platform-node 4.0.6 depends on @effect/platform-node-shared ^4.0.6, and
 # 4.1.0 peers on effect ^4.1.0. vendor/mameko pins effect 4.0.6, so the 4.x line
 # of the shared package stays on the version mameko's own lockfile resolves.
+#
+# ws, hono and ip-address resolve to their patched releases: ws to the release
+# that fixes the ping-flood memory exhaustion (GHSA-37g9), hono and ip-address
+# to releases past their published advisories. Each stays within its
+# dependents' major version; ws also replaces miniflare's exact 8.18.0 and
+# 8.21.0 pins.
 overrides:
   "effect@^3": 3.21.2
   "@effect/platform-node-shared@^4": 4.0.6
+  ws: ^8.23.0
+  hono: ^4.13.16
+  ip-address: ^10.7.4
 
 # pnpm installs a version only once it has been published for 3 days (4320
 # minutes), so a compromised release that is caught and pulled within that
