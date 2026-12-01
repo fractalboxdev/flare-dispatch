@@ -845,7 +845,8 @@ const runCiJob = (
     {},
     (step) => {
       expect(
-        step.uses === "actions/checkout@v4" || step.uses === "./.github/actions/v2-setup",
+        step.uses?.startsWith("actions/checkout@") === true ||
+          step.uses === "./.github/actions/v2-setup",
         step.uses,
       ).toBe(true);
       played.push(step.uses!);
@@ -1065,7 +1066,9 @@ describe("the deploy workflow's AWS credentials", () => {
       // GitHub's OIDC provider issues the job a token only under `id-token: write`.
       expect(j.permissions).toEqual({ contents: "read", "id-token": "write" });
       const steps = j.steps!;
-      const assume = steps.findIndex((s) => s.uses === "aws-actions/configure-aws-credentials@v4");
+      const assume = steps.findIndex((s) =>
+        s.uses?.startsWith("aws-actions/configure-aws-credentials@"),
+      );
       const fdStep = steps.findIndex((s) => s.name === `fd ${job}`);
       expect(assume).toBeGreaterThanOrEqual(0);
       expect(assume).toBeLessThan(fdStep);
@@ -1079,7 +1082,7 @@ describe("the deploy workflow's AWS credentials", () => {
           r,
           { ...secrets, "vars.FD_AWS_ROLE_ARN": role },
           (step, context) => {
-            if (step.uses !== "aws-actions/configure-aws-credentials@v4") return;
+            if (step.uses?.startsWith("aws-actions/configure-aws-credentials@") !== true) return;
             assumed.push(
               Object.fromEntries(
                 Object.entries(step.with ?? {}).map(([k, v]) => [k, evaluate(String(v), context)]),

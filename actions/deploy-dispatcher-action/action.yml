@@ -108,7 +108,7 @@ runs:
         echo "path=$(cd "$(dirname "$OVERLAY")" && pwd)/$(basename "$OVERLAY")" >> "$GITHUB_OUTPUT"
 
     - name: Checkout upstream FlareDispatch
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       with:
         repository: ${{ inputs.upstream-repo }}
         ref: ${{ steps.resolve-pin.outputs.sha }}
@@ -128,13 +128,13 @@ runs:
         GIT_SSH_COMMAND="ssh -i ~/.ssh/mameko -o IdentitiesOnly=yes" git submodule update --init vendor/mameko
 
     - name: Setup pnpm
-      uses: pnpm/action-setup@v4
+      uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       with:
         package_json_file: ${{ inputs.upstream-checkout-path }}/package.json
         run_install: false
 
     - name: Setup Node
-      uses: actions/setup-node@v5
+      uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
       with:
         node-version: ${{ inputs.node-version }}
         cache: pnpm
