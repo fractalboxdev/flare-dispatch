@@ -34,6 +34,9 @@ export interface TreeEntry {
   readonly sha: string;
 }
 
+/** GitHub's compare status of a head against a base. */
+export type CompareStatus = "identical" | "behind" | "ahead" | "diverged";
+
 export class GitData extends Context.Service<
   GitData,
   {
@@ -41,6 +44,15 @@ export class GitData extends Context.Service<
     readonly branchProtected: (repo: Repo, branch: string) => Effect.Effect<boolean, GitDataError>;
     /** The branch head's sha, or null when the branch does not exist. */
     readonly refSha: (repo: Repo, branch: string) => Effect.Effect<string | null, GitDataError>;
+    /**
+     * How `head` stands against `base`, as GitHub's compare answers: `identical`, `behind` when `head` is an ancestor
+     * of `base`, `ahead` when `base` is an ancestor of `head`, and `diverged` otherwise.
+     */
+    readonly compareStatus: (
+      repo: Repo,
+      base: string,
+      head: string,
+    ) => Effect.Effect<CompareStatus, GitDataError>;
     /** The commits reachable from `head` and not from `base`, newest first. */
     readonly commitsSince: (
       repo: Repo,
@@ -208,6 +220,19 @@ export const gitDataLayer = (options: GitDataOptions): Layer.Layer<GitData> => {
           true,
         ),
         (r) => r?.object.sha ?? null,
+      ),
+    compareStatus: (repo, baseSha, head) =>
+      Effect.map(
+        must(
+          call<{ status: CompareStatus }>(
+            repo,
+            "compare",
+            "GET",
+            `/compare/${baseSha}...${head}?per_page=1`,
+          ),
+          "compare",
+        ),
+        (r) => r.status,
       ),
     commitsSince: (repo, baseSha, head) =>
       Effect.map(

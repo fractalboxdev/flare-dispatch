@@ -67,6 +67,26 @@ export const fakeGitLayer = (
     defaultBranch: () => record("defaultBranch", () => "main"),
     branchProtected: (_r, b) => record("branchProtected", () => repo.protectedBranches.has(b)),
     refSha: (_r, b) => record("refSha", () => repo.refs.get(b) ?? null),
+    compareStatus: (_r, base, head) =>
+      Effect.flatMap(
+        record("compare", () => {
+          if (!repo.commits.has(head)) return null;
+          const reaches = (from: string, to: string) => {
+            for (let at: string | undefined = from; at !== undefined;) {
+              if (at === to) return true;
+              at = repo.commits.get(at)?.parents[0];
+            }
+            return false;
+          };
+          if (base === head) return "identical" as const;
+          if (reaches(base, head)) return "behind" as const;
+          return reaches(head, base) ? ("ahead" as const) : ("diverged" as const);
+        }),
+        (status) =>
+          status === null
+            ? Effect.fail(new GitDataError({ call: "compare", status: 404, detail: "no commit" }))
+            : Effect.succeed(status),
+      ),
     commitsSince: (_r, base, head) =>
       record("commitsSince", () => {
         const out: BranchCommit[] = [];

@@ -45,6 +45,11 @@ export const AgenticDeclaration = Schema.Struct({
   dataClasses: DataClasses,
   intentKinds: Schema.Array(AgenticIntentKind),
   writeback: Schema.optionalKey(WritebackSpec),
+  /**
+   * The labels the recipe may put on an issue or pull request: its staged writes' pull requests carry only these, and
+   * its `label` and `issue` intents add or remove only these (FD-GH-103, FD-GH-104). None where absent.
+   */
+  labels: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type AgenticDeclaration = typeof AgenticDeclaration.Type;
 

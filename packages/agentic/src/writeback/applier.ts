@@ -8,6 +8,7 @@ import { stagedWriteGate } from "../staged-write/gate.ts";
 import {
   BRANCH_PREFIX,
   DEFAULT_MAX_BYTES,
+  DEVICE_SIGNED_LABEL,
   Manifest,
   refusalReason,
   type GateVerdict,
@@ -87,10 +88,14 @@ export class WritebackRecords extends Context.Service<
   }
 >()("@fractalboxdev/flare-dispatch-agentic/WritebackRecords") {}
 
-/** The catalogue's view a writeback needs: the run's `writeback` block and whether it declares a model call site. */
+/**
+ * The catalogue's view a writeback needs: the run's `writeback` block, whether it declares a model call site, and the
+ * labels its pull requests may carry.
+ */
 export interface WritebackDeclaration {
   readonly writeback: WritebackSpec;
   readonly declaresModel: boolean;
+  readonly labels: readonly string[];
 }
 
 export interface ApplierConfig {
@@ -131,6 +136,41 @@ const humanCommits = (repo: Repo, base: string, head: string, appLogin: string) 
     const git = yield* GitData;
     const commits = yield* git.commitsSince(repo, base, head);
     return commits.some((c) => c.authorLogin !== appLogin);
+  });
+
+/**
+ * Whether the manifest's branch is the recipe's declared branch, or that branch with a `-<suffix>` of one path segment,
+ * as a recipe that keeps one pull request per item names it (FD-GH-103).
+ */
+export const branchDeclared = (branch: string, declared: string): boolean => {
+  if (branch === declared) return true;
+  const suffix = branch.startsWith(`${declared}-`) ? branch.slice(declared.length + 1) : "";
+  return suffix !== "" && !suffix.includes("/");
+};
+
+/**
+ * Whether every label is one the recipe declares, or `device-signed` on a draft, the mark the writeback gate requires
+ * of a device's local writeback (FD-GH-103, FD-LOCAL-087).
+ */
+export const labelsDeclared = (pr: Manifest["pr"], declared: readonly string[]): boolean =>
+  pr.labels.every((l) => declared.includes(l) || (l === DEVICE_SIGNED_LABEL && pr.draft));
+
+/**
+ * The refusal of a base the recipe did not name, or none: the base branch must be the recipe's declared base branch or
+ * the repository's default branch, must exist, and must reach the base commit, which GitHub's compare of the commit
+ * against the branch head answers `identical` or `behind` (FD-GH-103).
+ */
+const baseRefusal = (repo: Repo, manifest: Manifest, declared: string, defaultBranch: string) =>
+  Effect.gen(function* () {
+    const git = yield* GitData;
+    if (manifest.baseBranch !== declared && manifest.baseBranch !== defaultBranch)
+      return "writeback: base-invalid";
+    const head = yield* git.refSha(repo, manifest.baseBranch);
+    if (head === null) return "writeback: base-invalid";
+    const status = yield* git.compareStatus(repo, head, manifest.baseCommit);
+    return status === "identical" || status === "behind"
+      ? null
+      : "writeback: base-commit-unreachable";
   });
 
 /** A write is model-authored when the recipe declares a model call site or the records hold a model call. */
@@ -199,9 +239,10 @@ export const gateStagedWrite = (input: {
   });
 
 /**
- * `apply` on a `pr.propose` row: decode, gate, then blobs, tree and commit on the base commit, the branch ref, and the
- * pull request reused or opened (FD-AGT-016, FD-AGT-018, FD-AGT-035, FD-GH-082 to FD-GH-084). A model-authored
- * pull request's title and body pass through `sanitizeModelText` first (FD-AGT-041).
+ * `apply` on a `pr.propose` row: decode, gate, the recipe's branch and labels, the base, then blobs, tree and commit on
+ * the base commit, the branch ref, and the pull request reused or opened (FD-AGT-016, FD-AGT-018, FD-AGT-035, FD-GH-082
+ * to FD-GH-084, FD-GH-103). A model-authored pull request's title and body pass through `sanitizeModelText` first
+ * (FD-AGT-041).
  */
 export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
   Effect.gen(function* () {
@@ -227,6 +268,11 @@ export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
     });
     if (verdict._tag === "reject")
       return { _tag: "refused", reason: refusalReason(verdict.reasons) } satisfies ApplyAnswer;
+    // The job sandbox wrote the manifest: the branch and labels it names stand only where the recipe declares them.
+    if (!branchDeclared(manifest.branch, declaration.writeback.branch))
+      return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+    if (!labelsDeclared(manifest.pr, declaration.labels))
+      return { _tag: "refused", reason: "writeback: label-not-declared" } satisfies ApplyAnswer;
 
     const defaultBranch = yield* git.defaultBranch(repo);
     if (
@@ -235,6 +281,13 @@ export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
       (yield* git.branchProtected(repo, manifest.branch))
     )
       return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+    const base = yield* baseRefusal(
+      repo,
+      manifest,
+      declaration.writeback.baseBranch,
+      defaultBranch,
+    );
+    if (base !== null) return { _tag: "refused", reason: base } satisfies ApplyAnswer;
 
     const existing = yield* git.refSha(repo, manifest.branch);
     if (

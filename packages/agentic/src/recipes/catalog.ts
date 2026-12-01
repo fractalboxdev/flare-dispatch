@@ -5,6 +5,8 @@ import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
 import type { Capability } from "@fractalboxdev/mameko-run";
 import type { AgenticDeclaration } from "../declaration.ts";
 import { PR_REVIEW_MAX_DURATION_SEC } from "./pr-review.ts";
+import { SELF_HEAL_LABELS } from "./self-heal-pr.ts";
+import { TRIAGE_LABELS } from "./triage-issues.ts";
 
 export interface AgenticSpec {
   readonly name: string;
@@ -103,6 +105,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, false),
       intentKinds: ["pr.propose"],
       writeback: writeback("flare-dispatch/improve", ["**"]),
+      labels: ["improve-pr"],
     },
     triggers: ["cron", "dispatch"],
   },
@@ -114,6 +117,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, true),
       intentKinds: ["pr.propose"],
       writeback: writeback("flare-dispatch/self-heal", ["**"]),
+      labels: [...SELF_HEAL_LABELS],
     },
     triggers: ["dispatch"],
   },
@@ -127,6 +131,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, false),
       intentKinds: ["pr.propose", "pr.close"],
       writeback: writeback("flare-dispatch/spec-drift", ["specs/**"]),
+      labels: ["spec-drift"],
     },
     triggers: ["cron"],
   },
@@ -137,6 +142,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       needsModel: true,
       dataClasses: classes(true, true, false),
       intentKinds: ["label", "comment", "issue"],
+      labels: Object.values(TRIAGE_LABELS),
     },
     triggers: ["cron", "dispatch"],
   },
@@ -148,6 +154,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, true),
       intentKinds: ["pr.propose"],
       writeback: writeback("flare-dispatch/triage", [".flare-dispatch/triage/**"]),
+      labels: ["triage-prs"],
     },
     triggers: ["cron", "dispatch"],
   },
@@ -164,6 +171,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, false),
       intentKinds: ["pr.propose", "pr.close"],
       writeback: writeback("flare-dispatch/ci-triage", [".flare-dispatch/**"]),
+      labels: ["ci-triage"],
     },
     triggers: ["cron"],
   },
@@ -186,6 +194,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
         "CHANGELOG.md",
         ".flare-dispatch/release/**",
       ]),
+      labels: ["release"],
     },
     triggers: ["cron", "dispatch", "pull_request_review"],
   },
@@ -196,6 +205,12 @@ export const agenticClassRanks: Readonly<Record<string, number>> = Object.fromEn
   buildProfile("production").classes.map((c) => [c.name, c.rank]),
 );
 
+/** The labels a recipe declares (FD-GH-103, FD-GH-104); none for a run the catalogue holds no agentic entry for. */
+export const agenticLabels = (run: string): readonly string[] => {
+  const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
+  return entry?.declaration.labels ?? [];
+};
+
 /** The `writeback` view the `pr.propose` applier and the writeback gate read (FD-AGT-016, FD-LOCAL-094). */
 export const agenticWriteback = (run: string) => {
   const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
@@ -204,6 +219,7 @@ export const agenticWriteback = (run: string) => {
     : {
         writeback: entry.declaration.writeback,
         declaresModel: entry.declaration.callSites.length > 0,
+        labels: agenticLabels(run),
       };
 };
 

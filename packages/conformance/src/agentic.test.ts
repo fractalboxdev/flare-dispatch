@@ -241,6 +241,8 @@ const fakeGithub = (repos: Readonly<Record<string, { base: string; openPull?: nu
     defaultBranch: () => read("defaultBranch", "main"),
     branchProtected: (_r, branch) => read("branchProtected", branch === "main"),
     refSha: (r, branch) => read("refSha", refs.get(`${key(r)}:${branch}`) ?? null),
+    compareStatus: (_r, head, commit) =>
+      read("compareStatus", head === commit ? ("identical" as const) : ("diverged" as const)),
     commitsSince: () => read("commitsSince", []),
     commit: (_r, sha) =>
       read("commit", { sha, message: "base", authorLogin: "dev", tree: `tree-${sha}` }),

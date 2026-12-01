@@ -3,10 +3,19 @@ import type { IntentRow } from "@fractalboxdev/mameko-ports";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Manifest, WritebackSpec } from "../staged-write/manifest.ts";
+import { agenticWriteback } from "../recipes/catalog.ts";
+import { CI_TRIAGE_BRANCH } from "../recipes/ci-triage-pr.ts";
+import { improveBranch } from "../recipes/improve-pr.ts";
+import { RELEASE_NOTES_BRANCH } from "../recipes/release-notes.ts";
+import { SELF_HEAL_LABELS, selfHealBranch } from "../recipes/self-heal-pr.ts";
+import { SPEC_DRIFT_BRANCH } from "../recipes/spec-drift-pr.ts";
+import { TRIAGE_PRS_BRANCH } from "../recipes/triage-prs.ts";
 import {
   applyPrClose,
   applyPrPropose,
+  branchDeclared,
   executionTrailer,
+  labelsDeclared,
   lookupPrPropose,
   prProposePayload,
   refusalView,
@@ -83,7 +92,9 @@ const recordsLayer = (
 
 const config = {
   writebackFor: (run: string) =>
-    run === "spec-drift-pr" ? { writeback, declaresModel: true } : undefined,
+    run === "spec-drift-pr"
+      ? { writeback, declaresModel: true, labels: ["spec-drift"] }
+      : undefined,
   appLogin: "flare-dispatch[bot]",
 };
 
@@ -228,7 +239,9 @@ describe("pr.propose", () => {
   it("passes the title and body of a run with no model call through unchanged", async () => {
     const plain = {
       writebackFor: (run: string) =>
-        run === "spec-drift-pr" ? { writeback, declaresModel: false } : undefined,
+        run === "spec-drift-pr"
+          ? { writeback, declaresModel: false, labels: ["spec-drift"] }
+          : undefined,
       appLogin: "flare-dispatch[bot]",
     };
     const repo = fakeRepo();
@@ -335,6 +348,129 @@ describe("pr.propose", () => {
     expect(await look()).toEqual({ _tag: "absent" });
     await apply(repo, manifest());
     expect(await look()).toEqual({ _tag: "found", externalRef: "https://github.com/o/r/pull/1" });
+  });
+});
+
+describe("pr.propose against the recipe's declaration", () => {
+  /** A commit on `parent` that no branch of the repository reaches, as a fork's pull-request head is. */
+  const unreachable = (repo: FakeRepo, sha: string, parent = BASE_SHA) =>
+    void repo.commits.set(sha, {
+      sha,
+      message: "fork",
+      authorLogin: "dev",
+      tree: "t",
+      parents: [parent],
+    });
+
+  it("[FD-GH-103] refuses a branch the recipe does not declare, after the gate and before any write", async () => {
+    for (const branch of [
+      "flare-dispatch/improve-size",
+      "flare-dispatch/spec-drift-x/y",
+      "flare-dispatch/spec-driftx",
+    ]) {
+      const repo = fakeRepo();
+      expect(await apply(repo, manifest({ branch })), branch).toEqual({
+        _tag: "refused",
+        reason: "writeback: branch-invalid",
+      });
+      expect(
+        repo.calls.filter((c) => WRITES.includes(c)),
+        branch,
+      ).toEqual([]);
+    }
+    // The declared branch with one `-<suffix>` segment is the recipe's, as a per-item pull request names it.
+    expect((await apply(fakeRepo(), manifest({ branch: `${SPEC_DRIFT_BRANCH}-2` })))._tag).toBe(
+      "applied",
+    );
+  });
+
+  it("[FD-GH-103] refuses a label the recipe does not declare, and admits device-signed only on a draft", async () => {
+    for (const pr of [
+      { draft: true, labels: ["spec-drift", "automerge"] },
+      { draft: false, labels: ["device-signed"] },
+    ]) {
+      const repo = fakeRepo();
+      const m = manifest();
+      expect(await apply(repo, { ...m, pr: { ...m.pr, ...pr } }), pr.labels.join()).toEqual({
+        _tag: "refused",
+        reason: "writeback: label-not-declared",
+      });
+      expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+    }
+    const repo = fakeRepo();
+    const m = manifest();
+    const signed = { ...m, pr: { ...m.pr, draft: true, labels: ["device-signed"] } };
+    expect((await apply(repo, signed))._tag).toBe("applied");
+    expect(repo.pulls[0]!.labels).toEqual(["device-signed"]);
+  });
+
+  it("[FD-GH-103] refuses a base branch other than the declared or default one, and one that does not exist", async () => {
+    const repo = fakeRepo();
+    repo.refs.set("release", BASE_SHA);
+    expect(await apply(repo, manifest({ baseBranch: "release" }))).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-invalid",
+    });
+    expect(await apply(repo, manifest({ baseBranch: "pull/7/head" }))).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-invalid",
+    });
+    repo.refs.delete("main");
+    expect(await apply(repo, manifest())).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-invalid",
+    });
+    expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+  });
+
+  it("[FD-GH-103] refuses a base commit the base branch does not reach, and applies one it is behind", async () => {
+    const fork = "f".repeat(40);
+    const repo = fakeRepo();
+    unreachable(repo, fork);
+    expect(await apply(repo, manifest({ baseCommit: fork }))).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-commit-unreachable",
+    });
+    expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+    // A commit GitHub cannot resolve in the repository is refused too, with GitHub's answer.
+    expect((await apply(fakeRepo(), manifest({ baseCommit: "e".repeat(40) })))._tag).toBe(
+      "refused",
+    );
+    // The base branch moved past the base commit: the commit is still on it.
+    const moved = fakeRepo();
+    unreachable(moved, "c".repeat(40));
+    moved.refs.set("main", "c".repeat(40));
+    expect((await apply(moved, manifest()))._tag).toBe("applied");
+    expect(moved.commits.get(moved.refs.get(SPEC_DRIFT_BRANCH)!)?.parents).toEqual([BASE_SHA]);
+  });
+
+  it("[FD-GH-103] every recipe's own branch and pull-request labels pass its declaration", () => {
+    const own: Readonly<Record<string, { branch: string; labels: readonly string[] }>> = {
+      "improve-pr": {
+        branch: improveBranch({
+          name: "size",
+          measure: "true",
+          better: "lower",
+          materialityFloor: 1,
+          verify: "true",
+        }),
+        labels: ["improve-pr"],
+      },
+      "self-heal-pr": { branch: selfHealBranch("ci-acme-app-1234"), labels: SELF_HEAL_LABELS },
+      "spec-drift-pr": { branch: SPEC_DRIFT_BRANCH, labels: ["spec-drift"] },
+      "triage-prs": { branch: TRIAGE_PRS_BRANCH, labels: ["triage-prs"] },
+      "ci-triage-pr": { branch: CI_TRIAGE_BRANCH, labels: ["ci-triage"] },
+      "release-notes": { branch: RELEASE_NOTES_BRANCH, labels: ["release"] },
+    };
+    for (const [run, { branch, labels }] of Object.entries(own)) {
+      const declaration = agenticWriteback(run);
+      expect(declaration, run).toBeDefined();
+      expect(branchDeclared(branch, declaration!.writeback.branch), run).toBe(true);
+      expect(
+        labelsDeclared({ ...manifest().pr, labels, draft: false }, declaration!.labels),
+        run,
+      ).toBe(true);
+    }
   });
 });
 

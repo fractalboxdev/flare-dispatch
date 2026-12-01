@@ -239,7 +239,8 @@ const memoryGithub = () => {
   const git = Layer.succeed(GitData, {
     defaultBranch: () => Effect.succeed("main"),
     branchProtected: (_r, branch) => Effect.succeed(branch === "main"),
-    refSha: () => Effect.succeed(null),
+    refSha: (_r, branch) => Effect.succeed(branch === "main" ? MANIFEST.baseCommit : null),
+    compareStatus: () => Effect.succeed("identical" as const),
     commitsSince: () => Effect.succeed([]),
     commit: (_r, sha) =>
       Effect.succeed({ sha, message: "base", authorLogin: APP_LOGIN, tree: `tree-${sha}` }),
