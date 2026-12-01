@@ -82,8 +82,9 @@ const boundInputs = (
   );
 
 /**
- * The inputs of a run that takes its manifest entry from the default branch's manifest, decoded against its caller
- * schema: an entry field naming another value than the manifest's answers 400 `invalid_inputs` (FD-GATE-145).
+ * The inputs of a run that takes its manifest entry from the default branch's manifest and its commit from the
+ * dispatch, decoded against its caller schema: a field naming another value than the manifest's or the dispatch's
+ * answers 400 `invalid_inputs` (FD-GATE-145).
  */
 const entryBoundInputs = (
   run: IntakeRun,
@@ -99,7 +100,7 @@ const entryBoundInputs = (
           intakeError(
             400,
             "invalid_inputs",
-            `${run.name} takes inputs.${field} from the repository's manifest; the dispatch names another`,
+            `${run.name} takes inputs.${field} from the repository's manifest and the dispatch's commit; the dispatch names another`,
           ),
         ),
     }),
@@ -324,6 +325,8 @@ export const admitDispatch = (d: AuthenticatedDispatch) =>
               view,
               repository: repo,
               defaultBranch,
+              sha,
+              ref,
             })
           : early;
     const classInput =

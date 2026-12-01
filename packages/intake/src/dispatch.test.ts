@@ -167,9 +167,10 @@ describe("a worker-deploy dispatch", () => {
   const dispatch = (inputs: Record<string, unknown>) =>
     authenticated({ run: "worker-deploy", label: null, inputs: { ...commit, ...inputs } });
 
-  it("[FD-GATE-145] takes its entry, deploy branch and scope from the default branch's manifest", async () => {
+  it("[FD-GATE-145] takes its entry, deploy branch and scope from the default branch's manifest, and its commit from the dispatch", async () => {
     const h = await deployHarness();
-    await admit(h, dispatch({}));
+    // A dispatch that names no commit field deploys the commit intake pinned: the default branch's head.
+    await admit(h, authenticated({ run: "worker-deploy", label: null, inputs: {} }));
     await admit(h, dispatch({ entry: { ...ENTRY }, branch: "main", scope: REPO.toUpperCase() }));
     const recorded = h
       .records()
@@ -177,10 +178,10 @@ describe("a worker-deploy dispatch", () => {
         (r) => JSON.parse((r as { inputs_json: string }).inputs_json) as Record<string, unknown>,
       );
     expect(recorded).toHaveLength(1);
-    expect(recorded[0]).toMatchObject({ entry: ENTRY, branch: "main", scope: REPO });
+    expect(recorded[0]).toMatchObject({ ...commit, entry: ENTRY, branch: "main", scope: REPO });
   });
 
-  it("[FD-GATE-145] refuses an entry, deploy branch or scope the manifest does not name, before any row", async () => {
+  it("[FD-GATE-145] refuses an entry, deploy branch, scope or commit the manifest and the dispatch do not name, before any row", async () => {
     const h = await deployHarness();
     // Each dispatch is otherwise whole, so the input schema alone would admit it.
     const whole = { entry: ENTRY, branch: "main", scope: REPO };
@@ -189,6 +190,9 @@ describe("a worker-deploy dispatch", () => {
       { ...whole, entry: { command: "pnpm wrangler deploy --env staging" } },
       { ...whole, branch: "release" },
       { ...whole, scope: "acme/other" },
+      { ...whole, repo: "https://github.com/someone/fork.git" },
+      { ...whole, sha: "f".repeat(40) },
+      { ...whole, ref: "refs/heads/other" },
     ])
       expect(await refusal(h, dispatch(inputs)), JSON.stringify(inputs)).toEqual({
         status: 400,

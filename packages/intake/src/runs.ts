@@ -27,6 +27,9 @@ export interface ListedEntry {
   /** `<owner>/<repo>`. */
   readonly repository: string;
   readonly defaultBranch: string;
+  /** The commit intake pinned for the dispatch, and its ref. */
+  readonly sha: string;
+  readonly ref: string;
 }
 
 export interface IntakeRun {

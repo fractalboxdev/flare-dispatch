@@ -313,42 +313,35 @@ const canonical = (value: unknown): unknown =>
         )
       : value;
 
-/** What a `worker-deploy` dispatch's inputs are bound to: the manifest entry the default branch lists for it. */
+/** What a `worker-deploy` dispatch's inputs are bound to: the commit intake pinned and the manifest entry it lists. */
 export interface DeployEntryBinding {
   /** The manifest's `workerDeploy` entry, with the manifest entry's label. */
   readonly entry: WorkerDeployEntry;
-  /** `<owner>/<repo>`. */
-  readonly repository: string;
+  /** The repository, the commit intake pinned for the dispatch and that commit's ref. */
+  readonly commit: DispatchCommit;
   readonly defaultBranch: string;
 }
 
 /**
- * A `worker-deploy` dispatch's inputs with the fields the repository's manifest decides (FD-GATE-145): the `entry` the
- * default branch's manifest lists, so its command and `grants` are the manifest's; the deploy branch it names, else the
- * default branch; and `<owner>/<repo>` as `scope`. A field the caller omits is filled; a field it sets to another value
- * is a `Mismatch`, which intake refuses.
+ * A `worker-deploy` dispatch's inputs with the fields intake decides (FD-GATE-145): the commit fields `bindScanCommit`
+ * binds, so the clone URL, commit, ref and scope are the dispatch's own; the `entry` the default branch's manifest
+ * lists, so its command, `grants` and `requireHead` are the manifest's; and the deploy branch it names, else the
+ * default branch. A field the caller omits is filled; a field it sets to another value is a `Mismatch`, which intake
+ * refuses.
  */
 export const bindDeployEntry = (inputs: unknown, manifest: DeployEntryBinding): CommitBinding => {
-  if (inputs === null || typeof inputs !== "object" || Array.isArray(inputs))
-    return CommitBinding.Bound({ inputs });
-  const given = inputs as Readonly<Record<string, unknown>>;
-  const bound = {
-    entry: manifest.entry,
-    branch: manifest.entry.branch ?? manifest.defaultBranch,
-    scope: manifest.repository,
-  };
+  const committed = bindScanCommit(inputs, manifest.commit);
+  if (committed._tag === "Mismatch") return committed;
+  const given = committed.inputs;
+  if (given === null || typeof given !== "object" || Array.isArray(given)) return committed;
+  const fields = given as Readonly<Record<string, unknown>>;
+  const branch = manifest.entry.branch ?? manifest.defaultBranch;
   if (
-    Object.hasOwn(given, "entry") &&
-    JSON.stringify(canonical(given["entry"])) !== JSON.stringify(canonical(bound.entry))
+    Object.hasOwn(fields, "entry") &&
+    JSON.stringify(canonical(fields["entry"])) !== JSON.stringify(canonical(manifest.entry))
   )
     return CommitBinding.Mismatch({ field: "entry" });
-  if (Object.hasOwn(given, "branch") && given["branch"] !== bound.branch)
+  if (Object.hasOwn(fields, "branch") && fields["branch"] !== branch)
     return CommitBinding.Mismatch({ field: "branch" });
-  if (
-    Object.hasOwn(given, "scope") &&
-    (typeof given["scope"] !== "string" ||
-      given["scope"].toLowerCase() !== bound.scope.toLowerCase())
-  )
-    return CommitBinding.Mismatch({ field: "scope" });
-  return CommitBinding.Bound({ inputs: { ...given, ...bound } });
+  return CommitBinding.Bound({ inputs: { ...fields, entry: manifest.entry, branch } });
 };

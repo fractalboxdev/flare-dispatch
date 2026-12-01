@@ -187,7 +187,7 @@ const MANIFEST_RECIPES: Readonly<Record<string, ManifestRecipe>> = {
         onSome: (params) =>
           bindDeployEntry(inputs, {
             entry: labelled(params, listed.view.label),
-            repository: listed.repository,
+            commit: { repository: listed.repository, sha: listed.sha, ref: listed.ref },
             defaultBranch: listed.defaultBranch,
           }),
       }),
