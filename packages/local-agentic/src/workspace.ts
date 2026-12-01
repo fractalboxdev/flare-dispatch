@@ -2,7 +2,7 @@
 // loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
 // that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import {
@@ -101,13 +101,43 @@ export const loopReport = (stdout: string): string => {
   return text.length <= LOOP_REPORT_MAX ? text : text.slice(-LOOP_REPORT_MAX);
 };
 
-/** The variables a check or the edit loop never receives: the GitHub token stays with local mode. */
+/** The variables the edit loop and git never receive: the GitHub token stays with local mode. */
 const WITHHELD = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"] as const;
 
 export const workEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   const out = { ...env };
   for (const k of WITHHELD) delete out[k];
   return out;
+};
+
+/** The operator's variables a check receives by name: the search path, temporary files, locale and package managers. */
+const CHECK_ENV_KEYS: ReadonlySet<string> = new Set([
+  "PATH",
+  "TMPDIR",
+  "LANG",
+  "PNPM_HOME",
+  "NODE_EXTRA_CA_CERTS",
+]);
+
+/** The prefixes of the operator's variables a check receives: the locale categories and Corepack's settings. */
+const CHECK_ENV_PREFIXES = ["LC_", "COREPACK_"] as const;
+
+/** A variable name that marks a credential; such a variable never reaches a check, whatever its prefix. */
+const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|KEY/i;
+
+/**
+ * The environment of one of the repository's checks: the allowlisted variables of the operator's environment, none
+ * whose name marks a credential, with `CI=true` and `HOME` at `home`, a directory under the execution's, so no
+ * configuration or credential file in the operator's home reaches the check (FD-IFC-114).
+ */
+export const checkEnv = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv => {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || CREDENTIAL_NAME.test(key)) continue;
+    if (CHECK_ENV_KEYS.has(key) || CHECK_ENV_PREFIXES.some((p) => key.startsWith(p)))
+      out[key] = value;
+  }
+  return { ...out, HOME: home, CI: "true" };
 };
 
 export interface LocalWorkspaceConfig {
@@ -144,7 +174,8 @@ export const localIssueWorkspacesLayer = (
       const processes = yield* LocalProcess;
       const github = yield* GithubApi;
       const work = workEnv(config.env);
-      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
+      const checkHome = join(config.executionDir, "check-home");
+      const git =(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
         processes.run("git", args, { cwd, timeoutMs: 600_000, env });
       const gitOk = (cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
         Effect.flatMap(git(cwd, args, env), (r) =>
@@ -325,10 +356,21 @@ export const localIssueWorkspacesLayer = (
                 );
               },
               run: (command, timeoutMs) =>
-                Effect.map(
-                  processes.run("sh", ["-c", command], { cwd: dir, timeoutMs, env: work }),
-                  (r) => ({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }),
-                ),
+                Effect.gen(function* () {
+                  // A failed mkdir leaves HOME unwritable, which fails the check, never widens its environment.
+                  yield* Effect.promise(() =>
+                    mkdir(checkHome, { recursive: true }).then(
+                      () => undefined,
+                      () => undefined,
+                    ),
+                  );
+                  const r = yield* processes.run("sh", ["-c", command], {
+                    cwd: dir,
+                    timeoutMs,
+                    env: checkEnv(config.env, checkHome),
+                  });
+                  return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+                }),
               diff: (from = baseCommit) =>
                 Effect.gen(function* () {
                   // Untracked files enter the diff as intent-to-add; the staged write's commit adds them in full.

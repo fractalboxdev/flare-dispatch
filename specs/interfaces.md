@@ -464,6 +464,7 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-113** · phase 2 · `V-UNIT` — `fd local` must post unsigned text: `pr-review`'s heading `## Review: <outcome>` and marker `<!-- review: pr-review -->`, `triage-issues`' marker `<!-- triage: triage-issues -->`, and no footer, so no comment, review, issue or pull request it writes names FlareDispatch.
 - **FD-IFC-111** · phase 2 · `V-UNIT` — `fd local run pr-review` must build the `pr-review` input from the pull request's GitHub record, must review a draft as though it carried `request-ai-review`, since the command names the pull request, and must read the review diff in a detached worktree at the head that it removes when the execution ends.
 - **FD-IFC-112** · phase 2 · `V-UNIT` — `fd local` must pass the GitHub token to `git` only through `GIT_CONFIG_*` environment variables, never in an argument or a remote URL, and must withhold it from the model client, the edit loop and every check process.
+- **FD-IFC-114** · phase 2 · `V-UNIT` — `fd local` must start each `issue-pr` check with an environment built from an allowlist, never from the operator's environment: `PATH`, `TMPDIR`, `LANG`, `PNPM_HOME`, `NODE_EXTRA_CA_CERTS` and the `LC_*` and `COREPACK_*` variables where the operator's environment sets them, except a variable whose name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `AUTH`, `CREDENTIAL` or `KEY`, plus `CI=true` and `HOME` set to a directory under the execution's directory.
 
 ### MCP tools
 

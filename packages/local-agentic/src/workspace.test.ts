@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { fakeGithub, type ProcessCall } from "./fakes.test-support.ts";
 import { intentLog } from "./intents.ts";
 import { LocalProcess, LocalProcessLive } from "./process.ts";
-import { editLoopCommand, localIssueWorkspacesLayer, workEnv } from "./workspace.ts";
+import { checkEnv, editLoopCommand, localIssueWorkspacesLayer, workEnv } from "./workspace.ts";
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, {
@@ -323,6 +323,88 @@ describe("issue-pr's local workspace", () => {
     expect(arg("--allowedTools")).not.toContain("Bash(node");
     expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
     expect(workEnv({ GH_TOKEN: "x", GITHUB_TOKEN: "y", PATH: "/bin" })).toEqual({ PATH: "/bin" });
+  });
+
+  it("[FD-IFC-114] gives a check the allowlisted variables alone, none naming a credential, CI=true and a HOME of its own", () => {
+    expect(
+      checkEnv(
+        {
+          PATH: "/usr/bin:/bin",
+          HOME: "/Users/op",
+          TMPDIR: "/var/tmp/x",
+          LANG: "en_US.UTF-8",
+          LC_ALL: "en_US.UTF-8",
+          LC_CTYPE: "UTF-8",
+          PNPM_HOME: "/Users/op/Library/pnpm",
+          NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
+          COREPACK_HOME: "/Users/op/.cache/corepack",
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+          COREPACK_NPM_TOKEN: "npm_x",
+          COREPACK_NPM_PASSWORD: "p",
+          GH_TOKEN: "ghp_x",
+          GITHUB_TOKEN: "ghs_x",
+          NPM_TOKEN: "npm_y",
+          ANTHROPIC_API_KEY: "sk-x",
+          AWS_ACCESS_KEY_ID: "AKIA",
+          AWS_SECRET_ACCESS_KEY: "s",
+          AWS_PROFILE: "prod",
+          CLOUDFLARE_API_TOKEN: "cf",
+          SSH_AUTH_SOCK: "/tmp/agent.sock",
+          GIT_ASKPASS: "/usr/bin/askpass",
+          XDG_CONFIG_HOME: "/Users/op/.config",
+          NODE_OPTIONS: "--require /x.js",
+          npm_config__authToken: "t",
+          npm_config_userconfig: "/Users/op/.npmrc",
+          CI: "false",
+        },
+        "/state/executions/e1/check-home",
+      ),
+    ).toEqual({
+      PATH: "/usr/bin:/bin",
+      TMPDIR: "/var/tmp/x",
+      LANG: "en_US.UTF-8",
+      LC_ALL: "en_US.UTF-8",
+      LC_CTYPE: "UTF-8",
+      PNPM_HOME: "/Users/op/Library/pnpm",
+      NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
+      COREPACK_HOME: "/Users/op/.cache/corepack",
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+      HOME: "/state/executions/e1/check-home",
+      CI: "true",
+    });
+  });
+
+  it("[FD-IFC-114] runs a check under the execution's own HOME, without the operator's variables", async () => {
+    const f = fixture();
+    const executionDir = join(f.root, "exec");
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir,
+      editLoop: "claude",
+      editModel: "m",
+      env: { PATH: process.env.PATH, HOME: "/Users/op", GH_TOKEN: "ghp_x", SECRET_X: "s" },
+      intents: intentLog(),
+    }).pipe(
+      Layer.provide(
+        Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+      ),
+    );
+    const r = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-8",
+          branch: "issue-8",
+          branchPrefix: "issue-",
+          base: "main",
+        });
+        return yield* ws.run('test -d "$HOME" && printf %s "$HOME"', 60_000);
+      }).pipe(Effect.provide(layer)),
+    );
+    const home = join(executionDir, "check-home");
+    expect(r).toMatchObject({ exitCode: 0, stdout: home });
+    const env = f.calls.find((c) => c.command === "sh")?.options.env ?? {};
+    expect(env).toEqual({ PATH: process.env.PATH, HOME: home, CI: "true" });
   });
 
   it("[FD-AGT-098] gives an edit loop without a shell file tools alone, and starts no codex loop", () => {
