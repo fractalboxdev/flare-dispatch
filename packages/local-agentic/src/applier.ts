@@ -54,13 +54,17 @@ const AnnotationsPayload = Schema.Struct({
   ),
 });
 /** `issue-pr`'s kept branch: an untrusted author's commit on the local issue branch, never pushed (FD-AGT-110). */
+const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+const BranchName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/));
+
 export const BranchLocal = Schema.Struct({
   repo: Repo,
-  worktree: Schema.String,
-  branch: Schema.String,
-  base: Schema.String,
-  from: Schema.String,
-  head: Schema.String,
+  /** A path with no control character, so printing it writes no terminal escape. */
+  worktree: Schema.String.check(Schema.isPattern(/^\P{Cc}+$/u)),
+  branch: BranchName,
+  base: BranchName,
+  from: Sha,
+  head: Sha,
   paths: Schema.Array(Schema.String),
   title: Schema.String,
   body: Schema.String,

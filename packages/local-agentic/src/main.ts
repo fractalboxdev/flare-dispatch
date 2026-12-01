@@ -166,13 +166,18 @@ export const keptBranchLines = (intents: readonly LocalIntent[]): readonly strin
     const decoded = Schema.decodeUnknownOption(BranchLocal)(intent.payload);
     if (decoded._tag === "None") return [];
     const k = decoded.value;
-    const git = `git -C ${shellWord(k.worktree)}`;
-    const push = `${git} push origin ${shellWord(k.branch)}`;
+    const [worktree, branch, base] = [
+      shellWord(k.worktree),
+      shellWord(k.branch),
+      shellWord(k.base),
+    ];
+    const git = `git -C ${worktree}`;
+    const push = `${git} push origin ${branch}`;
     return [
-      `kept local, not pushed: ${k.branch} at ${k.head.slice(0, 7)} in ${k.worktree}; the issue's author is untrusted, so no check ran`,
-      `  review: ${git} log -p ${k.from}..${shellWord(k.branch)}`,
+      `kept local, not pushed: ${branch} at ${k.head.slice(0, 7)} in ${worktree}; the issue's author is untrusted, so no check ran`,
+      `  review: ${git} log -p ${k.from}..${branch}`,
       k.pull === undefined
-        ? `  push:   ${push}, then open a draft pull request from ${k.branch} into ${k.base}`
+        ? `  push:   ${push}, then open a draft pull request from ${branch} into ${base}`
         : `  push:   ${push}, which updates #${k.pull}`,
     ];
   });

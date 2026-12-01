@@ -390,7 +390,7 @@ describe("the fd local command line", () => {
       intents: [kept()],
     };
     const text = report(execution, [], false);
-    expect(text).toContain("kept local, not pushed: issue-7 at ccccccc in /wt/my repo/issue-7");
+    expect(text).toContain("kept local, not pushed: issue-7 at ccccccc in '/wt/my repo/issue-7'");
     expect(text).toContain(
       `review: git -C '/wt/my repo/issue-7' log -p ${"b".repeat(40)}..issue-7`,
     );
@@ -402,5 +402,12 @@ describe("the fd local command line", () => {
       "  push:   git -C '/wt/my repo/issue-7' push origin issue-7, which updates #12",
     );
     expect(keptBranchLines([{ key: "run:keep:0", kind: "branch.local", payload: {} }])).toEqual([]);
+    const forged = (over: Record<string, unknown>) =>
+      keptBranchLines([{ ...kept(), payload: { ...kept().payload, ...over } }]);
+    expect(forged({ head: "c".repeat(39) + ";" })).toEqual([]);
+    expect(forged({ from: "HEAD~3" })).toEqual([]);
+    expect(forged({ branch: "x;rm -rf ~" })).toEqual([]);
+    expect(forged({ base: "-main" })).toEqual([]);
+    expect(forged({ worktree: "/wt/\u001b]0;x\u0007" })).toEqual([]);
   });
 });

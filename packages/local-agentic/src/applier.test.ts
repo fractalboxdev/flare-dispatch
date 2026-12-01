@@ -333,6 +333,12 @@ describe("the local applier's plan", () => {
     expect(
       Exit.isFailure(await plan("issue-pr", [{ ...kept, payload: { branch: "issue-7" } }], input)),
     ).toBe(true);
+    for (const over of [{ head: "HEAD" }, { from: "c".repeat(39) }, { branch: "-x" }])
+      expect(
+        Exit.isFailure(
+          await plan("issue-pr", [{ ...kept, payload: { ...payload, ...over } }], input),
+        ),
+      ).toBe(true);
   });
 });
 
