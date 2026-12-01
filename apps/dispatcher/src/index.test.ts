@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vitest";
 import { checkRunNameFor } from "./check-name";
 import { handleRequest } from "./router";
-import { fingerprint, sign } from "./hmac";
+import { sign } from "./hmac";
 import { makeFakeEnv, makeFakeKv, makeFakeR2, makeFakeWorkflow } from "./test-helpers";
 
 const HMAC_SECRET = "acceptance-test-secret-please-rotate";
@@ -174,11 +174,9 @@ describe("POST /v1/dispatch/:run — HMAC", () => {
     expect(res.status).toBe(401);
   });
 
-  it("401 body carries `dispatcher_secret_fingerprint` for drift diagnosis (issue #24)", async () => {
-    // Locks the diagnostic contract: a 401 always surfaces the dispatcher's
-    // own sha256(HMAC_SECRET)[:8] so the caller-side GHA Action can print a
-    // matching/non-matching pair. Without this, drift between
-    // FLAREDISPATCH_HMAC and HMAC_SECRET is silent and burns operator hours.
+  it("401 body carries nothing derived from the HMAC secret", async () => {
+    // An unauthenticated caller must not get an offline check against a
+    // guessed secret: the body is the error and a fixed message, nothing else.
     const { env } = fixture();
     const bodyText = JSON.stringify(validBody);
     const req = await dispatchRequest("offload-test", bodyText, {
@@ -186,14 +184,14 @@ describe("POST /v1/dispatch/:run — HMAC", () => {
     });
     const res = await handleRequest(req, env);
     expect(res.status).toBe(401);
-    const payload = (await res.json()) as {
-      error: string;
-      message: string;
-      dispatcher_secret_fingerprint: string;
-    };
-    expect(payload.error).toBe("unauthorized");
-    expect(payload.dispatcher_secret_fingerprint).toBe(await fingerprint(HMAC_SECRET));
-    expect(payload.dispatcher_secret_fingerprint).toMatch(/^[0-9a-f]{8}$/);
+    const raw = await res.text();
+    expect(JSON.parse(raw)).toEqual({
+      error: "unauthorized",
+      message: "HMAC signature missing or invalid",
+    });
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(HMAC_SECRET));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    expect(raw).not.toContain(hex.slice(0, 8));
   });
 });
 
