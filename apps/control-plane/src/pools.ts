@@ -125,9 +125,10 @@ export const CONTROL_PLANE_READ_PATHS = ["/v1/executions", "/v1/logs/"] as const
  * repository's reads alone. `deploy-claim` attaches no credential. `cf-api`, `model-gateway` and `control-plane-read`
  * name no credential here: each is a minted grant, whose credential the controller issues for each launch, the deploy
  * token where the execution's manifest grants it, the lease's model-lease token and its control-plane read token
- * (`mintedGrants`). `cf-api` carries no credential on a deploy without the deploy token, so a request under it leaves
- * unauthenticated and the API refuses it. A deploy that names no `PUBLIC_ORIGIN` has no dispatcher grant, so its leases
- * carry no deploy claim, no model route and no control-plane read either.
+ * (`mintedGrants`). `cf-api` is minted on every deploy: on one without the deploy token its credential is empty, which
+ * replaces any the job sends, so a request under it leaves unauthenticated and the API refuses it. A deploy that names
+ * no `PUBLIC_ORIGIN` has no dispatcher grant, so its leases carry no deploy claim, no model route and no control-plane
+ * read either.
  */
 export const poolGrants = (env: Pick<ControlPlaneEnv, "PUBLIC_ORIGIN">): readonly Grant[] => {
   const dispatcher = deployClaimHost(env);
@@ -231,21 +232,19 @@ export const RUN_GRANTS: PoolControllerSettings["runGrants"] = Object.fromEntrie
 );
 
 /**
- * The grants whose credential the controller mints for each launch (MAMEKO-ISO-052, MAMEKO-HOST-050), each on a deploy
- * with its grant and its secret: `cf-api`, whose credential is the deploy token where the execution's manifest grants
- * it; `model-gateway`, whose credential is the lease's model-lease token; and `control-plane-read`, whose credential is
- * the lease's control-plane read token.
+ * The grants whose credential the controller mints for each launch (MAMEKO-ISO-052, MAMEKO-HOST-050): `cf-api` on every
+ * deploy, whose credential is the deploy token where the deploy holds it and the execution's manifest grants it, and an
+ * empty one otherwise, so the job's own `authorization` never passes (FD-GATE-144); and, each on a deploy with its
+ * dispatcher grant and its secret, `model-gateway`, whose credential is the lease's model-lease token, and
+ * `control-plane-read`, whose credential is the lease's control-plane read token.
  */
 export const mintedGrants = (
-  env: Pick<
-    ControlPlaneEnv,
-    "DEPLOY_API_TOKEN" | "PUBLIC_ORIGIN" | "MODEL_LEASE_SECRET" | "CONTROL_PLANE_READ_SECRET"
-  >,
+  env: Pick<ControlPlaneEnv, "PUBLIC_ORIGIN" | "MODEL_LEASE_SECRET" | "CONTROL_PLANE_READ_SECRET">,
 ): readonly string[] => {
   const granted = new Set(poolGrants(env).map((g) => g.name));
   const held = (secret: string | undefined) => secret !== undefined && secret !== "";
   return [
-    ...(granted.has(CF_API_GRANT) && held(env.DEPLOY_API_TOKEN) ? [CF_API_GRANT] : []),
+    ...(granted.has(CF_API_GRANT) ? [CF_API_GRANT] : []),
     ...(granted.has(MODEL_LEASE_CREDENTIAL) && held(env.MODEL_LEASE_SECRET)
       ? [MODEL_LEASE_CREDENTIAL]
       : []),

@@ -134,12 +134,34 @@ describe("Container pools", () => {
     // A manifest that names no cf-api grant gets an empty credential, which replaces any the job sends.
     for (const id of ["e-ungranted", "e-unnamed", "e-unrecorded"])
       expect((await cfApiOf(id))[0]!.credential, id).toBe("");
-    const withoutToken = poolSettings(env(), profile);
-    expect(withoutToken.mintedGrants).toEqual([]);
+    // A deploy without the deploy token still mints cf-api, with an empty credential that replaces the job's own.
+    const tokenless = env({ DB: db } as Partial<ControlPlaneEnv>);
+    const withoutToken = poolSettings(tokenless, profile);
+    expect(withoutToken.mintedGrants).toEqual(["cf-api"]);
+    const unattached = (
+      await mintGrants(
+        launchGrants(withoutToken, "worker-deploy"),
+        withoutToken.mintedGrants ?? [],
+        deadlineAt,
+        (grant) =>
+          mintPoolCredential(tokenless)(grant, { executionId: "e-granted", epoch: 1, deadlineAt }),
+      )
+    ).setup;
+    expect(unattached.find((g) => g.name === "cf-api")!.credential).toBe("");
     expect(
-      launchGrants(withoutToken, "worker-deploy").setup.find((g) => g.name === "cf-api")!
-        .credential,
-    ).toBe(undefined);
+      decide(
+        {
+          scheme: "https",
+          host: "api.cloudflare.com",
+          method: "GET",
+          path: "/client/v4/accounts",
+          bodyBytes: 0,
+          headers: ["authorization", "user-agent"],
+        },
+        unattached,
+        "enforce",
+      ),
+    ).toEqual({ _tag: "Admit", grant: "cf-api", credential: "" });
     // A run the catalogue does not declare gets no grant.
     expect(launchGrants(withToken, "no-such-run")).toEqual({ setup: [], agent: [] });
   });
@@ -313,7 +335,7 @@ describe("Container pools", () => {
       mintedGrants(
         env({ PUBLIC_ORIGIN: "https://ci.example.com/", CONTROL_PLANE_READ_SECRET: "s" }),
       ),
-    ).toEqual(["control-plane-read"]);
+    ).toEqual(["cf-api", "control-plane-read"]);
     expect(launchGrants(settings, "ci-triage-pr").setup.map((g) => g.name)).toEqual(["git-remote"]);
     const request = (method: string, path: string, host = "ci.example.com") =>
       decide(
