@@ -552,6 +552,46 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
     expect(res.status).toBe(404);
     expect(await errorOf(res)).toBe("artifact_not_found");
   });
+
+  // An artifact is content the repository under test produced. Served from the
+  // dispatcher origin, it must render without that origin's authority: no
+  // script, no same-origin access to the Access cookie or the API.
+  it("seals every artifact response: CSP sandbox, nosniff, private cache", async () => {
+    const { env, storage } = seeded();
+    storage.put(`artifacts/${execution}/screenshots/shot.png`, "PNG", "image/png");
+    const urls = [
+      base, // bare tarball
+      `${base}/`, // bundle's own index.html
+      `${base}/data/shot.png`, // nested file
+      `https://dispatcher.example/v1/artifacts/${execution}/screenshots/`, // listing
+      `${base}/data/nope.png`, // 404
+    ];
+    for (const url of urls) {
+      const res = await handleRequest(new Request(url), env);
+      expect(res.headers.get("content-security-policy"), url).toBe("sandbox");
+      expect(res.headers.get("x-content-type-options"), url).toBe("nosniff");
+      expect(res.headers.get("cache-control"), url).toMatch(/^private,/);
+    }
+  });
+
+  it("serves an HTML artifact as text/html under the sandbox, never as a same-origin page", async () => {
+    const { env, storage } = fixture();
+    storage.put(
+      `artifacts/${execution}/playwright-report/index.html`,
+      "<script>fetch('/v1/dashboard.json')</script>",
+      "text/html; charset=utf-8",
+    );
+    const res = await handleRequest(
+      new Request(`https://dispatcher.example/v1/artifacts/${execution}/playwright-report/`),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toBe("sandbox");
+    expect(csp).not.toContain("allow-same-origin");
+    expect(csp).not.toContain("allow-scripts");
+  });
 });
 
 describe("POST /v1/dispatch/:run — dedup", () => {

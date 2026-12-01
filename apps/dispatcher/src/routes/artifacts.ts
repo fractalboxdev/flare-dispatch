@@ -44,6 +44,27 @@ import { artifactKey, jsonError, streamObject } from "../r2-object";
 /** Artifacts are immutable per execution+name — safe to cache hard. */
 const ARTIFACT_CACHE = "private, max-age=31536000, immutable";
 
+/** Listings and errors change as uploads arrive — never cached. */
+const UNCACHED = "private, no-store";
+
+/**
+ * Seal a response for the dispatcher origin. An artifact holds bytes a run
+ * produced from the repository under test, so the origin never runs it as one
+ * of its own pages: `sandbox` gives an HTML artifact an opaque origin with
+ * scripts, forms and same-origin access disabled, so it reaches neither the
+ * Access cookie nor the same-origin API. HTML still renders. `nosniff` keeps a
+ * stored type from being reinterpreted as script or markup, and every response
+ * is `private` so no shared cache keeps a private repository's artifact.
+ */
+const sealed = (response: Response): Response => {
+  response.headers.set("content-security-policy", "sandbox");
+  response.headers.set("x-content-type-options", "nosniff");
+  if (!response.headers.get("cache-control")?.startsWith("private")) {
+    response.headers.set("cache-control", UNCACHED);
+  }
+  return response;
+};
+
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -80,30 +101,13 @@ const directoryIndex = async (
   });
 };
 
-/**
- * Handle `GET /v1/artifacts/:execution/:name[/...path]`.
- *
- * - Bare `:name` — stream the artifact object itself (a step log, or a
- *   container-tar bundle's `.tar.gz`): the stable download URL.
- * - `:name/<path>` — stream one file the upload-time browse expansion stored
- *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
- *   served as a working static site.
- * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
- *   `index.html` when it has one, else a generated directory listing.
- *
- * @param env        binding env (`RUNS_STORAGE`).
- * @param execution  the execution ULID path segment.
- * @param name       the artifact name path segment.
- * @param subPath    path inside the expanded bundle; `""` with
- *                   `wantsIndex: true` for the trailing-slash entrypoint.
- * @returns `200` streaming the body, or `404` if no such object.
- */
-export const handleArtifact = async (
+/** Resolve the artifact response before `sealed` applies the origin headers. */
+const resolveArtifact = async (
   env: Env,
   execution: string,
   name: string,
-  subPath = "",
-  wantsIndex = false,
+  subPath: string,
+  wantsIndex: boolean,
 ): Promise<Response> => {
   if (wantsIndex && subPath === "") {
     const index = await streamObject(
@@ -128,3 +132,30 @@ export const handleArtifact = async (
   });
   return response ?? jsonError("artifact_not_found", `no artifact at "${key}"`, 404);
 };
+
+/**
+ * Handle `GET /v1/artifacts/:execution/:name[/...path]`.
+ *
+ * - Bare `:name` — stream the artifact object itself (a step log, or a
+ *   container-tar bundle's `.tar.gz`): the stable download URL.
+ * - `:name/<path>` — stream one file the upload-time browse expansion stored
+ *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
+ *   browsable as a static site (sandboxed — its scripts do not run).
+ * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
+ *   `index.html` when it has one, else a generated directory listing.
+ *
+ * @param env        binding env (`RUNS_STORAGE`).
+ * @param execution  the execution ULID path segment.
+ * @param name       the artifact name path segment.
+ * @param subPath    path inside the expanded bundle; `""` with
+ *                   `wantsIndex: true` for the trailing-slash entrypoint.
+ * @returns `200` streaming the body, or `404` if no such object — every
+ *          response sealed (see `sealed`).
+ */
+export const handleArtifact = async (
+  env: Env,
+  execution: string,
+  name: string,
+  subPath = "",
+  wantsIndex = false,
+): Promise<Response> => sealed(await resolveArtifact(env, execution, name, subPath, wantsIndex));

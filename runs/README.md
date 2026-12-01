@@ -121,7 +121,11 @@ Three layers, closest first:
 3. **Raw artifacts** at `GET <origin>/v1/artifacts/<instance-id>/<name>`. The
    captured command log is a normal artifact; the name is per run — `check` →
    `check.log`, `offload-test` / `worker-deploy` → `step.log`, `oxlint` →
-   `oxlint.log`, `playwright-demo` → `playwright.log`.
+   `oxlint.log`, `playwright-demo` → `playwright.log`. Every artifact is
+   served with `Content-Security-Policy: sandbox`: an HTML report renders,
+   but its scripts do not run on the dispatcher origin. To use an interactive
+   report (Playwright's), download the bundle at its bare URL and open it
+   locally.
 
 A command's log is uploaded **after** the command completes — a run killed
 mid-command (timeout at the Workflow layer, container eviction) leaves no log
