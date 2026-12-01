@@ -337,6 +337,78 @@ describe("the local applier's plan", () => {
 });
 
 describe("the local applier", () => {
+  it("[FD-IFC-117] re-reads an issue-pr execution's issue and pushes or posts nothing for an untrusted author, whatever its intents hold", async () => {
+    const input = { repo, issue: 7 };
+    const writes = await planned(
+      "issue-pr",
+      [
+        {
+          key: "run:propose:0",
+          kind: "pr.propose",
+          payload: {
+            repo,
+            worktree: "/w/issue-7",
+            branch: "issue-7",
+            base: "main",
+            head: "a".repeat(40),
+            title: "t",
+            body: "b",
+            draft: true,
+            labels: [],
+          },
+        },
+      ],
+      input,
+    );
+    expect(writes).toMatchObject([
+      { _tag: "ProposePr", authorOf: { repository: "o/r", issue: 7 } },
+    ]);
+    const answering = (association: string) =>
+      fakeGithub((c) =>
+        c.method === "GET" && c.path === "/repos/o/r/issues/7"
+          ? { status: 200, body: { number: 7, author_association: association } }
+          : c.path.includes("/branches/")
+            ? 404
+            : c.method === "GET"
+              ? { status: 200, body: [] }
+              : { status: 201, body: { number: 11, html_url: "https://h/pull/11" } },
+      );
+    const untrusted = answering("NONE");
+    const refused = await apply(writes, untrusted);
+    expect(Exit.isFailure(refused.exit) && JSON.stringify(refused.exit.cause)).toContain(
+      "the author of o/r#7 is NONE",
+    );
+    expect(refused.processes.calls).toHaveLength(0);
+    expect(untrusted.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /repos/o/r/issues/7",
+    ]);
+    const trusted = await apply(writes, answering("MEMBER"));
+    expect(Exit.isSuccess(trusted.exit)).toBe(true);
+    expect(trusted.processes.calls.map((c) => c.args[0])).toEqual(["push"]);
+
+    const comment = await planned(
+      "issue-pr",
+      [
+        {
+          key: "run:revision:0",
+          kind: "comment",
+          payload: { repo, issue_number: 12, body: "b", marker: "<!-- revision: issue-pr -->" },
+        },
+      ],
+      { ...input, revise: 12 },
+    );
+    const outsider = answering("CONTRIBUTOR");
+    expect(Exit.isFailure((await apply(comment, outsider)).exit)).toBe(true);
+    expect(outsider.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(
+      Exit.isFailure(
+        await plan("issue-pr", [
+          { key: "run:revision:0", kind: "comment", payload: { issue_number: 12, body: "b" } },
+        ]),
+      ),
+    ).toBe(true);
+  });
+
   it("[FD-IFC-109] updates the token user's comment carrying the marker in place, and creates one otherwise", async () => {
     const write: Write = {
       _tag: "Comment",
@@ -635,9 +707,11 @@ describe("the local applier", () => {
       fakeGithub((c) =>
         c.path === "/repos/o/r/pulls/245" && c.method === "GET"
           ? { status: 200, body: { state: "open", head: { ref, repo: { full_name: "o/r" } } } }
-          : c.path.includes("/branches/")
-            ? 404
-            : { status: 200, body: { html_url: "https://h/pull/245" } },
+          : c.path === "/repos/o/r/issues/7"
+            ? { status: 200, body: { author_association: "MEMBER" } }
+            : c.path.includes("/branches/")
+              ? 404
+              : { status: 200, body: { html_url: "https://h/pull/245" } },
       );
     const ok = pullAt("flare-dispatch/issue-7");
     const applied = await apply(writes, ok);
