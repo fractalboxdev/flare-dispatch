@@ -52,6 +52,21 @@ export interface Env {
   /** Private-package reads on `registry.npmjs.org`, under `js-install`. */
   readonly NPM_TOKEN?: string;
 
+  /**
+   * Bearer token for the registry mirror, attached by the egress handler to
+   * every install-profile request that reaches `REGISTRY_MIRROR_URL`
+   * (ADR-0013). Unset with the URL set ⇒ every such request is refused.
+   */
+  readonly REGISTRY_MIRROR_TOKEN?: string;
+
+  /**
+   * The https origin of a package-registry mirror serving npm under `/npm/`
+   * and PyPI under `/pypi/` (ADR-0013). Set ⇒ `js-install` and `py-install`
+   * reach the mirror and no public registry, and only under `enforce`. A var,
+   * not a secret: it names a host and carries no credential.
+   */
+  readonly REGISTRY_MIRROR_URL?: string;
+
   /** Idle window before a finished container sleeps. Optional; default "10m". */
   readonly SANDBOX_SLEEP_AFTER?: string;
 

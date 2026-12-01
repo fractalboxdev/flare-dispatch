@@ -6,6 +6,7 @@ import {
   INJECTABLE_SECRETS,
   credentialsByHost,
   isInjectableSecret,
+  mirrorCredential,
   parseHeaderTemplate,
   renderCredential,
   resolveCredential,
@@ -109,10 +110,19 @@ describe("the catalog", () => {
     expect(credentialsByHost(undefined).size).toBe(0);
   });
 
+  it("attaches the mirror token to the mirror host in place of the install profiles' entries", () => {
+    const byHost = credentialsByHost(["js-install", "py-install"], { host: "mirror.example.test" });
+    expect([...byHost.keys()]).toEqual(["mirror.example.test"]);
+    expect(byHost.get("mirror.example.test")?.secretName).toBe("REGISTRY_MIRROR_TOKEN");
+  });
+
   it("keeps every allowlisted secret reachable from some profile", () => {
-    const named = new Set(
-      Object.values(CREDENTIAL_CATALOG).flatMap((ds) => ds.map((d) => d.secretName)),
-    );
+    // The mirror's descriptor is the one whose host is the operator's, so it is
+    // built rather than catalogued; it is reachable through `mirrorCredential`.
+    const named = new Set([
+      ...Object.values(CREDENTIAL_CATALOG).flatMap((ds) => ds.map((d) => d.secretName)),
+      mirrorCredential("mirror.example.test").secretName,
+    ]);
     for (const secret of INJECTABLE_SECRETS) expect(named.has(secret)).toBe(true);
   });
 });

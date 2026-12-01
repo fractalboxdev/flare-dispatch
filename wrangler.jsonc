@@ -133,6 +133,11 @@
     // Per-run egress rollout position is a SEPARATE decision, in
     // apps/dispatcher/src/grant-catalog.ts.
     "SUBSTRATE_BACKEND": "off",
+    // "on" requires every package install to go through the substrate's
+    // registry mirror (its REGISTRY_MIRROR_URL), with no public-registry
+    // fallback: an installing run that would not execute on the substrate at
+    // `enforce` fails before it boots. See apps/substrate/specs/adoption-runbook.md.
+    "REGISTRY_MIRROR_REQUIRED": "off",
 
     // `"off"` stops the container-stop records (apps/dispatcher/src/container-stop.ts)
     // being written to R2; the log line is unaffected. Declared here rather than

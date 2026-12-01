@@ -32,12 +32,19 @@
 //    host's descriptor, and nothing accumulates across hops.
 //
 // Pure: no Cloudflare imports, no I/O. Unit tested in profiles.test.ts.
-import type {
-  CredentialDescriptor,
-  EnforcementPosition,
-  GrantProfileName,
+import {
+  REGISTRY_INSTALL_PROFILES,
+  type CredentialDescriptor,
+  type EnforcementPosition,
+  type GrantProfileName,
 } from "@fractalboxdev/flare-dispatch-substrate-contract";
 import { credentialsByHost } from "./credentials";
+import {
+  MIRROR_NPM_PATH,
+  MIRROR_PYPI_PATH,
+  type RegistryMirror,
+  type RegistryMirrorSetting,
+} from "./mirror";
 
 /**
  * Methods a rule may name. Deny-by-default is unchanged by the width of this
@@ -114,6 +121,15 @@ export type GrantParams = {
   targets?: readonly string[];
   /** Rollout position. Absent ⇒ `enforce`. */
   position?: EnforcementPosition;
+  /**
+   * The substrate's registry mirror, parsed from this worker's own
+   * `REGISTRY_MIRROR_URL` — never from a recipe or a payload (ADR-0013).
+   * Present and valid ⇒ the install profiles admit the mirror and no public
+   * registry; present and invalid ⇒ they are refused.
+   */
+  mirror?: RegistryMirrorSetting;
+  /** `SubstrateRecipe.requireRegistryMirror`: no mirror configured ⇒ the install profiles are refused. */
+  requireMirror?: boolean;
 };
 
 /** git's pack negotiation body. Bounded, but genuinely workload-controlled — see `POST_SINK_NOTE`. */
@@ -300,6 +316,29 @@ const publicRepoRead: GrantProfile = {
   },
 };
 
+/** The configured mirror, or undefined when none is set or the setting is invalid. */
+function servedMirror(params: GrantParams): RegistryMirror | undefined {
+  return params.mirror?.ok === true ? params.mirror : undefined;
+}
+
+/**
+ * The one host an install profile admits when a registry mirror is configured
+ * (ADR-0013): GET under that ecosystem's root, with the mirror's token attached
+ * handler-side. The public registries are absent, not denied — under `enforce`
+ * an unadmitted host never leaves the container, so absence is the refusal.
+ */
+function mirrorHost(
+  mirror: RegistryMirror,
+  root: string,
+  credential: (host: string) => CredentialDescriptor | undefined,
+): HostPolicy {
+  return {
+    host: mirror.host,
+    credential: credential(mirror.host),
+    rules: [{ method: "GET", match: under(root) }],
+  };
+}
+
 /**
  * npm-family installs. GET-only is the whole control: `npm publish` is a
  * `PUT /:package` and `npm token create` a POST on the same host, so a method
@@ -308,20 +347,47 @@ const publicRepoRead: GrantProfile = {
  * prefers it) rather than in a container holding a publish-capable token.
  *
  * The registry credential is injected handler-side when `NPM_TOKEN` is bound —
- * a private registry works without the token ever entering the container.
+ * a private registry works without the token ever entering the container. With
+ * a registry mirror configured, the mirror's `/npm/` tree replaces both public
+ * hosts.
  */
 const jsInstall: GrantProfile = {
   name: "js-install",
   requiresRepo: false,
   acceptsTargets: false,
-  hosts: (_params, credential) => [
-    {
-      host: "registry.npmjs.org",
-      credential: credential("registry.npmjs.org"),
-      rules: [{ method: "GET", match: anyPath }],
-    },
-    { host: "registry.yarnpkg.com", rules: [{ method: "GET", match: anyPath }] },
-  ],
+  hosts: (params, credential) => {
+    const mirror = servedMirror(params);
+    if (mirror) return [mirrorHost(mirror, MIRROR_NPM_PATH, credential)];
+    return [
+      {
+        host: "registry.npmjs.org",
+        credential: credential("registry.npmjs.org"),
+        rules: [{ method: "GET", match: anyPath }],
+      },
+      { host: "registry.yarnpkg.com", rules: [{ method: "GET", match: anyPath }] },
+    ];
+  },
+};
+
+/**
+ * pip and uv installs. The simple index lives on `pypi.org` and the files on
+ * `files.pythonhosted.org`; both are GET-only and path-scoped, which is what
+ * keeps `twine upload` (a POST to `upload.pypi.org`, a host this profile never
+ * admits) and the JSON and XML-RPC APIs out. With a registry mirror configured,
+ * the mirror's `/pypi/` tree replaces both.
+ */
+const pyInstall: GrantProfile = {
+  name: "py-install",
+  requiresRepo: false,
+  acceptsTargets: false,
+  hosts: (params, credential) => {
+    const mirror = servedMirror(params);
+    if (mirror) return [mirrorHost(mirror, MIRROR_PYPI_PATH, credential)];
+    return [
+      { host: "pypi.org", rules: [{ method: "GET", match: under("/simple/") }] },
+      { host: "files.pythonhosted.org", rules: [{ method: "GET", match: under("/packages/") }] },
+    ];
+  },
 };
 
 /**
@@ -441,6 +507,7 @@ const githubApiRead: GrantProfile = {
 export const GRANT_PROFILES: Readonly<Record<GrantProfileName, GrantProfile>> = {
   "public-repo-read": publicRepoRead,
   "js-install": jsInstall,
+  "py-install": pyInstall,
   "rust-install": rustInstall,
   "browser-fetch": browserFetch,
   "cf-api": cfApi,
@@ -497,6 +564,21 @@ export function selectionProblem(params: GrantParams): string | undefined {
       return `grant profile ${name} needs a recipe repo`;
   }
 
+  const installs = (params.profiles ?? []).filter((name) => REGISTRY_INSTALL_PROFILES.includes(name));
+  if (installs.length > 0) {
+    // ADR-0013: with a mirror configured, an install reaches the mirror or
+    // nothing. Each refusal below is the alternative to a public-registry
+    // fetch the operator turned off.
+    const mirror = params.mirror;
+    if (mirror?.ok === false) return `${installs[0]} cannot be served: ${mirror.reason}`;
+    if (mirror === undefined && params.requireMirror === true)
+      return `${installs[0]} needs a registry mirror and this substrate has none configured`;
+    // An open posture admits every host and attaches no credential, so the
+    // container would reach the public registry, or the mirror without its token.
+    if (mirror !== undefined && (params.position ?? "enforce") !== "enforce")
+      return `${installs[0]} is served only from the registry mirror, and only under enforce`;
+  }
+
   const targets = params.targets ?? [];
   if (targets.length > 0) {
     const accepts = profilesFor(params).some((name) => GRANT_PROFILES[name].acceptsTargets);
@@ -538,7 +620,7 @@ export function grantPolicy(params: GrantParams): EgressPolicy {
   if (problem) throw new Error(`egress: ${problem}`);
 
   const selected = profilesFor(params);
-  const byHost = credentialsByHost(selected);
+  const byHost = credentialsByHost(selected, servedMirror(params));
   const credential = (host: string): CredentialDescriptor | undefined =>
     byHost.get(host.trim().toLowerCase());
 

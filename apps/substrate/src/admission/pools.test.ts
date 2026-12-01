@@ -49,6 +49,7 @@ describe("poolPolicyView — the projection that makes the invariant runtime (#7
       profiles: ["public-repo-read"],
       targets: ["app.example.com"],
       enforcement: "report",
+      requireRegistryMirror: true,
       pool: "agent",
     } as unknown as SubstrateRecipe);
 

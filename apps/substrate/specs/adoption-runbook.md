@@ -171,6 +171,22 @@ Once **every** run is at `enforce` and no run needs the dispatcher's fleet:
 Order matters in one direction only: the caps must not go up before the classes come down, or two
 fleets are sized for a ceiling only one of them has left.
 
+## 6. Pin installs to a registry mirror
+
+Optional, and only once every run that installs packages is at `enforce` on the substrate. With a
+mirror configured, npm and PyPI installs reach the mirror and nothing else, and fail when it is
+unavailable ([ADR-0013](adr/0013-registry-mirror.md)).
+
+| Setting | Where | Value |
+| --- | --- | --- |
+| `REGISTRY_MIRROR_URL` | substrate `vars` (operator overlay) | The mirror's https origin, no path; it serves npm under `/npm/` and PyPI under `/pypi/` |
+| `REGISTRY_MIRROR_TOKEN` | substrate secret (`wrangler secret put`) | The bearer token the mirror accepts; the egress handler attaches it, no container sees it |
+| `REGISTRY_MIRROR_REQUIRED` | dispatcher `vars` (root `wrangler.jsonc`) | `"on"`: an installing run fails before it boots unless it runs on the substrate at `enforce`, and the substrate refuses it when no mirror is configured |
+
+Set the substrate's two first and deploy it, then the dispatcher's. Until the dispatcher's is
+`"on"`, a substrate with a mirror still refuses an installing run at `legacy` or `report`; the
+dispatcher setting adds the runs on its own fleet and the case where the substrate's URL is unset.
+
 ## Residuals
 
 Stated rather than deferred, because each one bounds what this runbook can finish today.

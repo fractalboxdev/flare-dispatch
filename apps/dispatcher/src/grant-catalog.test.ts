@@ -3,6 +3,7 @@ import { runNames } from "./registry";
 import {
   FLOOR_MIRROR,
   hostMatchesPattern,
+  mirrorProblem,
   preAssertedApproval,
   resolveTargets,
   RUN_GRANTS,
@@ -40,6 +41,7 @@ describe("catalog coverage", () => {
     const served = new Set([
       "public-repo-read",
       "js-install",
+      "py-install",
       "rust-install",
       "browser-fetch",
       "cf-api",
@@ -68,6 +70,28 @@ describe("facade gaps", () => {
   it("lets the clone-and-build runs through", () => {
     for (const run of ["offload-test", "check", "oxlint", "pr-review", "worker-deploy"])
       expect(runsOnFacade(run)).toBe(true);
+  });
+});
+
+describe("mirrorProblem — a required registry mirror", () => {
+  const installs = { profiles: ["public-repo-read", "js-install"], rollout: "enforce" } as const;
+
+  it("lets an installing run through only on the substrate at enforce", () => {
+    expect(mirrorProblem("offload-test", installs, true)).toBeUndefined();
+    expect(mirrorProblem("offload-test", installs, false)).toMatch(
+      /does not execute on the substrate/,
+    );
+    expect(mirrorProblem("offload-test", { ...installs, rollout: "report" }, true)).toMatch(
+      /its rollout is report, not enforce/,
+    );
+    expect(
+      mirrorProblem("x", { profiles: ["py-install"], rollout: "legacy" }, true),
+    ).toMatch(/selects py-install/);
+  });
+
+  it("leaves a run that installs nothing alone, wherever it runs", () => {
+    expect(mirrorProblem("pr-review", runGrant("pr-review"), false)).toBeUndefined();
+    expect(mirrorProblem("triage-prs", runGrant("triage-prs"), false)).toBeUndefined();
   });
 });
 

@@ -38,6 +38,16 @@ export interface Env {
   readonly SUBSTRATE_BACKEND?: string;
 
   /**
+   * `"on"` ⇒ every package install goes through the substrate's registry
+   * mirror, with no public-registry fallback. A run that selects a registry
+   * install profile then fails before it boots unless it executes on the
+   * substrate at `enforce`, and the substrate refuses it when it has no mirror
+   * configured. Anything else (the default) leaves installs as the run's
+   * grant and position allow. A var, not a secret.
+   */
+  readonly REGISTRY_MIRROR_REQUIRED?: string;
+
+  /**
    * `version_metadata` binding — the deployed Worker version, answered to runs
    * as `io.env(DEPLOYED_VERSION_ENV)`. Absent → `unknown`.
    */

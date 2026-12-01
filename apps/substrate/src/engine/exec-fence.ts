@@ -36,8 +36,10 @@ import {
   profilesFor,
   revokeGrant,
   type Grant,
+  type GrantParams,
   type GrantTarget,
 } from "./egress";
+import { mirrorEnv, type RegistryMirrorSetting } from "./mirror";
 import type { ApprovalAttestation } from "@fractalboxdev/flare-dispatch-substrate-contract";
 
 /**
@@ -59,6 +61,8 @@ export interface GuardedSandbox extends GrantTarget {
     logPath: string;
     timeoutMs: number;
     tailBytes: number;
+    /** Values only, set by the substrate (`mirrorEnv`); never a secret. */
+    env?: Record<string, string>;
   }): Promise<ExecReceipt>;
   /**
    * Spend an approval's (taskId, ordinal) exactly once (ADR-0007). Returns a
@@ -128,6 +132,8 @@ export type FenceInput = {
   tailBytes?: number;
   lfs?: boolean;
   approval?: ApprovalAttestation;
+  /** The DO's own `REGISTRY_MIRROR_URL`, parsed. Never consumer-supplied (ADR-0013). */
+  mirror?: RegistryMirrorSetting;
 };
 
 export type FenceOutcome =
@@ -141,6 +147,27 @@ export type FenceOutcome =
       killed: number;
     }
   | { ok: false; refusal: SubstrateRefusal };
+
+/** What one command's grant derives from: the recipe's selection plus the substrate's mirror. */
+function grantParams(input: FenceInput): GrantParams {
+  const position = input.recipe.enforcement ?? "enforce";
+  return grantParamsFor(input.recipe.repo, input.containerId, {
+    lfs: input.lfs ?? input.recipe.lfs,
+    // Profile *selection* only (ADR-0005). The hosts, rules and credential
+    // descriptors each name implies are authored in the substrate's reviewed
+    // code — a recipe that selects `cf-api` cannot say what `cf-api` means.
+    profiles: input.recipe.profiles,
+    // Targets are the one input-derived value in a grant, and they are already
+    // gated consumer-side against the run definition's host pattern; a profile
+    // that does not accept targets refuses them here regardless.
+    targets: input.recipe.targets,
+    position,
+    // The mirror is the substrate's configuration; the recipe can only ask
+    // that one be present (ADR-0013).
+    mirror: input.mirror,
+    requireMirror: input.recipe.requireRegistryMirror,
+  });
+}
 
 /**
  * The grant one command runs inside.
@@ -156,22 +183,24 @@ export type FenceOutcome =
  * network exactly as it did before it moved onto the substrate; what differs is
  * whether the engine is watching.
  */
-function grantFor(input: FenceInput): Grant | undefined {
-  const position = input.recipe.enforcement ?? "enforce";
-  const params = grantParamsFor(input.recipe.repo, input.containerId, {
-    lfs: input.lfs ?? input.recipe.lfs,
-    // Profile *selection* only (ADR-0005). The hosts, rules and credential
-    // descriptors each name implies are authored in the substrate's reviewed
-    // code — a recipe that selects `cf-api` cannot say what `cf-api` means.
-    profiles: input.recipe.profiles,
-    // Targets are the one input-derived value in a grant, and they are already
-    // gated consumer-side against the run definition's host pattern; a profile
-    // that does not accept targets refuses them here regardless.
-    targets: input.recipe.targets,
-    position,
-  });
-  if (position === "enforce" && profilesFor(params).length === 0) return undefined;
+function grantFor(params: GrantParams): Grant | undefined {
+  if ((params.position ?? "enforce") === "enforce" && profilesFor(params).length === 0)
+    return undefined;
   return buildGrant(params);
+}
+
+/**
+ * The environment that points the install tools at the registry mirror, for a
+ * grant that admits it. Empty otherwise: with no mirror the tools keep their
+ * defaults, which is what the public-registry profiles admit.
+ */
+function execEnv(
+  params: GrantParams,
+  grant: Grant | undefined,
+): Record<string, string> | undefined {
+  if (!grant || params.mirror?.ok !== true) return undefined;
+  const env = mirrorEnv(params.mirror, profilesFor(params));
+  return Object.keys(env).length > 0 ? env : undefined;
 }
 
 /**
@@ -214,9 +243,10 @@ export async function runFence(sandbox: GuardedSandbox, input: FenceInput): Prom
     if (spent) return { ok: false, refusal: spent };
   }
 
+  const params = grantParams(input);
   let grant: Grant | undefined;
   try {
-    grant = grantFor(input);
+    grant = grantFor(params);
   } catch (err) {
     return {
       ok: false,
@@ -238,6 +268,7 @@ export async function runFence(sandbox: GuardedSandbox, input: FenceInput): Prom
   if (!ensured.ok) return { ok: false, refusal: ensured.refusal };
 
   if (grant) await applyGrant(sandbox, grant);
+  const env = execEnv(params, grant);
 
   let killed = 0;
   let receipt: ExecReceipt;
@@ -248,6 +279,7 @@ export async function runFence(sandbox: GuardedSandbox, input: FenceInput): Prom
       logPath: input.logPath,
       timeoutMs: input.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS,
       tailBytes: input.tailBytes ?? DEFAULT_TAIL_BYTES,
+      ...(env !== undefined ? { env } : {}),
     });
   } finally {
     // (3) Kill before revoke, and never let a failing kill skip the revoke —

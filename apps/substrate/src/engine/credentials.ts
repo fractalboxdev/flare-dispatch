@@ -33,9 +33,10 @@
 //
 // Pure. Zero Cloudflare imports; the secret resolver is injected. Unit tested
 // in credentials.test.ts.
-import type {
-  CredentialDescriptor,
-  GrantProfileName,
+import {
+  REGISTRY_INSTALL_PROFILES,
+  type CredentialDescriptor,
+  type GrantProfileName,
 } from "@fractalboxdev/flare-dispatch-substrate-contract";
 
 /**
@@ -50,6 +51,7 @@ import type {
 export const INJECTABLE_SECRETS = [
   "CLOUDFLARE_API_TOKEN",
   "NPM_TOKEN",
+  "REGISTRY_MIRROR_TOKEN",
 ] as const;
 
 export type InjectableSecretName = (typeof INJECTABLE_SECRETS)[number];
@@ -208,6 +210,7 @@ export const CREDENTIAL_CATALOG: Readonly<
       headerTemplate: "authorization: Bearer {{secret}}",
     },
   ],
+  "py-install": [],
   "rust-install": [],
   "browser-fetch": [],
   "cf-api": [
@@ -221,19 +224,41 @@ export const CREDENTIAL_CATALOG: Readonly<
 });
 
 /**
+ * The descriptor every install profile attaches to a configured registry mirror
+ * (ADR-0013). Its host is the operator's, so it cannot sit in the frozen
+ * catalog; everything else about it is as fixed as the entries there.
+ */
+export function mirrorCredential(host: string): CredentialDescriptor {
+  return {
+    secretName: "REGISTRY_MIRROR_TOKEN",
+    host,
+    headerTemplate: "authorization: Bearer {{secret}}",
+  };
+}
+
+/**
  * Every descriptor the selected profiles attach, keyed by normalized host.
+ * With a registry mirror, the install profiles attach the mirror's descriptor
+ * in place of their catalog entries, since the hosts those name are no longer
+ * admitted.
  *
  * Two profiles claiming the same host is a catalog bug that must not resolve
  * silently to whichever came first — the caller gets the conflict as a thrown
  * error at grant-build time, where a test and a deploy both see it, rather than
- * as a surprising header at request time.
+ * as a surprising header at request time. A mirror configured on a host another
+ * profile credentials (`api.cloudflare.com`) is refused the same way.
  */
 export function credentialsByHost(
   profiles: readonly GrantProfileName[] | undefined,
+  mirror?: { host: string },
 ): Map<string, CredentialDescriptor> {
   const byHost = new Map<string, CredentialDescriptor>();
   for (const profile of profiles ?? []) {
-    for (const descriptor of CREDENTIAL_CATALOG[profile] ?? []) {
+    const descriptors =
+      mirror !== undefined && REGISTRY_INSTALL_PROFILES.includes(profile)
+        ? [mirrorCredential(mirror.host)]
+        : (CREDENTIAL_CATALOG[profile] ?? []);
+    for (const descriptor of descriptors) {
       const host = descriptor.host.trim().toLowerCase();
       const existing = byHost.get(host);
       if (existing && existing.secretName !== descriptor.secretName)

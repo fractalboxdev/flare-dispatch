@@ -70,6 +70,7 @@ this change only stops the two facts sharing one word in the meantime.
 | [0010](0010-named-image-classes-policy-selected.md) | Named image classes, selected by policy | Proposed | shipped |
 | [0011](0011-sdk-pin-as-security-surface.md) | The sandbox SDK pin is a security surface | Proposed | shipped — literal pins on both halves, the transitive one walked through the `apps/substrate` lockfile edge; scoped to the substrate, so the dispatcher's own `@cloudflare/sandbox` 0.10.1 is unasserted |
 | [0012](0012-processes-that-outlive-the-exec-fence.md) | A process that outlives the exec fence holds no grant | Proposed | shipped — selective teardown and the `killAllProcesses` fallback both real |
+| [0013](0013-registry-mirror.md) | Package installs through a registry mirror, with no public fallback | Proposed | shipped |
 
 ## How the controls compose
 

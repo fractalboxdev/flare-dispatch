@@ -43,6 +43,7 @@ import {
 import { makeAdmissionStoreD1, type AdmissionStore } from "./admission/store-d1";
 import { mintTicket, TICKET_TTL_MS } from "./admission/ticket";
 import { checkApprovalFloor, commandRequiresApproval } from "./engine/approval";
+import { parseRegistryMirror } from "./engine/mirror";
 import { selectionProblem } from "./engine/profiles";
 import { sandboxDoName } from "./engine/policy";
 import { sandboxByName, type SubstrateSandboxBase } from "./sandbox-do";
@@ -58,7 +59,7 @@ import type { Env } from "./env";
  * legible, not deep in a build log. The catalog also keeps ADR-0005's
  * "no repo ⇒ no egress" rule, so a profile cannot compose onto nothing.
  */
-function recipeProblem(recipe: SubstrateRecipe): string | undefined {
+function recipeProblem(recipe: SubstrateRecipe, env: Env): string | undefined {
   if (!Number.isInteger(recipe.version) || recipe.version < 0)
     return "recipe.version must be a non-negative integer";
   if (recipe.repo && !/^[\w.-]+\/[\w.-]+$/.test(`${recipe.repo.owner}/${recipe.repo.name}`))
@@ -70,6 +71,10 @@ function recipeProblem(recipe: SubstrateRecipe): string | undefined {
     profiles: recipe.profiles,
     targets: recipe.targets,
     position: recipe.enforcement,
+    // ADR-0013: a misconfigured or missing mirror refuses an install profile
+    // here, where the reason is legible, rather than at the first exec.
+    mirror: parseRegistryMirror(env.REGISTRY_MIRROR_URL),
+    requireMirror: recipe.requireRegistryMirror,
   });
 }
 
@@ -140,7 +145,7 @@ export abstract class SubstrateFacadeBase extends WorkerEntrypoint<Env> implemen
     recipe: SubstrateRecipe,
     admission: AdmissionMode,
   ): Promise<EnsureOutcome> {
-    const problem = recipeProblem(recipe);
+    const problem = recipeProblem(recipe, this.env);
     if (problem) return { ok: false, refusal: { kind: "recipe-rejected", reason: problem } };
 
     const pool = selectPool(this.consumer, recipe);
@@ -194,7 +199,7 @@ export abstract class SubstrateFacadeBase extends WorkerEntrypoint<Env> implemen
   }
 
   async execUnderGrant(key: SandboxKey, input: ExecInput): Promise<ExecOutcome> {
-    const problem = recipeProblem(input.recipe);
+    const problem = recipeProblem(input.recipe, this.env);
     if (problem) return { ok: false, refusal: { kind: "recipe-rejected", reason: problem } };
 
     const pool = selectPool(this.consumer, input.recipe);
@@ -293,7 +298,7 @@ export abstract class SubstrateFacadeBase extends WorkerEntrypoint<Env> implemen
    * it before the fence applies anything.
    */
   async startDetached(key: SandboxKey, input: StartDetachedInput): Promise<StartDetachedOutcome> {
-    const problem = recipeProblem(input.recipe);
+    const problem = recipeProblem(input.recipe, this.env);
     if (problem) return { ok: false, refusal: { kind: "recipe-rejected", reason: problem } };
 
     const command = input.command.trim();

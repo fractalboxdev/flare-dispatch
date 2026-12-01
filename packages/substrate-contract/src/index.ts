@@ -41,10 +41,19 @@ export type SubstrateRepoRef = {
 export type GrantProfileName =
   | "public-repo-read"
   | "js-install"
+  | "py-install"
   | "rust-install"
   | "browser-fetch"
   | "cf-api"
   | "github-api-read";
+
+/**
+ * The profiles that install packages from a registry — the ones a configured
+ * registry mirror serves instead of the public registry (the substrate's
+ * `REGISTRY_MIRROR_URL`). A consumer reads it to decide whether a run needs the
+ * mirror; it never changes what a profile means.
+ */
+export const REGISTRY_INSTALL_PROFILES: readonly GrantProfileName[] = ["js-install", "py-install"];
 
 /**
  * Per-run rollout position for the egress floor (ADR-0005). A run graduates
@@ -101,6 +110,14 @@ export type SubstrateRecipe = {
    * Only reviewed consumer code sets it; no dispatch payload reaches this field.
    */
   enforcement?: EnforcementPosition;
+  /**
+   * The consumer requires its package installs to go through the substrate's
+   * registry mirror. With it set, a recipe that selects a registry install
+   * profile (`REGISTRY_INSTALL_PROFILES`) is refused when the substrate has no
+   * mirror configured, rather than served from the public registry. Absent ⇒
+   * the substrate's own configuration decides.
+   */
+  requireRegistryMirror?: boolean;
 };
 
 /** `owner/name` — the form egress path rules are asserted against. */
@@ -121,6 +138,7 @@ const RECIPE_FIELDS: Record<keyof Required<SubstrateRecipe>, true> = {
   profiles: true,
   targets: true,
   enforcement: true,
+  requireRegistryMirror: true,
 };
 
 /**

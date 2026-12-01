@@ -63,7 +63,7 @@ describe("the catalog covers exactly the contract's vocabulary", () => {
     // (the record is typed by the union), so what this asserts is the half a
     // type cannot: that no name maps to a profile whose `name` field drifted.
     for (const name of PROFILE_NAMES) expect(GRANT_PROFILES[name].name).toBe(name);
-    expect(PROFILE_NAMES).toHaveLength(6);
+    expect(PROFILE_NAMES).toHaveLength(7);
   });
 
   it("recognises catalog names and rejects invented ones", () => {
@@ -138,6 +138,23 @@ describe("js-install", () => {
     expect(selectionProblem(params({ repo: "", profiles: ["js-install"] }))).toMatch(
       /needs a repo to compose onto/,
     );
+  });
+});
+
+describe("py-install", () => {
+  const p = params({ profiles: ["py-install"] });
+
+  it("reads the simple index and the files host", () => {
+    expect(allows(p, "GET", "https://pypi.org/simple/requests/")).toBe(true);
+    expect(
+      allows(p, "GET", "https://files.pythonhosted.org/packages/ab/cd/requests-2.32.3-py3-none-any.whl"),
+    ).toBe(true);
+  });
+
+  it("refuses the upload host and the APIs outside the simple index", () => {
+    expect(allows(p, "POST", "https://upload.pypi.org/legacy/")).toBe(false);
+    expect(allows(p, "GET", "https://pypi.org/pypi/requests/json")).toBe(false);
+    expect(allows(p, "POST", "https://pypi.org/simple/requests/")).toBe(false);
   });
 });
 
