@@ -566,7 +566,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
     ];
     for (const url of urls) {
       const res = await handleRequest(new Request(url), env);
-      expect(res.headers.get("content-security-policy"), url).toBe("sandbox");
+      expect(res.headers.get("content-security-policy"), url).toBe("sandbox allow-scripts");
       expect(res.headers.get("x-content-type-options"), url).toBe("nosniff");
       expect(res.headers.get("cache-control"), url).toMatch(/^private,/);
     }
@@ -586,9 +586,8 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     const csp = res.headers.get("content-security-policy") ?? "";
-    expect(csp).toBe("sandbox");
+    expect(csp).toBe("sandbox allow-scripts");
     expect(csp).not.toContain("allow-same-origin");
-    expect(csp).not.toContain("allow-scripts");
   });
 });
 

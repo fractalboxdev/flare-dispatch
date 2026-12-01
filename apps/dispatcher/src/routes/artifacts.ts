@@ -50,14 +50,15 @@ const UNCACHED = "private, no-store";
 /**
  * Seal a response for the dispatcher origin. An artifact holds bytes a run
  * produced from the repository under test, so the origin never runs it as one
- * of its own pages: `sandbox` gives an HTML artifact an opaque origin with
- * scripts, forms and same-origin access disabled, so it reaches neither the
- * Access cookie nor the same-origin API. HTML still renders. `nosniff` keeps a
+ * of its own pages: `sandbox allow-scripts` gives an HTML artifact an opaque
+ * origin with forms and same-origin access disabled, so its scripts reach
+ * neither the Access cookie nor the same-origin API, while an interactive
+ * report (Playwright's) still runs. `nosniff` keeps a
  * stored type from being reinterpreted as script or markup, and every response
  * is `private` so no shared cache keeps a private repository's artifact.
  */
 const sealed = (response: Response): Response => {
-  response.headers.set("content-security-policy", "sandbox");
+  response.headers.set("content-security-policy", "sandbox allow-scripts");
   response.headers.set("x-content-type-options", "nosniff");
   if (!response.headers.get("cache-control")?.startsWith("private")) {
     response.headers.set("cache-control", UNCACHED);
