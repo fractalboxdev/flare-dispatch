@@ -4,6 +4,12 @@ inputs:
   mameko-deploy-key:
     description: The read-only deploy key of the private mameko repository.
     required: true
+  cache:
+    description: >-
+      `true` restores and saves the pnpm store through actions/setup-node's cache. `false` for a job that holds
+      credentials, whose install must not read a store a pull request's job could have saved.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -23,6 +29,6 @@ runs:
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: 22
-        cache: pnpm
+        cache: ${{ inputs.cache == 'true' && 'pnpm' || '' }}
     - shell: bash
       run: pnpm install --frozen-lockfile

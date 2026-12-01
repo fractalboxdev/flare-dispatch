@@ -175,11 +175,7 @@ describe("merge gate and nightly", () => {
     expect(new Set(fallback.needs)).toEqual(
       new Set(
         Object.keys(ci.jobs).filter(
-          (j) =>
-            j !== "fallback-ci" &&
-            j !== "phase-gate" &&
-            j !== "phase-gate-records" &&
-            j !== "conf-r2",
+          (j) => j !== "fallback-ci" && j !== "phase-gate" && j !== "conf-r2",
         ),
       ),
     );
@@ -187,28 +183,31 @@ describe("merge gate and nightly", () => {
   });
 
   it("[FD-VER-028] [FD-VER-029] the phase-gate job fetches the control plane's records into the file the gate reads", () => {
-    // The records job holds the credentials and runs the base commit's code; the gate runs the pull request's code
-    // over the records it uploads, and holds no credential.
-    const records = ci.jobs["phase-gate-records"]!;
-    const gate = ci.jobs["phase-gate"]!;
-    expect(records.if).toBe("github.event_name == 'pull_request'");
-    expect(gate.needs).toBe("phase-gate-records");
-    expect(gate.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
-
-    const checkoutAt = stepIndex(records, (s) => s.uses?.startsWith("actions/checkout@") === true);
-    const fetchAt = stepIndex(records, (s) => (s.run ?? "").includes("--fetch"));
-    expect(records.steps![checkoutAt]!.with?.["ref"]).toBe(
-      "${{ github.event.pull_request.base.sha }}",
-    );
-    expect(checkoutAt).toBeLessThan(fetchAt);
+    const job = ci.jobs["phase-gate"]!;
+    expect(job.if).toBe("github.event_name == 'pull_request'");
+    const steps = job.steps!;
     // The pull request's phase is read before the checkout, as data, through the API.
-    const phaseAt = stepIndex(records, (s) => s.name === "The phase the pull request moves to");
-    expect(phaseAt).toBeLessThan(checkoutAt);
-    expect(records.steps![phaseAt]!.run).toContain("contents/.github/phase?ref=$GITHUB_SHA");
+    const phaseAt = stepIndex(job, (s) => s.name === "The phase the pull request moves to");
+    expect(phaseAt).toBe(0);
+    expect(steps[phaseAt]!.run).toContain("contents/.github/phase?ref=$GITHUB_SHA");
+    // The one checkout is the base commit's, so the records and the gate run the base commit's code.
+    const checkouts = steps.filter((s) => s.uses?.startsWith("actions/checkout@") === true);
+    expect(checkouts.map((s) => s.with?.["ref"])).toEqual([
+      "${{ github.event.pull_request.base.sha }}",
+    ]);
+    // The install reads and writes no cache a pull request's job could have saved.
+    expect(steps.find((s) => s.uses === "./.github/actions/v2-setup")?.with?.["cache"]).toBe(
+      "false",
+    );
+    expect(steps.filter((s) => /cache|artifact/.test(s.uses ?? ""))).toEqual([]);
 
-    const fetchStep = records.steps![fetchAt]!;
+    const fetchAt = stepIndex(job, (s) => (s.run ?? "").includes("--fetch"));
+    const gateAt = stepIndex(job, (s) => s.name === "phase-gate");
+    expect(stepIndex(job, (s) => s === checkouts[0])).toBeLessThan(fetchAt);
+    expect(fetchAt).toBeLessThan(gateAt);
+    const fetchStep = steps[fetchAt]!;
     expect(fetchStep.run).toContain(
-      'phase-gate.ts --base "$BASE" --to "$TO" --fetch --records "$RUNNER_TEMP/phase-gate/records.json"',
+      'phase-gate.ts --base "$BASE" --to "$TO" --fetch --records "$RUNNER_TEMP/phase-gate-records.json"',
     );
     expect(Object.keys(fetchStep.env ?? {}).sort()).toEqual([
       "BASE",
@@ -219,22 +218,14 @@ describe("merge gate and nightly", () => {
     ]);
     // The overlay is the one the deploy reads, so the records come from the control plane it targets.
     expect(fetchStep.env!["FD_OPERATOR_OVERLAY"]).toBe("${{ secrets.FD_OPERATOR_OVERLAY }}");
-    const upload = records.steps!.at(-1)!;
-    expect(upload.uses).toMatch(/^actions\/upload-artifact@/);
-    expect(upload.with).toMatchObject({
-      name: "phase-gate-records",
-      path: "${{ runner.temp }}/phase-gate/records.json",
-    });
-
-    const download = gate.steps!.find((s) => s.uses?.startsWith("actions/download-artifact@"));
-    expect(download?.with).toMatchObject({
-      pattern: "phase-gate-records",
-      path: "${{ runner.temp }}/phase-gate",
-    });
-    const gateAt = stepIndex(gate, (s) => s.name === "phase-gate");
-    expect(gate.steps![gateAt]!.run).toContain('--records "$RUNNER_TEMP/phase-gate/records.json"');
-    expect(gate.steps![gateAt]!.run).not.toContain("--fetch");
-    expect(JSON.stringify(gate).match(/secrets\.\w+/g)).toEqual(["secrets.MAMEKO_DEPLOY_KEY"]);
+    const gateStep = steps[gateAt]!;
+    expect(gateStep.run).toContain(
+      'phase-gate.ts --base "$BASE" --to "$TO" --records "$RUNNER_TEMP/phase-gate-records.json"',
+    );
+    // The operator's credentials reach the records step alone.
+    for (const [i, step] of steps.entries())
+      if (i !== fetchAt)
+        expect(JSON.stringify(step).match(/secrets\.FD_\w+/g), step.name ?? step.uses).toBeNull();
   });
 
   it("[FD-OPS-031] CI renders every spec diagram and builds the documentation site", () => {

@@ -4,8 +4,9 @@
 //   node --experimental-strip-types packages/ops/scripts/phase-gate.ts --base <ref> [--records <file.json>]
 //
 // The phase moves from `.github/phase` at the base commit to `--to`, or to the working tree's `.github/phase` without
-// it: the CI job that fetches runs on a checkout of the base commit and passes the pull request's phase as `--to`, so
-// no code of the pull request runs while it holds the credentials. Both exit 0 at once when the phase does not move.
+// it: the CI job runs both on a checkout of the base commit and passes the pull request's phase as `--to`, so no code
+// of the pull request runs beside the credentials or judges its own move. Both exit 0 at once when the phase does not
+// move.
 // With `--fetch`, it reads the records of gate n from the control plane the deploy workflow targets —
 // `GET /v1/ops/phase-gate?gate=<n>` on the dispatcher hostname of the `FD_OPERATOR_OVERLAY` overlay, with the Access
 // service token in `FD_ACCESS_CLIENT_ID` and `FD_ACCESS_CLIENT_SECRET` — writes them to the records file and exits

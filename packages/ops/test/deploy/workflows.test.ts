@@ -587,13 +587,9 @@ const interpolate = (text: string, event: Event, workflowName: string) =>
   text.replace(/\$\{\{\s*(.+?)\s*\}\}/g, (_m, e: string) =>
     expressionValue(e, event, workflowName),
   );
-/** A job's `if:` without the `${{ }}` GitHub reads it with or without. */
-const unwrap = (text: string) => text.replace(/^\s*\$\{\{\s*|\s*\}\}\s*$/g, "");
-/** The `!cancelled() &&` that opens a job's `if:` when the job runs whatever the jobs it needs concluded. */
-const AFTER_NEEDS = /^\s*!cancelled\(\)\s*&&\s*/;
-/** A job's `if:`, its `!cancelled() &&` aside: a run that is not cancelled. */
+/** A job's `if:`, which GitHub reads as an expression with or without `${{ }}`. */
 const condition = (text: string, event: Event, workflowName: string) =>
-  expressionValue(unwrap(text).replace(AFTER_NEEDS, ""), event, workflowName) === "true";
+  expressionValue(text.replace(/^\s*\$\{\{\s*|\s*\}\}\s*$/g, ""), event, workflowName) === "true";
 
 /** Whether `event` starts a run of `wf`: its `on:` names the event, and a push matches a listed branch. */
 const triggers = (wf: Workflow, event: Event) =>
@@ -605,8 +601,7 @@ type Conclusion = "success" | "failure" | "skipped";
 
 /**
  * The conclusion of every job of a run of `wf` from `event`, keyed by its path (`ci/lint` for a job of the workflow
- * `ci` calls), as GitHub decides them: a job runs only when every job it `needs` succeeded, or its `if:` opens with
- * `!cancelled() &&`, and its `if:` holds; a job
+ * `ci` calls), as GitHub decides them: a job runs only when every job it `needs` succeeded and its `if:` holds; a job
  * that calls a reusable workflow fails when any of the called workflow's jobs fails, and the called workflow sees the
  * caller's `github` context; a job that runs concludes as `outcome` says.
  */
@@ -626,9 +621,8 @@ const conclusions = (
     if (job === undefined) throw new Error(`${prefix}${key}: no such job`);
     const needs = [job.needs ?? []].flat().map(visit);
     let c: Conclusion;
-    const afterNeeds = job.if !== undefined && AFTER_NEEDS.test(unwrap(job.if));
     if (
-      (needs.some((n) => n !== "success") && !afterNeeds) ||
+      needs.some((n) => n !== "success") ||
       (job.if !== undefined && !condition(job.if, event, caller))
     )
       c = "skipped";
@@ -1299,8 +1293,8 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
 
 /**
  * The secrets a job a pull request starts may hold, none of which can change a Cloudflare account: the mameko
- * submodule's read-only deploy key, and the operator overlay and Access service token the phase-gate-records job reads
- * the control plane's records with.
+ * submodule's read-only deploy key, and the operator overlay and Access service token the phase-gate job reads the
+ * control plane's records with.
  */
 const PULL_REQUEST_SECRETS = [
   "MAMEKO_DEPLOY_KEY",
@@ -1341,14 +1335,16 @@ describe("the credentials a pull request reaches", () => {
     // The scan reads the secrets it checks: the conf job's setup holds the mameko deploy key.
     expect(reached).toContain("v2-ci.yml conf: MAMEKO_DEPLOY_KEY");
     expect(reached.filter((r) => !PULL_REQUEST_SECRETS.includes(r.split(": ")[1]!))).toEqual([]);
-    // The phase gate runs the pull request's code with the mameko key alone, and still runs when the job that fetches
-    // its records with the operator's credentials fails.
-    expect(reached.filter((r) => r.startsWith("v2-ci.yml phase-gate:"))).toEqual([
-      "v2-ci.yml phase-gate: MAMEKO_DEPLOY_KEY",
-    ]);
+    // The one job that holds the operator's credentials runs the base commit's code: its only checkout is the base.
+    const overlayHolders = reached
+      .filter((r) => r.endsWith(": FD_OPERATOR_OVERLAY"))
+      .map((r) => r.split(":")[0]);
+    expect(overlayHolders).toEqual(["v2-ci.yml phase-gate"]);
     expect(
-      conclusions(ciWorkflow, PULL_REQUEST, failing("phase-gate-records")).get("phase-gate"),
-    ).toBe("success");
+      ciWorkflow.jobs["phase-gate"]!.steps!.filter((s) =>
+        s.uses?.startsWith("actions/checkout@"),
+      ).map((s) => s.with?.["ref"]),
+    ).toEqual(["${{ github.event.pull_request.base.sha }}"]);
 
     // The one v2-ci job that holds a Cloudflare API token runs on a push to the default branch, never on a pull request.
     const holders = Object.keys(ciWorkflow.jobs).filter((k) =>
