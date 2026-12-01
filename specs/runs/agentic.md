@@ -190,6 +190,7 @@ The context store is a contextful project whose tables hold the repository's iss
 - **FD-AGT-009** · phase 0 · `V-UNIT` `V-CONF` — The control plane must apply every repository write of an agentic recipe as an intent through the outbox, of the kinds `comment`, `review`, `issue`, `label`, `pr.propose`, `pr.close`, `release.draft` and `release.publish` ([../run-model.md](../run-model.md) § Intents).
 - **FD-AGT-010** · phase 2 · `V-UNIT` `V-E2E-LOCAL` — The edit loop must reach models only through the egress proxy to the model gateway or the local route, with the per-lease token the proxy attaches, and the job sandbox must hold no per-lease token and no provider credential.
 - **FD-AGT-011** · phase 0 · `V-UNIT` — The run must not place a clone token, a per-lease token or any other credential in a model request.
+- **FD-AGT-110** · phase 2 · `V-UNIT` — The control plane must place no per-lease token in the `credentials` of a lease it sends to a pool's executor, because the Container's outbound handler attaches the credentials the pool controller mints for that launch ([MAMEKO-HOST-050](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/hosts.md)); a lease to a `device` executor carries its per-lease tokens in `credentials`, where the device's egress proxy reads them.
 
 ### Staged write
 

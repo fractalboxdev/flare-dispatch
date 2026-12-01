@@ -1,10 +1,11 @@
-// The FlareDispatch hooks mameko's channel runs on a pool controller's sockets: the presign answer for a launch-bound
-// socket.
+// The FlareDispatch hooks mameko's channel runs on a pool controller's sockets and leases: the presign answer for a
+// launch-bound socket, and the lease frame a pool's lease receives.
 import { logObjectName, memoryLedgers } from "@fractalboxdev/flare-dispatch-cache";
 import { migratedD1 } from "@fractalboxdev/flare-dispatch-intake/testing";
 import { describe, expect, it } from "vitest";
 import type { ControlPlaneEnv } from "../src/config.ts";
 import { channelHooks } from "../src/durable-objects.ts";
+import { MODEL_LEASE_CREDENTIAL } from "../src/model-gateway.ts";
 
 const DAY = 24 * 3600 * 1000;
 const REPO = "acme/app";
@@ -55,6 +56,8 @@ const plane = async (
     CACHE_BUCKET_NAME: "cache",
     R2_PRESIGN_ACCESS_KEY_ID: "AK",
     R2_PRESIGN_SECRET_ACCESS_KEY: "SK",
+    MODEL_LEASE_SECRET: "model-lease-secret",
+    GATE_IMAGE_DIGEST: `sha256:${"0".repeat(64)}`,
   } as unknown as ControlPlaneEnv;
 };
 
@@ -108,5 +111,21 @@ describe("an exec.presign on a launch-bound socket", () => {
     expect(answer.ref).toBe("p1");
     expect(answer.urls.map((u) => u.key)).toEqual([key]);
     expect(new URL(answer.urls[0]!.url).searchParams.has("X-Amz-Signature")).toBe(true);
+  });
+});
+
+describe("the lease frame of a model-calling lease", () => {
+  const lease = async (kind: string) => {
+    const env = await plane([{ id: "e-review", run: "pr-review", className: "interactive" }], {
+      id: kind === "device" ? "mac-1" : "agent",
+      kind,
+    });
+    const fields = await channelHooks(env).leaseFields("e-review");
+    return fields.credentials as Readonly<Record<string, string>>;
+  };
+
+  it("[FD-AGT-110] carries no per-lease token to a pool, whose outbound handler attaches its own, and the model-lease token to a device", async () => {
+    expect(await lease("cloudflare")).toEqual({});
+    expect(Object.keys(await lease("device"))).toEqual([MODEL_LEASE_CREDENTIAL]);
   });
 });
