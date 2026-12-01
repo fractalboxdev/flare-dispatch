@@ -20,9 +20,16 @@ type Step = {
   env?: Record<string, string>;
   with?: Record<string, string | number | boolean>;
 };
-type Job = { needs?: string | string[]; if?: string; steps?: Step[]; uses?: string };
+type Job = {
+  needs?: string | string[];
+  if?: string;
+  steps?: Step[];
+  uses?: string;
+  permissions?: Record<string, string>;
+};
 type Workflow = {
   on: Record<string, unknown>;
+  permissions?: Record<string, string>;
   concurrency?: { group: string; "cancel-in-progress": unknown };
   jobs: Record<string, Job>;
 };
@@ -218,11 +225,32 @@ describe("merge gate and nightly", () => {
   it("[FD-VER-020] [FD-VER-021] [FD-VER-024] nightly runs 1,000,000 traces and 10,000 seeds and proposes what fails", () => {
     const diff = nightly.jobs["diff"]!.steps!.map((s) => s.run ?? "").join("\n");
     expect(diff).toContain("harness.ts diff --traces 1000000");
-    expect(diff).toContain(">> formal/regressions.jsonl");
-    expect(diff).toContain("gh pr create");
     const sim = nightly.jobs["sim"]!.steps!.map((s) => s.run ?? "").join("\n");
     expect(sim).toContain("harness.ts sim --seeds 10000");
-    expect(sim).toContain(">> test/sim/seeds.jsonl");
+    // A harness job keeps what it found as an artifact; the propose job, which alone can push, opens the pull request.
+    for (const job of ["diff", "sim"]) {
+      const kept = nightly.jobs[job]!.steps!.at(-1)!;
+      expect(kept.uses, job).toMatch(/^actions\/upload-artifact@/);
+      expect(kept.with?.["name"], job).toBe(`nightly-${job}`);
+    }
+    const propose = nightly.jobs["propose"]!;
+    expect(propose.needs).toEqual(["diff", "sim"]);
+    expect(propose.if).toBe("failure()");
+    const proposed = propose.steps!.map((s) => (s.run ?? "").replace(/\\\n\s*/g, " ")).join("\n");
+    expect(proposed).toContain(">> formal/regressions.jsonl");
+    expect(proposed).toContain(">> test/sim/seeds.jsonl");
+    expect(proposed).toContain("gh pr create");
+    // It runs no code of the repository: no install, no setup action, and no commit hook.
+    expect(propose.steps!.map((s) => s.uses ?? "").filter((u) => u.startsWith("./"))).toEqual([]);
+    expect(proposed).not.toMatch(/\bpnpm\b|\bnode\b|\bnpx\b/);
+    const commits = [...proposed.matchAll(/\bgit (.*)\bcommit\b/g)].map((m) => m[1]!);
+    expect(commits).toHaveLength(2);
+    for (const flags of commits) expect(flags).toContain("-c core.hooksPath=/dev/null");
+    // Write permissions belong to it alone.
+    for (const [name, job] of Object.entries(nightly.jobs))
+      if (name !== "propose") expect(job.permissions, name).toEqual({ contents: "read" });
+    expect(propose.permissions).toEqual({ contents: "write", "pull-requests": "write" });
+    expect(nightly.permissions).toEqual({});
     expect(ci.jobs["diff"]!.steps!.at(-1)!.run).toContain("harness.ts diff --traces 10000");
     expect(ci.jobs["sim"]!.steps!.at(-1)!.run).toContain("harness.ts sim");
     expect(ci.jobs["replay"]!.steps!.at(-1)!.run).toContain("harness.ts replay");
