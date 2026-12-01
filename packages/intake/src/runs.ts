@@ -21,6 +21,14 @@ export interface EntryView {
   readonly skipAuthors?: readonly string[];
 }
 
+/** The manifest entry a dispatch was admitted against, on the repository's default branch. */
+export interface ListedEntry {
+  readonly view: EntryView;
+  /** `<owner>/<repo>`. */
+  readonly repository: string;
+  readonly defaultBranch: string;
+}
+
 export interface IntakeRun {
   readonly name: string;
   /** The schema a manifest entry's `params` must pass (FD-INT-018). */
@@ -108,6 +116,13 @@ export interface IntakeRun {
    * 400 `invalid_inputs`. A run without it takes its inputs as the caller sent them.
    */
   readonly bindCommit?: (inputs: unknown, commit: DispatchCommit) => CommitBinding;
+  /**
+   * The dispatch's inputs bound to the manifest entry the default branch lists for the run, for a run whose input
+   * carries its entry: `worker-deploy` takes its entry, deploy branch and scope from the manifest, never from the
+   * caller (FD-GATE-145). A `Mismatch` answers 400 `invalid_inputs`. A run without it takes its inputs as the caller
+   * sent them.
+   */
+  readonly bindEntry?: (inputs: unknown, entry: ListedEntry) => CommitBinding;
   /**
    * The pool whose executor alone claims the run's executions: `control` for a run whose catalogue entry lists the
    * `control` executor alone, which requires no job sandbox (MAMEKO-LEASE-101, MAMEKO-ADM-050). Absent, any eligible

@@ -16,7 +16,7 @@ Requirement counts and ID ranges come from the requirement lines under `specs/`;
 
 | Phase | Goal | Requirements | Waits on | Gate to the next phase |
 | --- | --- | --- | --- | --- |
-| 0 | Measure the bet: the cloud path on `host-cloudflare` with the profile, the GitHub appliers and the installation rate limit, so no capacity path concludes `neutral`, and warm runs on an owned device measured against the best cloud setup | 526 | mameko phase 0 | A warm run reaches its verdict at least 30% faster than the best cloud setup |
+| 0 | Measure the bet: the cloud path on `host-cloudflare` with the profile, the GitHub appliers and the installation rate limit, so no capacity path concludes `neutral`, and warm runs on an owned device measured against the best cloud setup | 527 | mameko phase 0 | A warm run reaches its verdict at least 30% faster than the best cloud setup |
 | 1 | Batch on owned devices: mameko's device bundle and FlareDispatch's device extension, capacity leases and the local scheduler; only `batch` runs locally | 54 | mameko phase 1 | Owned devices take most eligible `batch` executions for 14 days with no verdict audit disagreement |
 | 2 | Interactive with cloud placement: `interactive` runs local first with a 300 s claim deadline, egress profiles, staged writeback and rehearsal reuse | 196 | mameko phase 2 | `interactive` p95 time to verdict is no worse than cloud-only |
 | 3 | Required checks: `required` runs local first with a 60 s claim deadline, firm cloud holds, preemption at step boundaries and the AWS launcher as a floor | 25 | mameko phase 3; the firm-hold rate | `required` p95 time to verdict is within 60 s of cloud-only |
@@ -145,7 +145,7 @@ Until step 1, every `/v1/ops/*` operator operation answers `unavailable` and adm
 
 **Waits on.** mameko phase 0: the kernels, the DO-SQLite engine backend, the `host-cloudflare` stores, admission, the outbox and the spend holds.
 
-**Closes** 526 requirements:
+**Closes** 527 requirements:
 
 | Area | Requirements | IDs |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ Until step 1, every `/v1/ops/*` operator operation answers `unavailable` and adm
 | `PROV` | 2 | 049–050 |
 | `RUN` | 6 | 008, 017, 054, 057, 061–062 |
 | `AGT` | 28 | 002–003, 008–009, 011–014, 016–028, 034–035, 037–039, 041–042 |
-| `GATE` | 80 | 001–008, 010–015, 017–080, 082, 144 |
+| `GATE` | 81 | 001–008, 010–015, 017–080, 082, 144–145 |
 | `SPD` | 4 | 032, 057–058, 060 |
 | `VER` | 36 | 001–016, 018–037 |
 

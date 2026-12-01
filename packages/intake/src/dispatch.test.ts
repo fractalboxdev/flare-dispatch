@@ -152,6 +152,53 @@ describe("a self-heal-pr dispatch", () => {
   });
 });
 
+describe("a worker-deploy dispatch", () => {
+  const ENTRY = { command: "pnpm wrangler deploy" };
+  const deployHarness = () =>
+    harness({
+      settings: { catalog: catalogRuns("production") },
+      repos: {
+        [REPO]: repoWithManifest(
+          manifest([{ recipe: "worker-deploy", triggers: ["push", "dispatch"], params: ENTRY }]),
+        ),
+      },
+    });
+  const commit = { repo: `https://github.com/${REPO}.git`, sha: BASE, ref: "refs/heads/main" };
+  const dispatch = (inputs: Record<string, unknown>) =>
+    authenticated({ run: "worker-deploy", label: null, inputs: { ...commit, ...inputs } });
+
+  it("[FD-GATE-145] takes its entry, deploy branch and scope from the default branch's manifest", async () => {
+    const h = await deployHarness();
+    await admit(h, dispatch({}));
+    await admit(h, dispatch({ entry: { ...ENTRY }, branch: "main", scope: REPO.toUpperCase() }));
+    const recorded = h
+      .records()
+      .map(
+        (r) => JSON.parse((r as { inputs_json: string }).inputs_json) as Record<string, unknown>,
+      );
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ entry: ENTRY, branch: "main", scope: REPO });
+  });
+
+  it("[FD-GATE-145] refuses an entry, deploy branch or scope the manifest does not name, before any row", async () => {
+    const h = await deployHarness();
+    // Each dispatch is otherwise whole, so the input schema alone would admit it.
+    const whole = { entry: ENTRY, branch: "main", scope: REPO };
+    for (const inputs of [
+      { ...whole, entry: { ...ENTRY, grants: ["cf-api"] } },
+      { ...whole, entry: { command: "pnpm wrangler deploy --env staging" } },
+      { ...whole, branch: "release" },
+      { ...whole, scope: "acme/other" },
+    ])
+      expect(await refusal(h, dispatch(inputs)), JSON.stringify(inputs)).toEqual({
+        status: 400,
+        code: "invalid_inputs",
+      });
+    expect(h.executions()).toEqual([]);
+    expect(h.records()).toEqual([]);
+  });
+});
+
 describe("a release-notes dispatch", () => {
   const releaseNotes = async () => {
     const development = catalogRuns("development");

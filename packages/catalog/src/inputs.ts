@@ -11,6 +11,7 @@ import {
   StackDeployEntrySchema,
   WorkerDeployEntrySchema,
   WritebackSchema,
+  type WorkerDeployEntry,
 } from "./manifest.ts";
 
 /** Run ceilings (specs/runs/gate.md § Recipes). */
@@ -298,4 +299,56 @@ export const bindScanCommit = (inputs: unknown, commit: DispatchCommit): CommitB
     if (!same) return CommitBinding.Mismatch({ field });
   }
   return CommitBinding.Bound({ inputs: { ...inputs, ...bound } });
+};
+
+/** A JSON value with each object's keys in sorted order, so two values that differ only in key order compare equal. */
+const canonical = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value !== null && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+        )
+      : value;
+
+/** What a `worker-deploy` dispatch's inputs are bound to: the manifest entry the default branch lists for it. */
+export interface DeployEntryBinding {
+  /** The manifest's `workerDeploy` entry, with the manifest entry's label. */
+  readonly entry: WorkerDeployEntry;
+  /** `<owner>/<repo>`. */
+  readonly repository: string;
+  readonly defaultBranch: string;
+}
+
+/**
+ * A `worker-deploy` dispatch's inputs with the fields the repository's manifest decides (FD-GATE-145): the `entry` the
+ * default branch's manifest lists, so its command and `grants` are the manifest's; the deploy branch it names, else the
+ * default branch; and `<owner>/<repo>` as `scope`. A field the caller omits is filled; a field it sets to another value
+ * is a `Mismatch`, which intake refuses.
+ */
+export const bindDeployEntry = (inputs: unknown, manifest: DeployEntryBinding): CommitBinding => {
+  if (inputs === null || typeof inputs !== "object" || Array.isArray(inputs))
+    return CommitBinding.Bound({ inputs });
+  const given = inputs as Readonly<Record<string, unknown>>;
+  const bound = {
+    entry: manifest.entry,
+    branch: manifest.entry.branch ?? manifest.defaultBranch,
+    scope: manifest.repository,
+  };
+  if (
+    Object.hasOwn(given, "entry") &&
+    JSON.stringify(canonical(given["entry"])) !== JSON.stringify(canonical(bound.entry))
+  )
+    return CommitBinding.Mismatch({ field: "entry" });
+  if (Object.hasOwn(given, "branch") && given["branch"] !== bound.branch)
+    return CommitBinding.Mismatch({ field: "branch" });
+  if (
+    Object.hasOwn(given, "scope") &&
+    (typeof given["scope"] !== "string" ||
+      given["scope"].toLowerCase() !== bound.scope.toLowerCase())
+  )
+    return CommitBinding.Mismatch({ field: "scope" });
+  return CommitBinding.Bound({ inputs: { ...given, ...bound } });
 };
