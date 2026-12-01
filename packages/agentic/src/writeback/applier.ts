@@ -385,8 +385,8 @@ const decodeClose = Schema.decodeUnknownExit(PrClosePayload);
  * `apply` on a `pr.close` row: closes the open pull request only when its head branch is the row's recipe's declared
  * branch, or that branch with one `-<suffix>` segment, under `flare-dispatch/`, and carries no commit since the pull
  * request's own base whose author is not the App (FD-GH-087, FD-GH-107). The run comes from the control plane's
- * executions row, never from the payload. A row that names a pull request closes that one alone: a branch with no open
- * pull request, or whose open one is another, is left as it is.
+ * executions row and the repository from the row's scope, never from the payload. A row that names a pull request
+ * closes that one alone: a branch with no open pull request, or whose open one is another, is left as it is.
  */
 export const applyPrClose =
   (config: Pick<ApplierConfig, "appLogin" | "writebackFor">) => (row: IntentRow) =>
@@ -395,6 +395,9 @@ export const applyPrClose =
       if (Exit.isFailure(decoded))
         return { _tag: "refused", reason: "writeback: payload-invalid" } satisfies ApplyAnswer;
       const { repo: r, branch, pull: named } = decoded.value;
+      // The run wrote the payload; the row's scope, which the control plane set, names the repository it may close in.
+      if (`${r.owner}/${r.name}`.toLowerCase() !== row.scopeId.toLowerCase())
+        return { _tag: "refused", reason: "writeback: repo-invalid" } satisfies ApplyAnswer;
       const repo: Repo = { scopeId: row.scopeId, owner: r.owner, name: r.name };
       const git = yield* GitData;
       if (!branch.startsWith(BRANCH_PREFIX))

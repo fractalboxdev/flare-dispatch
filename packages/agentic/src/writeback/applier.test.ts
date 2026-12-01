@@ -487,6 +487,7 @@ describe("pr.propose against the recipe's declaration", () => {
 describe("pr.close", () => {
   const closeRow = (branch: string, pull?: number): IntentRow => ({
     ...row(manifest()),
+    scopeId: "o/r",
     kind: "pr.close",
     intentKey: "run:close:0",
     payload: {
@@ -579,6 +580,37 @@ describe("pr.close", () => {
     ).toEqual({ _tag: "retryable", reason: "writeback: read executions" });
     expect(repo.pulls[0]!.open).toBe(true);
     expect(repo.calls).not.toContain("closePull");
+  });
+
+  it("[FD-GH-107] refuses a payload naming a repository other than the row's scope, before any GitHub call", async () => {
+    const repo = fakeRepo();
+    await apply(repo, manifest());
+    const r = closeRow(SPEC_DRIFT_BRANCH);
+    const elsewhere = {
+      ...r,
+      payload: { ...(r.payload as object), repo: { owner: "o", name: "other" } },
+    };
+    const calls = repo.calls.length;
+    expect(
+      await Effect.runPromise(
+        applyPrClose(config)(elsewhere).pipe(
+          Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer())),
+        ),
+      ),
+    ).toEqual({ _tag: "refused", reason: "writeback: repo-invalid" });
+    expect(repo.calls.slice(calls)).toEqual([]);
+    expect(repo.pulls[0]!.open).toBe(true);
+    // The same row in its own repository, in any letter case, closes the pull request.
+    const own = { ...r, scopeId: "O/R" };
+    expect(
+      (
+        await Effect.runPromise(
+          applyPrClose(config)(own).pipe(
+            Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer())),
+          ),
+        )
+      )._tag,
+    ).toBe("applied");
   });
 
   it("[FD-GH-107] reads the base from the pull request, so a payload base cannot hide a human commit", async () => {
