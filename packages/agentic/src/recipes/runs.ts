@@ -1,9 +1,16 @@
 // The agentic runs with bodies, through mameko's `defineRun`: the runner registers each `layer` on its engine.
 import { defineRun, type RunResult } from "@fractalboxdev/mameko-run";
 import type { Effect, Schema } from "effect";
-import { AGENTIC_CATALOG, agenticClassRanks, type AgenticSpec } from "./catalog.ts";
+import {
+  AGENTIC_CATALOG,
+  agenticClassRanks,
+  LOCAL_AGENTIC_CATALOG,
+  type AgenticSpec,
+} from "./catalog.ts";
 import { CiTriageInput, runCiTriage } from "./ci-triage-pr.ts";
 import { ImprovePrInput, runImprovePr } from "./improve-pr.ts";
+import { IssuePrInput, runIssuePr } from "./issue-pr.ts";
+import { NextStepsInput, runNextSteps } from "./next-steps.ts";
 import { PrReviewInput, runPrReview } from "./pr-review.ts";
 import { ReleaseNotesInput, runReleaseNotes } from "./release-notes.ts";
 import { runSelfHealPr, SelfHealPrInput } from "./self-heal-pr.ts";
@@ -12,7 +19,7 @@ import { runTriageIssues, TriageIssuesInput } from "./triage-issues.ts";
 import { runTriagePrs, TriagePrsInput } from "./triage-prs.ts";
 
 const specOf = (name: string): AgenticSpec => {
-  const entry = AGENTIC_CATALOG[name];
+  const entry = AGENTIC_CATALOG[name] ?? LOCAL_AGENTIC_CATALOG[name];
   if (entry === undefined) throw new Error(`no catalogue entry ${name}`);
   return entry.spec;
 };
@@ -63,3 +70,10 @@ export const agenticRuns = [
   ciTriageRun,
   releaseNotesRun,
 ] as const;
+
+export const nextStepsRun = agenticRun("next-steps", NextStepsInput, runNextSteps);
+
+export const issuePrRun = agenticRun("issue-pr", IssuePrInput, runIssuePr);
+
+/** The local recipes, served only by `fd local run` (specs/runs/agentic.md § Local recipes). */
+export const localAgenticRuns = [nextStepsRun, issuePrRun] as const;

@@ -1,0 +1,453 @@
+// `issue-pr`'s workspace on this machine: a worktree of the repository's canonical checkout made by `wt add`, the edit
+// loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
+// that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
+import {
+  IssueWorkspaces,
+  LOCAL_AGENTIC_CATALOG,
+  refusalReason,
+  StageFailed,
+  stagedWriteGate,
+  WorkspaceFailed,
+  type IssueWorkspace,
+  type Manifest,
+  type StoredBlob,
+} from "@fractalboxdev/flare-dispatch-agentic";
+import { Effect, Layer } from "effect";
+import { GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
+import { appendIntent, type IntentLog } from "./intents.ts";
+import { LocalProcess, processDetail } from "./process.ts";
+
+/** The coding agent the edit loop runs. */
+export type EditLoopKind = "claude" | "codex";
+
+/** The edit loop's timeout: 45 min. */
+export const EDIT_LOOP_TIMEOUT_MS = 2_700_000;
+
+/** File tools: what the edit loop always has. */
+export const EDIT_LOOP_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] as const;
+
+/** The commands the edit loop may run where the issue's author is trusted: the repository's checks and read-only git. */
+export const EDIT_LOOP_COMMANDS = [
+  "Bash(pnpm lint*)",
+  "Bash(pnpm typecheck*)",
+  "Bash(pnpm test*)",
+  "Bash(pnpm vitest*)",
+  "Bash(pnpm spec:renumber*)",
+  "Bash(pnpm rust:check*)",
+  "Bash(cargo fmt*)",
+  "Bash(cargo check*)",
+  "Bash(cargo clippy*)",
+  "Bash(cargo test*)",
+  "Bash(git diff*)",
+  "Bash(git status*)",
+  "Bash(git log*)",
+] as const;
+
+/**
+ * The edit loop's command. Claude Code runs in print mode with edits accepted; its built-in tools are the file tools,
+ * plus `Bash` limited to the commands above only when `shell` is true; every other permission prompt is denied; it
+ * loads no MCP server and only the user's own settings, so no `.claude/` settings or hooks in the worktree run. Codex
+ * runs `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the
+ * loop does not start. Both read the prompt on stdin.
+ */
+export const editLoopCommand = (
+  kind: EditLoopKind,
+  model: string,
+  shell: boolean,
+): readonly [string, ...string[]] | null =>
+  kind === "claude"
+    ? [
+        "claude",
+        "-p",
+        "--model",
+        model,
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--tools",
+        [...EDIT_LOOP_FILE_TOOLS, ...(shell ? ["Bash"] : [])].join(","),
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-prompts",
+        "none",
+        "--allowedTools",
+        [...EDIT_LOOP_FILE_TOOLS, ...(shell ? EDIT_LOOP_COMMANDS : [])].join(" "),
+        "--disallowedTools",
+        "WebFetch WebSearch",
+        "--no-session-persistence",
+        "--output-format",
+        "json",
+      ]
+    : shell
+      ? ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]
+      : null;
+
+/** Characters of the edit loop's report an execution keeps. */
+const LOOP_REPORT_MAX = 20_000;
+
+/** The edit loop's final report: Claude Code's `result` field where its stdout is that JSON, else the stdout tail. */
+export const loopReport = (stdout: string): string => {
+  let text = stdout;
+  try {
+    const parsed = JSON.parse(stdout) as { result?: unknown };
+    if (typeof parsed.result === "string") text = parsed.result;
+  } catch {
+    // Codex prints text; its tail is the report.
+  }
+  return text.length <= LOOP_REPORT_MAX ? text : text.slice(-LOOP_REPORT_MAX);
+};
+
+/** The variables a check or the edit loop never receives: the GitHub token stays with local mode. */
+const WITHHELD = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"] as const;
+
+export const workEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const out = { ...env };
+  for (const k of WITHHELD) delete out[k];
+  return out;
+};
+
+export interface LocalWorkspaceConfig {
+  /** The repository's canonical checkout, where `wt add` runs. */
+  readonly checkout: string;
+  /** The execution's directory under the state directory; the staged write's blobs go under it. */
+  readonly executionDir: string;
+  readonly editLoop: EditLoopKind;
+  /** The model of the Claude Code edit loop. */
+  readonly editModel: string;
+  readonly env: NodeJS.ProcessEnv;
+  /** Where the `pr.propose` the staged write records goes. */
+  readonly intents: IntentLog;
+}
+
+const NUL = String.fromCharCode(0);
+const nul = (out: string) => out.split(NUL).filter((p) => p !== "");
+
+/**
+ * `IssueWorkspaces` on this machine. `open` fetches the base branch from GitHub over HTTPS with the token, then runs
+ * `wt add <name> -b <branch> origin/<base>` in the canonical checkout, so the worktree lands under the worktree root,
+ * never inside the checkout. A failed execution leaves its worktree and uncommitted edits in place; a rerun for the same
+ * issue reuses that worktree, renames its branch to the requested one, and gates against its merge-base with the base
+ * branch (FD-AGT-099). `stage` builds the staged write against the branch's base commit, runs `stagedWriteGate`
+ * with the recipe's `writeback` block as model-authored, commits the worktree on the branch only when the gate accepts,
+ * and records one `pr.propose` intent for the applier.
+ */
+export const localIssueWorkspacesLayer = (
+  config: LocalWorkspaceConfig,
+): Layer.Layer<IssueWorkspaces, never, LocalProcess | GithubApi> =>
+  Layer.effect(
+    IssueWorkspaces,
+    Effect.gen(function* () {
+      const processes = yield* LocalProcess;
+      const github = yield* GithubApi;
+      const work = workEnv(config.env);
+      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
+        processes.run("git", args, { cwd, timeoutMs: 600_000, env });
+      const gitOk = (cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
+        Effect.flatMap(git(cwd, args, env), (r) =>
+          r.exitCode === 0
+            ? Effect.succeed(r.stdout)
+            : Effect.fail(
+                new WorkspaceFailed({
+                  detail: `git ${args[0]} exited ${r.exitCode}: ${processDetail(r)}`,
+                }),
+              ),
+        );
+
+      const commonDir = (cwd: string) =>
+        Effect.map(git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), (r) =>
+          r.exitCode === 0 ? r.stdout.trim() : null,
+        );
+      /**
+       * The worktree `wt path <name>` names, where it exists and belongs to the canonical checkout's repository; null
+       * otherwise, so `wt add` makes a new one.
+       */
+      const earlierWorktree = (name: string) =>
+        Effect.gen(function* () {
+          const named = yield* processes.run("wt", ["path", name], {
+            cwd: config.checkout,
+            timeoutMs: 60_000,
+            env: work,
+          });
+          const path = named.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+          if (named.exitCode !== 0 || path === "" || !existsSync(path)) return null;
+          const [mine, theirs] = [yield* commonDir(path), yield* commonDir(config.checkout)];
+          return mine !== null && mine === theirs ? path : null;
+        });
+
+      return {
+        open: (input) =>
+          Effect.gen(function* () {
+            const base =
+              input.base ??
+              (yield* github.request("GET", `/repos/${input.repository}`).pipe(
+                Effect.map((r) =>
+                  String((r.body as { default_branch?: unknown }).default_branch ?? "main"),
+                ),
+                Effect.mapError(
+                  (e) => new WorkspaceFailed({ detail: `GET repository: ${e.status} ${e.detail}` }),
+                ),
+              ));
+            yield* gitOk(
+              config.checkout,
+              [
+                "fetch",
+                "--no-tags",
+                httpsRemote(input.repository),
+                `+refs/heads/${base}:refs/remotes/origin/${base}`,
+                ...(input.revise === undefined
+                  ? []
+                  : [`+refs/heads/${input.branch}:refs/remotes/origin/${input.branch}`]),
+              ],
+              gitTokenEnv(work, github.token),
+            );
+            const earlier = yield* earlierWorktree(input.name);
+            let dir: string;
+            let baseCommit: string;
+            let mergeBase: string;
+            if (input.revise !== undefined) {
+              const revise = input.revise;
+              const remote = (yield* gitOk(config.checkout, [
+                "rev-parse",
+                `origin/${input.branch}`,
+              ])).trim();
+              if (remote !== revise.headSha)
+                return yield* new WorkspaceFailed({
+                  detail: `the head of #${revise.pull} moved from ${revise.headSha.slice(0, 7)} to ${remote.slice(0, 7)}`,
+                });
+              // A local branch or worktree must hold the pull request's head, so the push stays fast-forward.
+              const holdsHead = (cwd: string, ref: string) =>
+                Effect.map(
+                  git(cwd, ["merge-base", "--is-ancestor", revise.headSha, ref]),
+                  (x) => x.exitCode === 0,
+                );
+              if (earlier !== null) {
+                dir = earlier;
+                const current = (yield* gitOk(dir, ["branch", "--show-current"])).trim();
+                if (current !== input.branch || !(yield* holdsHead(dir, "HEAD")))
+                  return yield* new WorkspaceFailed({
+                    detail: `the worktree ${input.name} is on ${current}, not on ${input.branch} at or after ${revise.headSha.slice(0, 7)}`,
+                  });
+              } else {
+                const local = yield* git(config.checkout, [
+                  "show-ref",
+                  "--verify",
+                  "--quiet",
+                  `refs/heads/${input.branch}`,
+                ]);
+                if (
+                  local.exitCode === 0 &&
+                  !(yield* holdsHead(config.checkout, `refs/heads/${input.branch}`))
+                )
+                  return yield* new WorkspaceFailed({
+                    detail: `the local branch ${input.branch} does not hold ${revise.headSha.slice(0, 7)}`,
+                  });
+                const added = yield* processes.run(
+                  "wt",
+                  local.exitCode === 0
+                    ? ["add", input.name, input.branch]
+                    : ["add", input.name, "-b", input.branch, `origin/${input.branch}`],
+                  { cwd: config.checkout, timeoutMs: 600_000, env: work },
+                );
+                dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+                if (added.exitCode !== 0 || dir === "")
+                  return yield* new WorkspaceFailed({
+                    detail: `wt add ${input.name} exited ${added.exitCode ?? "unstarted"}: ${processDetail(added)}`,
+                  });
+              }
+              // The staged write and its gate cover everything the push adds over the pull request's head.
+              baseCommit = revise.headSha;
+              mergeBase = (yield* gitOk(dir, [
+                "merge-base",
+                revise.headSha,
+                `origin/${base}`,
+              ])).trim();
+            } else if (earlier !== null) {
+              // A rerun continues in the worktree an earlier execution left, edits included, on the requested branch.
+              dir = earlier;
+              const current = (yield* gitOk(dir, ["branch", "--show-current"])).trim();
+              if (current !== input.branch) {
+                const taken = yield* git(dir, [
+                  "show-ref",
+                  "--verify",
+                  "--quiet",
+                  `refs/heads/${input.branch}`,
+                ]);
+                if (taken.exitCode === 0)
+                  return yield* new WorkspaceFailed({
+                    detail: `the branch ${input.branch} already exists; the worktree ${input.name} is on ${current}`,
+                  });
+                yield* gitOk(dir, ["branch", "-m", input.branch]);
+              }
+              baseCommit = (yield* gitOk(dir, ["merge-base", "HEAD", `origin/${base}`])).trim();
+              mergeBase = baseCommit;
+            } else {
+              const added = yield* processes.run(
+                "wt",
+                ["add", input.name, "-b", input.branch, `origin/${base}`],
+                { cwd: config.checkout, timeoutMs: 600_000, env: work },
+              );
+              dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+              if (added.exitCode !== 0 || dir === "")
+                return yield* new WorkspaceFailed({
+                  detail: `wt add ${input.name} exited ${added.exitCode ?? "unstarted"}: ${processDetail(added)}`,
+                });
+              baseCommit = (yield* gitOk(dir, ["rev-parse", "HEAD"])).trim();
+              mergeBase = baseCommit;
+            }
+
+            const workspace: IssueWorkspace = {
+              dir,
+              baseCommit,
+              reused: earlier !== null,
+              mergeBase,
+              edit: (prompt, options) => {
+                const argv = editLoopCommand(config.editLoop, config.editModel, options.shell);
+                if (argv === null)
+                  return Effect.as(
+                    Effect.logWarning(
+                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
+                    ),
+                    { started: false, exitCode: null },
+                  );
+                const [command, ...args] = argv;
+                return Effect.map(
+                  processes.run(command, args, {
+                    cwd: dir,
+                    timeoutMs: EDIT_LOOP_TIMEOUT_MS,
+                    stdin: prompt,
+                    env: work,
+                  }),
+                  (r) => ({ started: r.started, exitCode: r.exitCode, output: loopReport(r.stdout) }),
+                );
+              },
+              run: (command, timeoutMs) =>
+                Effect.map(
+                  processes.run("sh", ["-c", command], { cwd: dir, timeoutMs, env: work }),
+                  (r) => ({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }),
+                ),
+              diff: (from = baseCommit) =>
+                Effect.gen(function* () {
+                  // Untracked files enter the diff as intent-to-add; the staged write's commit adds them in full.
+                  yield* git(dir, ["add", "-A", "--intent-to-add"]);
+                  const r = yield* git(dir, ["diff", "--no-color", "--no-ext-diff", from, "--"]);
+                  return r.stdout;
+                }),
+              changedPaths: (from = baseCommit) =>
+                Effect.gen(function* () {
+                  const changed = yield* git(dir, [
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    from,
+                    "--",
+                  ]);
+                  const untracked = yield* git(dir, [
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                  ]);
+                  return [...new Set([...nul(changed.stdout), ...nul(untracked.stdout)])].sort();
+                }),
+              readBase: (path) =>
+                Effect.map(git(dir, ["show", `${baseCommit}:${path}`]), (r) =>
+                  r.exitCode === 0 ? r.stdout : null,
+                ),
+              read: (path) =>
+                Effect.promise(() => readFile(join(dir, path), "utf8").catch(() => null)),
+              stage: (stageInput) =>
+                Effect.gen(function* () {
+                  const stagingDir = join(config.executionDir, "staging");
+                  const { manifest } = yield* buildStagedWrite({
+                    checkout: dir,
+                    baseCommit,
+                    stagingDir,
+                    branch: input.branch,
+                    baseBranch: base,
+                    message: stageInput.message,
+                    pr: stageInput.pr,
+                  }).pipe(
+                    Effect.mapError((e) => new StageFailed({ detail: `${e.step}: ${e.detail}` })),
+                  );
+                  const writeback = LOCAL_AGENTIC_CATALOG["issue-pr"]?.declaration.writeback;
+                  if (writeback === undefined)
+                    return yield* new StageFailed({
+                      detail: "issue-pr declares no writeback block",
+                    });
+                  const blobs = yield* storedBlobs(stagingDir, manifest);
+                  const baseTexts = new Map<string, string | null>();
+                  for (const e of manifest.entries) {
+                    const shown = yield* git(dir, ["show", `${baseCommit}:${e.path}`]);
+                    baseTexts.set(
+                      e.path,
+                      shown.exitCode === 0 && !shown.stdout.includes(NUL) ? shown.stdout : null,
+                    );
+                  }
+                  const verdict = stagedWriteGate(
+                    manifest,
+                    { ...writeback, branchPrefix: input.branchPrefix },
+                    true,
+                    {
+                      blobs,
+                      baseText: (path) => baseTexts.get(path) ?? null,
+                      issuedCredentials: [github.token],
+                      githubHost: "github.com",
+                    },
+                  );
+                  if (verdict._tag === "reject")
+                    return yield* new StageFailed({ detail: refusalReason(verdict.reasons) });
+                  const commit = (args: readonly string[]) =>
+                    gitOk(dir, args).pipe(
+                      Effect.mapError((e) => new StageFailed({ detail: e.detail })),
+                    );
+                  yield* commit(["add", "-A"]);
+                  // A reused worktree whose change an earlier execution already committed has nothing new to commit.
+                  const staged = yield* git(dir, ["diff", "--cached", "--quiet"]);
+                  if (staged.exitCode !== 0)
+                    yield* commit(["commit", "--no-verify", "-q", "-m", stageInput.message]);
+                  const head = (yield* commit(["rev-parse", "HEAD"])).trim();
+                  appendIntent(config.intents, "propose", "pr.propose", {
+                    repo: repoOf(input.repository),
+                    worktree: dir,
+                    branch: input.branch,
+                    base,
+                    head,
+                    title: manifest.pr.title,
+                    body: manifest.pr.body,
+                    draft: manifest.pr.draft,
+                    labels: manifest.pr.labels,
+                    message: manifest.message,
+                    entries: manifest.entries,
+                    ...(input.revise === undefined ? {} : { pull: input.revise.pull }),
+                  });
+                  return { manifest, head };
+                }),
+            };
+            return workspace;
+          }),
+      };
+    }),
+  );
+
+const repoOf = (repository: string) => {
+  const [owner = "", name = ""] = repository.split("/");
+  return { owner, name };
+};
+
+/** The staged write's blobs as the gate reads them, from `<stagingDir>/blobs/<digest>`. */
+const storedBlobs = (stagingDir: string, manifest: Manifest) =>
+  Effect.forEach(manifest.entries, (e) =>
+    Effect.tryPromise({
+      try: async (): Promise<StoredBlob> => {
+        const bytes = await readFile(join(stagingDir, "blobs", e.digest));
+        const text = bytes.includes(0) ? null : new TextDecoder().decode(bytes);
+        return { path: e.path, digest: e.digest, size: bytes.length, text };
+      },
+      catch: (cause) => new StageFailed({ detail: `blob ${e.path}: ${String(cause)}` }),
+    }),
+  );
