@@ -432,6 +432,14 @@ export class PoolController extends MamekoControlPool<PoolEnv> {
             isolateServices(this.env) as unknown as Promise<
               Context.Context<GithubApp | InstallationDirectory>
             >,
+          // The token's permissions follow the execution's run.
+          async (executionId) =>
+            (
+              await (this.env.DB as unknown as D1Database)
+                .prepare("select run from mameko_executions where id = ?")
+                .bind(executionId)
+                .first<{ run: string }>()
+            )?.run ?? null,
         )(lease)
       : mintPoolCredential(this.env)(grant, lease);
   }

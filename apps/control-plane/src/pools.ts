@@ -262,28 +262,38 @@ export const mintedGrants = (
 /** The grant whose credential is an installation token for the lease's repository (FD-AGT-097). */
 export const GITHUB_API_READ_CREDENTIAL = "github-api-read";
 
-/** What a `github-api-read` token may read: the routes `triage-issues` and `triage-prs` call, and nothing else. */
-export const GITHUB_READ_PERMISSIONS = {
-  contents: "read",
-  issues: "read",
-  pull_requests: "read",
-  checks: "read",
-} as const;
+/**
+ * What a `github-api-read` token may read, per run: the routes that run calls and nothing else. `triage-issues` reads its
+ * open issues; `triage-prs` reads open pull requests, their check runs and reviews. A run absent here gets no token.
+ */
+export const GITHUB_READ_PERMISSIONS: Readonly<Record<string, Readonly<Record<string, "read">>>> = {
+  "triage-issues": { issues: "read" },
+  "triage-prs": { pull_requests: "read", checks: "read" },
+};
 
 /**
  * The `github-api-read` grant's credential for one launch (FD-AGT-097): an App installation token scoped to the lease's
- * repository with read permissions alone, expiring at the token's expiry or the lease's `deadline_at`, whichever is
- * sooner. GitHub refuses an unauthenticated read from the Containers' shared egress addresses once their hourly limit
- * is spent. A repository with no installation fails the mint, and so the launch.
+ * repository with the read permissions its run needs alone, expiring at the token's expiry or the lease's `deadline_at`,
+ * whichever is sooner. GitHub refuses an unauthenticated read from the Containers' shared egress addresses once their
+ * hourly limit is spent. A run with no read scope, or a repository with no installation, fails the mint, and so the
+ * launch.
  */
 export const mintGithubReadCredential =
-  (services: () => Promise<Context.Context<GithubApp | InstallationDirectory>>) =>
+  (
+    services: () => Promise<Context.Context<GithubApp | InstallationDirectory>>,
+    runOf: (executionId: string) => Promise<string | null>,
+  ) =>
   (lease: {
+    readonly executionId: string;
     readonly scopeId: string;
     readonly deadlineAt: number;
   }): Promise<{ readonly credential: string; readonly expiresAt: number }> =>
     Effect.runPromise(
       Effect.gen(function* () {
+        const run = yield* Effect.promise(() => runOf(lease.executionId));
+        const permissions = run === null ? undefined : GITHUB_READ_PERMISSIONS[run];
+        if (permissions === undefined)
+          return yield* Effect.fail(new Error(`${run ?? lease.executionId}: no GitHub read scope`));
         const context = yield* Effect.promise(services);
         return yield* Effect.gen(function* () {
           const directory = yield* InstallationDirectory;
@@ -294,7 +304,7 @@ export const mintGithubReadCredential =
           const token = yield* github.token(installation, {
             scope: {
               repositories: [lease.scopeId.slice(lease.scopeId.indexOf("/") + 1)],
-              permissions: GITHUB_READ_PERMISSIONS,
+              permissions,
             },
           });
           return {
