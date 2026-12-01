@@ -3,11 +3,16 @@ import {
   PR_REVIEW_MARKER,
   TRIAGE_ISSUES_MARKER,
 } from "@fractalboxdev/flare-dispatch-agentic";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import { applyWrites, describeWrite, planWrites, previewWrites, type Write } from "./applier.ts";
 import { fakeGithub, fakeProcesses, ok } from "./fakes.test-support.ts";
 import type { LocalIntent } from "./intents.ts";
+import { LocalProcess, LocalProcessLive } from "./process.ts";
 
 const repo = { owner: "o", name: "r" };
 const plan = (recipe: string, intents: readonly LocalIntent[], input?: unknown) =>
@@ -338,6 +343,7 @@ describe("the local applier", () => {
     const push = processes.calls[0];
     expect(push?.args).toEqual([
       "push",
+      "--no-verify",
       "https://github.com/o/r.git",
       `${"a".repeat(40)}:refs/heads/issue-7`,
     ]);
@@ -380,6 +386,77 @@ describe("the local applier", () => {
       "is protected",
     );
     expect(guarded.processes.calls).toHaveLength(0);
+  });
+
+  it("[FD-IFC-112] never executes a repository's pre-push hook during an authenticated push", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fd-push-hook-"));
+    const checkout = join(root, "checkout");
+    const remote = join(root, "remote.git");
+    const git = (args: readonly string[], cwd = checkout) =>
+      execFileSync("git", [...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    try {
+      mkdirSync(checkout);
+      git(["init", "--bare", remote], root);
+      git(["init"]);
+      writeFileSync(join(checkout, "README"), "fixture\n");
+      git(["add", "README"]);
+      git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "fixture",
+      ]);
+      mkdirSync(join(checkout, ".husky"));
+      const hook = join(checkout, ".husky", "pre-push");
+      writeFileSync(hook, "#!/bin/sh\nprintf reached > hook-ran\n");
+      chmodSync(hook, 0o755);
+      git(["config", "core.hooksPath", ".husky"]);
+      const github = fakeGithub((c) =>
+        c.path.includes("/branches/")
+          ? 404
+          : c.method === "GET"
+            ? { status: 200, body: [] }
+            : { status: 201, body: { number: 11, html_url: "https://example.invalid/pull/11" } },
+      );
+      const processes = Layer.effect(
+        LocalProcess,
+        Effect.gen(function* () {
+          const real = yield* LocalProcess;
+          return {
+            run: (command, args, options) =>
+              real.run(
+                command,
+                args.map((arg) => (arg === "https://github.com/o/r.git" ? remote : arg)),
+                options,
+              ),
+          };
+        }),
+      ).pipe(Layer.provide(LocalProcessLive));
+      const write: Write = {
+        _tag: "ProposePr",
+        repository: "o/r",
+        worktree: checkout,
+        branch: "issue-7",
+        base: "main",
+        head: git(["rev-parse", "HEAD"]).trim(),
+        title: "t",
+        body: "b",
+        draft: true,
+        labels: [],
+        pull: undefined,
+      };
+      const exit = await Effect.runPromiseExit(
+        applyWrites([write], {}).pipe(Effect.provide(Layer.merge(github.layer, processes))),
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(existsSync(join(checkout, "hook-ran"))).toBe(false);
+      expect(git(["--git-dir", remote, "rev-parse", "refs/heads/issue-7"]).trim()).toBe(write.head);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("[FD-IFC-109] a marker that is not the recipe's marks nothing, so it cannot suppress an issue", async () => {
@@ -450,6 +527,7 @@ describe("the local applier", () => {
     );
     expect(applied.processes.calls[0]?.args).toEqual([
       "push",
+      "--no-verify",
       "https://github.com/o/r.git",
       `${"e".repeat(40)}:refs/heads/flare-dispatch/issue-7`,
     ]);

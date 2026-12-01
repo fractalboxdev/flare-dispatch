@@ -629,7 +629,12 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
               // A plain push: a branch someone else moved fails here instead of being overwritten.
               const pushed = yield* processes.run(
                 "git",
-                ["push", httpsRemote(x.repository), `${x.head}:refs/heads/${x.branch}`],
+                [
+                  "push",
+                  "--no-verify",
+                  httpsRemote(x.repository),
+                  `${x.head}:refs/heads/${x.branch}`,
+                ],
                 { cwd: x.worktree, timeoutMs: 600_000, env: gitTokenEnv(env, github.token) },
               );
               if (pushed.exitCode !== 0)
