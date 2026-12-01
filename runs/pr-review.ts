@@ -247,13 +247,14 @@ const changedLintableFiles = (diff: string): readonly string[] => {
 };
 
 /**
- * The oxlint command for `files` under `repoDir`, run from `OXLINT_DIR` with
+ * The oxlint command for `files` under `repoDir`, run from an emptied `OXLINT_DIR` with
  * the run's own config. Each path is one quoted, absolute argv element after
  * `--`, so a file name can neither break out into the shell nor read as an
  * option; everything else is constant shell text.
  */
 const oxlintCommand = (repoDir: string, files: readonly string[]): string =>
   [
+    `rm -rf ${OXLINT_DIR}`,
     `mkdir -p ${OXLINT_DIR}`,
     `cd ${OXLINT_DIR}`,
     `printf '%s' '${OXLINT_CONFIG}' > ${OXLINT_CONFIG_FILE}`,
@@ -357,7 +358,11 @@ export const prReview = defineRun({
   outputs: ReviewOutput,
 
   // A PR verdict someone waits on: admitted ahead of batch work.
-  limits: { maxDurationSec: 1500, maxConcurrency: FULL_AGENTS.length, admissionClass: "interactive" },
+  limits: {
+    maxDurationSec: 1500,
+    maxConcurrency: FULL_AGENTS.length,
+    admissionClass: "interactive",
+  },
 
   // At most one review per PR per window, across BOTH dispatch paths
   // (webhook + Action). Default 60 min; override via CONFIG_KV

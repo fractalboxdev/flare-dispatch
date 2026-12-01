@@ -182,6 +182,7 @@ describe("pr-review", () => {
       expect(oxlintExec?.cwd).toBe("/tmp");
       expect(oxlintExec?.command).toBe(
         [
+          "rm -rf /tmp/pr-review-oxlint",
           "mkdir -p /tmp/pr-review-oxlint",
           "cd /tmp/pr-review-oxlint",
           "printf '%s' '{}' > /tmp/pr-review-oxlint/oxlintrc.json",
