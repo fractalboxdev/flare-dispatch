@@ -1,14 +1,17 @@
 // The `phase-gate` job (specs/verification.md FD-VER-026 to FD-VER-031):
 //
-//   node --experimental-strip-types packages/ops/scripts/phase-gate.ts --base <ref> --fetch --records <file.json>
+//   node --experimental-strip-types packages/ops/scripts/phase-gate.ts --base <ref> [--to <n>] --fetch --records <file.json>
 //   node --experimental-strip-types packages/ops/scripts/phase-gate.ts --base <ref> [--records <file.json>]
 //
-// Both exit 0 at once when `.github/phase` does not move. With `--fetch`, it reads the records of gate n from the
-// control plane the deploy workflow targets — `GET /v1/ops/phase-gate?gate=<n>` on the dispatcher hostname of the
-// `FD_OPERATOR_OVERLAY` overlay, with the Access service token in `FD_ACCESS_CLIENT_ID` and `FD_ACCESS_CLIENT_SECRET`
-// — writes them to the records file and exits non-zero when it cannot. Without it, the gate passes only when the
-// phase moves from n to n + 1 and every condition holds. The records file holds `{ measures, pageAlarms, killLines,
-// windowEnd }` from the control plane and, optionally, `nightly`; a condition with no record fails.
+// The phase moves from `.github/phase` at the base commit to `--to`, or to the working tree's `.github/phase` without
+// it: the CI job that fetches runs on a checkout of the base commit and passes the pull request's phase as `--to`, so
+// no code of the pull request runs while it holds the credentials. Both exit 0 at once when the phase does not move.
+// With `--fetch`, it reads the records of gate n from the control plane the deploy workflow targets —
+// `GET /v1/ops/phase-gate?gate=<n>` on the dispatcher hostname of the `FD_OPERATOR_OVERLAY` overlay, with the Access
+// service token in `FD_ACCESS_CLIENT_ID` and `FD_ACCESS_CLIENT_SECRET` — writes them to the records file and exits
+// non-zero when it cannot. Without it, the gate passes only when the phase moves from n to n + 1 and every condition
+// holds. The records file holds `{ measures, pageAlarms, killLines, windowEnd }` from the control plane and,
+// optionally, `nightly`; a condition with no record fails.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Effect, Exit, Schema } from "effect";
@@ -27,8 +30,13 @@ if (base === undefined) {
   console.error("--base <ref> names the pull request's base commit");
   process.exit(2);
 }
+const toArg = opts.get("to");
+if (toArg !== undefined && !/^\d+$/.test(toArg)) {
+  console.error("--to <n> names the phase the pull request moves to");
+  process.exit(2);
+}
 const from = Number((readAt(base, ".github/phase") ?? "").trim());
-const to = Number(readFileSync(join(ROOT, ".github/phase"), "utf8").trim());
+const to = Number(toArg ?? readFileSync(join(ROOT, ".github/phase"), "utf8").trim());
 if (from === to) {
   console.log(`phase-gate: .github/phase stays at ${to}; nothing to gate`);
   process.exit(0);
