@@ -63,6 +63,7 @@
 import { Effect, Schema, Match, Option, Either } from "effect";
 import {
   defineRun,
+  flattenCommand,
   step,
   sandbox,
   artifact,
@@ -201,21 +202,44 @@ const OXLINT_MAX_CHARS = 8000;
 const LINTABLE_EXT = /\.(?:m?[jt]sx?|cjs)$/;
 
 /**
- * Pull the changed (added/modified) file paths from a unified diff's
- * `+++ b/<path>` headers, keep the oxlint-lintable ones, dedupe, and cap.
- * `/dev/null` targets (deletions) are dropped.
+ * Pull the changed (added/modified) file paths from a git diff's `+++ b/<path>`
+ * headers, keep the oxlint-lintable ones, dedupe, and cap.
+ *
+ * A `+++ ` line is a header only inside a file's header block — after its
+ * `diff --git` line and before its first `@@` hunk. Inside a hunk, an added
+ * line whose content starts with `++ ` also reads `+++ …`, and is content. A
+ * content line cannot start with `diff --git` (git prefixes every content line
+ * with ` `, `+` or `-`), so that line alone opens a header block. `/dev/null`
+ * targets (deletions) and C-quoted paths (git quotes a path holding control
+ * characters, `"` or `\`) are dropped.
  */
 const changedLintableFiles = (diff: string): readonly string[] => {
   const files = new Set<string>();
+  let inHeader = false;
   for (const line of diff.split("\n")) {
-    if (!line.startsWith("+++ ")) continue;
-    const target = line.slice(4).trim();
-    if (target === "/dev/null") continue;
-    const path = target.startsWith("b/") ? target.slice(2) : target;
+    if (line.startsWith("diff --git ")) {
+      inHeader = true;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHeader = false;
+      continue;
+    }
+    if (!inHeader || !line.startsWith("+++ b/")) continue;
+    // git appends a TAB to a header whose path contains a space.
+    const path = line.slice("+++ b/".length).replace(/\t$/, "");
     if (LINTABLE_EXT.test(path)) files.add(path);
   }
   return [...files].slice(0, OXLINT_MAX_FILES);
 };
+
+/**
+ * The oxlint command for `files`. Each path is one quoted argv element after
+ * `--`, so a file name can neither break out into the shell nor read as an
+ * option; only the constant redirect is shell text.
+ */
+const oxlintCommand = (files: readonly string[]): string =>
+  `${flattenCommand(["npx", "--yes", `oxlint@${OXLINT_VERSION}`, "--", ...files])} > ${OXLINT_FILE} 2>&1`;
 
 /**
  * Wrap raw oxlint output in a labelled, capped grounding block — "" when there
@@ -658,7 +682,7 @@ const reviewBody = (input: RunInput, viewerUrl?: string) =>
         yield* sandbox.exec({
           container,
           cwd: repoDir,
-          command: `npx --yes oxlint@${OXLINT_VERSION} ${files.join(" ")} > ${OXLINT_FILE} 2>&1`,
+          command: oxlintCommand(files),
         });
         const out = yield* sandbox.readFile({ container, path: OXLINT_FILE });
         return groundingBlock(out);
