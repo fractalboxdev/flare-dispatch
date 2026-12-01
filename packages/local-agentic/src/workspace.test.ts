@@ -515,12 +515,13 @@ describe("issue-pr's local workspace", () => {
       LANG: "en_US.UTF-8",
       LC_ALL: "en_US.UTF-8",
       LC_CTYPE: "UTF-8",
-      PNPM_HOME: "/Users/op/Library/pnpm",
       NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
       COREPACK_HOME: "/Users/op/.cache/corepack",
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
       HOME: "/state/executions/e1/check-home",
       CI: "true",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
     });
   });
 
@@ -552,7 +553,13 @@ describe("issue-pr's local workspace", () => {
     const home = join(executionDir, "check-home");
     expect(r).toMatchObject({ exitCode: 0, stdout: home });
     const env = f.calls.find((c) => c.command === "sh")?.options.env ?? {};
-    expect(env).toEqual({ PATH: process.env.PATH, HOME: home, CI: "true" });
+    expect(env).toEqual({
+      PATH: process.env.PATH,
+      HOME: home,
+      CI: "true",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    });
   });
 
   it("[FD-AGT-099] reports a reuse whose requested branch already exists as that conflict", async () => {

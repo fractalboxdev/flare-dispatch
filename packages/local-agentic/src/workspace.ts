@@ -110,12 +110,11 @@ export const workEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   return out;
 };
 
-/** The operator's variables a check receives by name: the search path, temporary files, locale and package managers. */
+/** The operator's variables a check receives by name: the search path, temporary files, locale and trusted CAs. */
 const CHECK_ENV_KEYS: ReadonlySet<string> = new Set([
   "PATH",
   "TMPDIR",
   "LANG",
-  "PNPM_HOME",
   "NODE_EXTRA_CA_CERTS",
 ]);
 
@@ -127,8 +126,9 @@ const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|KEY/i;
 
 /**
  * The environment of one of the repository's checks: the allowlisted variables of the operator's environment, none
- * whose name marks a credential, with `CI=true` and `HOME` at `home`, a directory under the execution's, so no
- * configuration or credential file in the operator's home reaches the check (FD-IFC-114).
+ * whose name marks a credential, with `CI=true`, `HOME` at `home`, a directory under the execution's, and git reading
+ * no system or global configuration, so no configuration or credential file in the operator's home reaches the check.
+ * `PNPM_HOME` is not passed, so pnpm installs no global binary into the operator's (FD-IFC-114).
  */
 export const checkEnv = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv => {
   const out: NodeJS.ProcessEnv = {};
@@ -137,7 +137,13 @@ export const checkEnv = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEn
     if (CHECK_ENV_KEYS.has(key) || CHECK_ENV_PREFIXES.some((p) => key.startsWith(p)))
       out[key] = value;
   }
-  return { ...out, HOME: home, CI: "true" };
+  return {
+    ...out,
+    HOME: home,
+    CI: "true",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
 };
 
 export interface LocalWorkspaceConfig {
