@@ -8,7 +8,13 @@ import { describe, expect, it } from "vitest";
 import { fakeGithub, type ProcessCall } from "./fakes.test-support.ts";
 import { intentLog } from "./intents.ts";
 import { LocalProcess, LocalProcessLive } from "./process.ts";
-import { checkEnv, editLoopCommand, localIssueWorkspacesLayer, workEnv } from "./workspace.ts";
+import {
+  checkEnv,
+  EDIT_LOOP_COMMANDS,
+  editLoopCommand,
+  localIssueWorkspacesLayer,
+  workEnv,
+} from "./workspace.ts";
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, {
@@ -353,17 +359,58 @@ describe("issue-pr's local workspace", () => {
     );
   });
 
-  it("[FD-AGT-099] runs the edit loop with file tools, no web tool, no MCP server and only the user's settings, and keeps the GitHub token from it", () => {
+  it("[FD-AGT-112] runs an untrusted issue's edit loop restricted to the worktree, with file tools no rule widens", () => {
+    expect(editLoopCommand("claude", "m", false)).toEqual([
+      "claude",
+      "-p",
+      "--model",
+      "m",
+      "--restricted",
+      "--strict-mcp-config",
+      "--tools",
+      "Read,Edit,Write,Glob,Grep",
+      "--permission-mode",
+      "acceptEdits",
+      "--permission-prompts",
+      "none",
+      "--disallowedTools",
+      "WebFetch WebSearch",
+      "--no-session-persistence",
+      "--output-format",
+      "json",
+    ]);
+    expect(editLoopCommand("codex", "m", false)).toBeNull();
+  });
+
+  it("[FD-AGT-112] runs a trusted issue's edit loop restricted too, adding Bash held to the check commands", () => {
     const claude = editLoopCommand("claude", "claude-opus-5-5", true) ?? ([] as readonly string[]);
-    const arg = (flag: string) => claude[claude.indexOf(flag) + 1];
-    expect(claude).toContain("acceptEdits");
-    expect(claude).toContain("--strict-mcp-config");
-    expect(arg("--setting-sources")).toBe("user");
-    expect(arg("--tools")).toBe("Read,Edit,Write,Glob,Grep,Bash");
-    expect(arg("--disallowedTools")).toBe("WebFetch WebSearch");
-    expect(arg("--allowedTools")).toContain("Bash(pnpm test*)");
-    expect(arg("--allowedTools")).not.toContain("Bash(node");
+    expect(claude).toEqual([
+      "claude",
+      "-p",
+      "--model",
+      "claude-opus-5-5",
+      "--restricted",
+      "--strict-mcp-config",
+      "--tools",
+      "Read,Edit,Write,Glob,Grep,Bash",
+      "--permission-mode",
+      "acceptEdits",
+      "--permission-prompts",
+      "none",
+      "--allowedTools",
+      EDIT_LOOP_COMMANDS.join(" "),
+      "--disallowedTools",
+      "WebFetch WebSearch",
+      "--no-session-persistence",
+      "--output-format",
+      "json",
+    ]);
+    expect(claude).not.toContain("--setting-sources");
+    expect(EDIT_LOOP_COMMANDS.every((c) => c.startsWith("Bash("))).toBe(true);
     expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
+  });
+
+  it("[FD-IFC-112] keeps the GitHub token from the edit loop", () => {
     expect(workEnv({ GH_TOKEN: "x", GITHUB_TOKEN: "y", PATH: "/bin" })).toEqual({ PATH: "/bin" });
   });
 
@@ -445,13 +492,6 @@ describe("issue-pr's local workspace", () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: home });
     const env = f.calls.find((c) => c.command === "sh")?.options.env ?? {};
     expect(env).toEqual({ PATH: process.env.PATH, HOME: home, CI: "true" });
-  });
-
-  it("[FD-AGT-098] gives an edit loop without a shell file tools alone, and starts no codex loop", () => {
-    const claude = editLoopCommand("claude", "m", false) ?? ([] as readonly string[]);
-    expect(claude[claude.indexOf("--tools") + 1]).toBe("Read,Edit,Write,Glob,Grep");
-    expect(claude[claude.indexOf("--allowedTools") + 1]).not.toContain("Bash");
-    expect(editLoopCommand("codex", "m", false)).toBeNull();
   });
 
   it("[FD-AGT-099] reports a reuse whose requested branch already exists as that conflict", async () => {

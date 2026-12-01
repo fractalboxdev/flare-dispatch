@@ -48,11 +48,13 @@ export const EDIT_LOOP_COMMANDS = [
 ] as const;
 
 /**
- * The edit loop's command. Claude Code runs in print mode with edits accepted; its built-in tools are the file tools,
- * plus `Bash` limited to the commands above only when `shell` is true; every other permission prompt is denied; it
- * loads no MCP server and only the user's own settings, so no `.claude/` settings or hooks in the worktree run. Codex
- * runs `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the
- * loop does not start. Both read the prompt on stdin.
+ * The edit loop's command. Claude Code runs in print mode, restricted: it reads no user, project or local settings file,
+ * so no operator `additionalDirectories`, plugin or hook and no `.claude/` file in the worktree applies; its file tools
+ * reach the worktree alone; and it needs a person to approve a write to git or tool configuration, which print mode
+ * denies (FD-AGT-112). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
+ * `Bash` is added only with `shell`, held to the commands above. It loads no MCP server and has no web tool. Codex runs
+ * `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the loop
+ * does not start. Both read the prompt on stdin.
  */
 export const editLoopCommand = (
   kind: EditLoopKind,
@@ -65,8 +67,7 @@ export const editLoopCommand = (
         "-p",
         "--model",
         model,
-        "--setting-sources",
-        "user",
+        "--restricted",
         "--strict-mcp-config",
         "--tools",
         [...EDIT_LOOP_FILE_TOOLS, ...(shell ? ["Bash"] : [])].join(","),
@@ -74,8 +75,7 @@ export const editLoopCommand = (
         "acceptEdits",
         "--permission-prompts",
         "none",
-        "--allowedTools",
-        [...EDIT_LOOP_FILE_TOOLS, ...(shell ? EDIT_LOOP_COMMANDS : [])].join(" "),
+        ...(shell ? ["--allowedTools", EDIT_LOOP_COMMANDS.join(" ")] : []),
         "--disallowedTools",
         "WebFetch WebSearch",
         "--no-session-persistence",
