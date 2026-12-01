@@ -26,6 +26,8 @@ type Job = {
   steps?: Step[];
   uses?: string;
   permissions?: Record<string, string>;
+  secrets?: string | Record<string, string>;
+  environment?: string;
 };
 type Workflow = {
   on: Record<string, unknown>;
@@ -133,6 +135,27 @@ describe("deploy workflow", () => {
     expect(ci.on).toHaveProperty("workflow_call");
     const run = deploy.jobs["deploy"]!.steps!.find((s) => s.name === "fd deploy")!.run!;
     expect(run).toContain("packages/ops/scripts/fd-operability.ts deploy");
+  });
+
+  it("passes the CI it calls each secret by name, and runs deploy and doctor in the production environment", () => {
+    const call = deploy.jobs["ci"]!;
+    expect(call.secrets).toEqual({
+      MAMEKO_DEPLOY_KEY: "${{ secrets.MAMEKO_DEPLOY_KEY }}",
+      CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+      FD_R2_CONFORMANCE_API_TOKEN: "${{ secrets.FD_R2_CONFORMANCE_API_TOKEN }}",
+    });
+    // The called workflow declares every secret its jobs name, so none reads as unset by omission.
+    const declared = (ci.on["workflow_call"] as { secrets: Record<string, unknown> }).secrets;
+    const named = new Set(
+      [...JSON.stringify(ci.jobs).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]!),
+    );
+    expect(new Set(Object.keys(declared))).toEqual(named);
+    for (const name of Object.keys(call.secrets as Record<string, string>))
+      expect(named).toContain(name);
+    for (const job of ["deploy", "doctor"])
+      expect(deploy.jobs[job]!.environment).toBe("production");
+    expect(deploy.permissions).toEqual({});
+    expect(call.permissions).toEqual({ contents: "read" });
   });
 
   it("[FD-OPS-025] runs fd doctor every 24 h and raises drift when a check fails", () => {

@@ -13,7 +13,22 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+  # A call passes each secret by name. The phase-gate jobs run only on a pull request, so a call leaves their three
+  # credentials unset.
   workflow_call:
+    secrets:
+      MAMEKO_DEPLOY_KEY:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      FD_R2_CONFORMANCE_API_TOKEN:
+        required: false
+      FD_OPERATOR_OVERLAY:
+        required: false
+      FD_ACCESS_CLIENT_ID:
+        required: false
+      FD_ACCESS_CLIENT_SECRET:
+        required: false
 
 concurrency:
   group: v2-ci-${{ github.workflow }}-${{ github.ref }}

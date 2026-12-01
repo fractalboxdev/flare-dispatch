@@ -22,6 +22,10 @@ name: v2-deploy
 # `FD_ACCESS_CLIENT_ID`, `FD_ACCESS_CLIENT_SECRET`: a Cloudflare Access service token whose common name the overlay
 # lists among `operators`, with which `fd deploy` runs the container floor canary through the control plane's
 # `/v1/ops/floor-canary` routes on the dispatcher hostname (FD-OPS-050).
+#
+# The deploy and doctor jobs run in the `production` environment, whose protection rules decide which branches and
+# reviewers may start them. The AWS role's trust policy matches the OIDC subject such a job presents,
+# `repo:<owner>/<repo>:environment:production`.
 on:
   push:
     branches: [main]
@@ -43,11 +47,15 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/v2-ci.yml
-    secrets: inherit
+    secrets:
+      MAMEKO_DEPLOY_KEY: ${{ secrets.MAMEKO_DEPLOY_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      FD_R2_CONFORMANCE_API_TOKEN: ${{ secrets.FD_R2_CONFORMANCE_API_TOKEN }}
 
   deploy:
     needs: ci
     runs-on: ubuntu-latest
+    environment: production
     # `id-token: write` lets the job assume the AWS role through GitHub's OIDC provider.
     permissions:
       contents: read
@@ -90,6 +98,7 @@ jobs:
   doctor:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    environment: production
     # `id-token: write` lets the job assume the AWS role through GitHub's OIDC provider.
     permissions:
       contents: read
