@@ -47,7 +47,7 @@ export const AgenticDeclaration = Schema.Struct({
   writeback: Schema.optionalKey(WritebackSpec),
   /**
    * The labels the recipe may put on an issue or pull request: its staged writes' pull requests carry only these, and
-   * its `label` and `issue` intents add or remove only these (FD-GH-103, FD-GH-104). None where absent.
+   * its `label` and `issue` intents add or remove only these (FD-GH-105, FD-GH-106). None where absent.
    */
   labels: Schema.optionalKey(Schema.Array(Schema.String)),
 });

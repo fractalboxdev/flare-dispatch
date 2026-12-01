@@ -205,7 +205,7 @@ export const agenticClassRanks: Readonly<Record<string, number>> = Object.fromEn
   buildProfile("production").classes.map((c) => [c.name, c.rank]),
 );
 
-/** The labels a recipe declares (FD-GH-103, FD-GH-104); none for a run the catalogue holds no agentic entry for. */
+/** The labels a recipe declares (FD-GH-105, FD-GH-106); none for a run the catalogue holds no agentic entry for. */
 export const agenticLabels = (run: string): readonly string[] => {
   const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
   return entry?.declaration.labels ?? [];

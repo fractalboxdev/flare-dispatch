@@ -362,7 +362,7 @@ describe("pr.propose against the recipe's declaration", () => {
       parents: [parent],
     });
 
-  it("[FD-GH-103] refuses a branch the recipe does not declare, after the gate and before any write", async () => {
+  it("[FD-GH-105] refuses a branch the recipe does not declare, after the gate and before any write", async () => {
     for (const branch of [
       "flare-dispatch/improve-size",
       "flare-dispatch/spec-drift-x/y",
@@ -384,7 +384,7 @@ describe("pr.propose against the recipe's declaration", () => {
     );
   });
 
-  it("[FD-GH-103] refuses a label the recipe does not declare, and admits device-signed only on a draft", async () => {
+  it("[FD-GH-105] refuses a label the recipe does not declare, and admits device-signed only on a draft", async () => {
     for (const pr of [
       { draft: true, labels: ["spec-drift", "automerge"] },
       { draft: false, labels: ["device-signed"] },
@@ -404,7 +404,7 @@ describe("pr.propose against the recipe's declaration", () => {
     expect(repo.pulls[0]!.labels).toEqual(["device-signed"]);
   });
 
-  it("[FD-GH-103] refuses a base branch other than the declared or default one, and one that does not exist", async () => {
+  it("[FD-GH-105] refuses a base branch other than the declared or default one, and one that does not exist", async () => {
     const repo = fakeRepo();
     repo.refs.set("release", BASE_SHA);
     expect(await apply(repo, manifest({ baseBranch: "release" }))).toEqual({
@@ -423,7 +423,7 @@ describe("pr.propose against the recipe's declaration", () => {
     expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
   });
 
-  it("[FD-GH-103] refuses a base commit the base branch does not reach, and applies one it is behind", async () => {
+  it("[FD-GH-105] refuses a base commit the base branch does not reach, and applies one it is behind", async () => {
     const fork = "f".repeat(40);
     const repo = fakeRepo();
     unreachable(repo, fork);
@@ -444,7 +444,7 @@ describe("pr.propose against the recipe's declaration", () => {
     expect(moved.commits.get(moved.refs.get(SPEC_DRIFT_BRANCH)!)?.parents).toEqual([BASE_SHA]);
   });
 
-  it("[FD-GH-103] every recipe's own branch and pull-request labels pass its declaration", () => {
+  it("[FD-GH-105] every recipe's own branch and pull-request labels pass its declaration", () => {
     const own: Readonly<Record<string, { branch: string; labels: readonly string[] }>> = {
       "improve-pr": {
         branch: improveBranch({

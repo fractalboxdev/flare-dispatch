@@ -140,7 +140,7 @@ const humanCommits = (repo: Repo, base: string, head: string, appLogin: string) 
 
 /**
  * Whether the manifest's branch is the recipe's declared branch, or that branch with a `-<suffix>` of one path segment,
- * as a recipe that keeps one pull request per item names it (FD-GH-103).
+ * as a recipe that keeps one pull request per item names it (FD-GH-105).
  */
 export const branchDeclared = (branch: string, declared: string): boolean => {
   if (branch === declared) return true;
@@ -150,7 +150,7 @@ export const branchDeclared = (branch: string, declared: string): boolean => {
 
 /**
  * Whether every label is one the recipe declares, or `device-signed` on a draft, the mark the writeback gate requires
- * of a device's local writeback (FD-GH-103, FD-LOCAL-087).
+ * of a device's local writeback (FD-GH-105, FD-LOCAL-087).
  */
 export const labelsDeclared = (pr: Manifest["pr"], declared: readonly string[]): boolean =>
   pr.labels.every((l) => declared.includes(l) || (l === DEVICE_SIGNED_LABEL && pr.draft));
@@ -158,7 +158,7 @@ export const labelsDeclared = (pr: Manifest["pr"], declared: readonly string[]):
 /**
  * The refusal of a base the recipe did not name, or none: the base branch must be the recipe's declared base branch or
  * the repository's default branch, must exist, and must reach the base commit, which GitHub's compare of the commit
- * against the branch head answers `identical` or `behind` (FD-GH-103).
+ * against the branch head answers `identical` or `behind` (FD-GH-105).
  */
 const baseRefusal = (repo: Repo, manifest: Manifest, declared: string, defaultBranch: string) =>
   Effect.gen(function* () {
@@ -241,7 +241,7 @@ export const gateStagedWrite = (input: {
 /**
  * `apply` on a `pr.propose` row: decode, gate, the recipe's branch and labels, the base, then blobs, tree and commit on
  * the base commit, the branch ref, and the pull request reused or opened (FD-AGT-016, FD-AGT-018, FD-AGT-035, FD-GH-082
- * to FD-GH-084, FD-GH-103). A model-authored pull request's title and body pass through `sanitizeModelText` first
+ * to FD-GH-084, FD-GH-105). A model-authored pull request's title and body pass through `sanitizeModelText` first
  * (FD-AGT-041).
  */
 export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>

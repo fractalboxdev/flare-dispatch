@@ -316,7 +316,7 @@ const readRun = (kind: string, executionId: string) =>
       ),
   );
 
-/** Refuses a label the row's run does not declare (FD-GH-104); a row that names no label reads nothing. */
+/** Refuses a label the row's run does not declare (FD-GH-106); a row that names no label reads nothing. */
 const declaredLabels = (kind: string, ctx: Ctx, labels: readonly string[]) =>
   Effect.gen(function* () {
     if (labels.length === 0) return;
@@ -327,7 +327,7 @@ const declaredLabels = (kind: string, ctx: Ctx, labels: readonly string[]) =>
 
 /**
  * Refuses a title and body rewrite of an issue no execution of the row's run created: the issue's body must end with
- * the marker of an execution of the same run (FD-GH-104).
+ * the marker of an execution of the same run (FD-GH-106).
  */
 const ownIssue = (ctx: Ctx, number: number) =>
   Effect.gen(function* () {

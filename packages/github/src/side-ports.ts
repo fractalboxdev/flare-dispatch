@@ -117,7 +117,7 @@ export class RunRecordUnread extends Schema.TaggedError<RunRecordUnread>()("RunR
   reason: Schema.String,
 }) {}
 
-/** The run an execution ran, and the labels that run declares (FD-GH-104). */
+/** The run an execution ran, and the labels that run declares (FD-GH-106). */
 export interface ExecutionRun {
   readonly run: string;
   readonly labels: readonly string[];
@@ -139,7 +139,7 @@ export interface SideOutputSettings {
   /**
    * The run of an execution and the labels it declares, from the plane's own records, never from a payload: a `label`
    * row adds or removes only those labels, and an `issue` row rewrites only an issue an execution of the same run
-   * created (FD-GH-104). Null for an execution the plane holds no record of; a failed read fails, never answers null.
+   * created (FD-GH-106). Null for an execution the plane holds no record of; a failed read fails, never answers null.
    */
   readonly runOf: (executionId: string) => Effect.Effect<ExecutionRun | null, RunRecordUnread>;
 }

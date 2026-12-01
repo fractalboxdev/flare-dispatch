@@ -106,7 +106,7 @@ export const recordsEndpointOf = (env: ControlPlaneEnv) => {
 
 /**
  * The run of an execution, from mameko's executions row, with the labels the agentic catalogue declares for it
- * (FD-GH-104); null for an execution with no row.
+ * (FD-GH-106); null for an execution with no row.
  */
 export const executionRunOf =
   (db: ControlPlaneEnv["DB"]) =>

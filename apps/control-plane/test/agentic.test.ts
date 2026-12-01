@@ -539,7 +539,7 @@ describe("the control plane's local-store migration", () => {
 });
 
 describe("the side-output applier's execution run read", () => {
-  it("[FD-GH-104] answers an execution's run from mameko's executions row with the labels the recipe declares, and null for none", async () => {
+  it("[FD-GH-106] answers an execution's run from mameko's executions row with the labels the recipe declares, and null for none", async () => {
     const db = await migratedD1();
     await db
       .prepare(

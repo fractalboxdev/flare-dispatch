@@ -124,7 +124,7 @@ describe("the lease frame of a model-calling lease", () => {
     return fields.credentials as Readonly<Record<string, string>>;
   };
 
-  it("[FD-AGT-110] carries no per-lease token to a pool, whose outbound handler attaches its own, and the model-lease token to a device", async () => {
+  it("[FD-AGT-112] carries no per-lease token to a pool, whose outbound handler attaches its own, and the model-lease token to a device", async () => {
     expect(await lease("cloudflare")).toEqual({});
     expect(Object.keys(await lease("device"))).toEqual([MODEL_LEASE_CREDENTIAL]);
   });

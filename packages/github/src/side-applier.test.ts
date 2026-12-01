@@ -595,7 +595,7 @@ describe("labels", () => {
     expect([...w.side.labels.get(2)!]).toEqual(["a"]);
   });
 
-  it("[FD-GH-104] adds or removes only the labels the row's run declares, and refuses before any GitHub call otherwise", async () => {
+  it("[FD-GH-106] adds or removes only the labels the row's run declares, and refuses before any GitHub call otherwise", async () => {
     for (const payload of [
       { issue_number: 2, add: ["a", "safe-to-test"] },
       { issue_number: 2, remove: ["release-approved"] },
@@ -609,7 +609,7 @@ describe("labels", () => {
     }
   });
 
-  it("[FD-GH-104] refuses a label row of no execution or of one the plane has no record of, and retries an unread record", async () => {
+  it("[FD-GH-106] refuses a label row of no execution or of one the plane has no record of, and retries an unread record", async () => {
     const label = { issue_number: 2, add: ["a"] };
     for (const executionId of [null, "exec-unknown"]) {
       const w = world();
@@ -631,7 +631,7 @@ describe("issue rewrites", () => {
   const rewrite = (number: number) =>
     row("issue", { number, title: "Renamed", body: "Rewritten" }, { intentKey: "run:issue:0" });
 
-  it("[FD-GH-104] rewrites the title and body only of an issue an execution of the same run created", async () => {
+  it("[FD-GH-106] rewrites the title and body only of an issue an execution of the same run created", async () => {
     const w = world();
     w.runs.set("exec-0", { run: "triage-issues", labels: [] });
     w.runs.set("exec-other", { run: "next-steps", labels: [] });
@@ -654,7 +654,7 @@ describe("issue rewrites", () => {
     expect(w.side.calls.filter((c) => c === "updateIssue")).toHaveLength(1);
   });
 
-  it("[FD-GH-104] creates an issue only with labels the run declares", async () => {
+  it("[FD-GH-106] creates an issue only with labels the run declares", async () => {
     const w = world();
     expect(await apply(w, row("issue", { title: "t", body: "b", labels: ["automerge"] }))).toEqual({
       _tag: "refused",
