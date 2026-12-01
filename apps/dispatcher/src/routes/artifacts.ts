@@ -40,31 +40,10 @@
 
 import type { Env } from "../env";
 import { artifactKey, jsonError, streamObject } from "../r2-object";
+import { sealed } from "../sealed";
 
 /** Artifacts are immutable per execution+name — safe to cache hard. */
 const ARTIFACT_CACHE = "private, max-age=31536000, immutable";
-
-/** Listings and errors change as uploads arrive — never cached. */
-const UNCACHED = "private, no-store";
-
-/**
- * Seal a response for the dispatcher origin. An artifact holds bytes a run
- * produced from the repository under test, so the origin never runs it as one
- * of its own pages: `sandbox allow-scripts` gives an HTML artifact an opaque
- * origin with forms and same-origin access disabled, so its scripts reach
- * neither the Access cookie nor the same-origin API, while an interactive
- * report (Playwright's) still runs. `nosniff` keeps a
- * stored type from being reinterpreted as script or markup, and every response
- * is `private` so no shared cache keeps a private repository's artifact.
- */
-const sealed = (response: Response): Response => {
-  response.headers.set("content-security-policy", "sandbox allow-scripts");
-  response.headers.set("x-content-type-options", "nosniff");
-  if (!response.headers.get("cache-control")?.startsWith("private")) {
-    response.headers.set("cache-control", UNCACHED);
-  }
-  return response;
-};
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -141,7 +120,7 @@ const resolveArtifact = async (
  *   container-tar bundle's `.tar.gz`): the stable download URL.
  * - `:name/<path>` — stream one file the upload-time browse expansion stored
  *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
- *   browsable as a static site (sandboxed — its scripts do not run).
+ *   browsable as a static site; its scripts run in an opaque origin.
  * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
  *   `index.html` when it has one, else a generated directory listing.
  *
@@ -151,7 +130,7 @@ const resolveArtifact = async (
  * @param subPath    path inside the expanded bundle; `""` with
  *                   `wantsIndex: true` for the trailing-slash entrypoint.
  * @returns `200` streaming the body, or `404` if no such object — every
- *          response sealed (see `sealed`).
+ *          response sealed (sealed.ts).
  */
 export const handleArtifact = async (
   env: Env,

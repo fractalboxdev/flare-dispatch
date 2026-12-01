@@ -11,8 +11,26 @@
 // Credentials: `CLOUDFLARE_ACCOUNT_ID` (Worker var) + `CLOUDFLARE_API_TOKEN`
 // (Worker secret). Same bindings `loadSecrets` / `product-demo` use — never
 // CONFIG_KV.
+//
+// A recording holds whatever the recorded app rendered, which the repository
+// under test controls. The events are inlined as JSON with every `<`, U+2028
+// and U+2029 escaped, so no recorded text can close the `<script>` element,
+// and the page is sealed (sealed.ts) like an artifact.
 
 import type { Env } from "../env";
+import { sealed } from "../sealed";
+
+/**
+ * `value` as JSON that is safe inside an HTML `<script>` element: `<` becomes
+ * `\u003c`, so `</script>` and `<!--` cannot appear, and U+2028 / U+2029 are
+ * escaped so the text is also a valid JavaScript literal everywhere. Parsing
+ * it yields `value` unchanged.
+ */
+export const scriptSafeJson = (value: unknown): string =>
+  JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 
 /**
  * Flatten the Browser Run recording response. The live API returns
@@ -76,7 +94,11 @@ const page = (sessionId: string, eventsJson: string): string => `<!doctype html>
 </script>
 </body></html>`;
 
-export const handleReplay = async (env: Env, sessionId: string): Promise<Response> => {
+/** Handle `GET /replay/:sessionId`; every response is sealed. */
+export const handleReplay = async (env: Env, sessionId: string): Promise<Response> =>
+  sealed(await replayResponse(env, sessionId));
+
+const replayResponse = async (env: Env, sessionId: string): Promise<Response> => {
   // Defend the path segment — it goes into a Cloudflare API URL.
   if (!/^[A-Za-z0-9-]{8,64}$/.test(sessionId)) {
     return new Response("bad session id", { status: 400 });
@@ -104,11 +126,12 @@ export const handleReplay = async (env: Env, sessionId: string): Promise<Respons
     );
   }
   const events = flattenEvents(await res.json());
-  return new Response(page(sessionId, JSON.stringify(events)), {
+  return new Response(page(sessionId, scriptSafeJson(events)), {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      // The recording is immutable once finalized; cache briefly.
-      "cache-control": "public, max-age=300",
+      // The recording is immutable once finalized; cache briefly, in the
+      // viewer's browser only.
+      "cache-control": "private, max-age=300",
     },
   });
 };
