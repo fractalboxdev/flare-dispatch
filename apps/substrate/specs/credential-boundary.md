@@ -87,6 +87,7 @@ sequenceDiagram
 | GitHub installation token | Scrub | **Done.** Remotes are rewritten to their credential-free form immediately post-clone, and `.git/config`, `.git-credentials` and `.netrc` are redacted at the artifact/checkpoint capture chokepoint. A redaction that does not complete skips the backup — no capture is better than a captured token. `src/engine/git-scrub.ts`. |
 | `CLOUDFLARE_API_TOKEN` | Handler injection | **Machinery done, adoption pending.** The `cf-api` profile admits `api.cloudflare.com` scoped to one account's `/workers/` surface and attaches the token in the handler. `worker-deploy` moves off its `secrets` input when the dispatcher adopts the facade. |
 | npm token | Handler injection | **Machinery done, adoption pending.** The `js-install` profile carries an `NPM_TOKEN` descriptor for `registry.npmjs.org`, read-only. `npm publish` is a write with an artifact to hand back and stays on writeback. |
+| Registry mirror token | Handler injection | **Machinery done.** With `REGISTRY_MIRROR_URL` set, `js-install` and `py-install` attach `REGISTRY_MIRROR_TOKEN` to the mirror host, read-only ([ADR-0013](adr/0013-registry-mirror.md)). |
 | Operator secrets (Clerk keys, staging URLs, CF Access pairs) | Writeback, or descriptors | **Open.** Each is a per-run decision made as its run migrates; nothing here is generic. |
 | Model access | Metered proxy token | **Enforcement floor done, proxy pending** — see below. |
 

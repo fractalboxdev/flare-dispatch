@@ -357,6 +357,7 @@ Branch, tag or sha. Defaults to the repository's default branch.
 type GrantProfileName = 
   | "public-repo-read"
   | "js-install"
+  | "py-install"
   | "rust-install"
   | "browser-fetch"
   | "cf-api"
@@ -407,6 +408,7 @@ type SubstrateRecipe = {
   profiles?: readonly GrantProfileName[];
   targets?: readonly string[];
   enforcement?: EnforcementPosition;
+  requireRegistryMirror?: boolean;
 };
 ```
 
@@ -473,6 +475,18 @@ optional enforcement?: EnforcementPosition;
 
 Rollout position for this run's egress floor. Absent ⇒ `enforce`.
 Only reviewed consumer code sets it; no dispatch payload reaches this field.
+
+##### requireRegistryMirror?
+
+```ts
+optional requireRegistryMirror?: boolean;
+```
+
+The consumer requires its package installs to go through the substrate's
+registry mirror. With it set, a recipe that selects a registry install
+profile (`REGISTRY_INSTALL_PROFILES`) is refused when the substrate has no
+mirror configured, rather than served from the public registry. Absent ⇒
+the substrate's own configuration decides.
 
 ***
 
@@ -1639,6 +1653,19 @@ const CONTRACT_VERSION: 1 = 1;
 ```
 
 Bumped on any breaking change to an exported shape.
+
+***
+
+### REGISTRY\_INSTALL\_PROFILES
+
+```ts
+const REGISTRY_INSTALL_PROFILES: readonly GrantProfileName[];
+```
+
+The profiles that install packages from a registry — the ones a configured
+registry mirror serves instead of the public registry (the substrate's
+`REGISTRY_MIRROR_URL`). A consumer reads it to decide whether a run needs the
+mirror; it never changes what a profile means.
 
 ***
 

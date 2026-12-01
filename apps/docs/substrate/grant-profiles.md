@@ -9,12 +9,17 @@ The reason for that asymmetry is the threat model. The workload is assumed hosti
 a `build.rs`, a `conftest.py` — so nothing may depend on a model or a payload cooperating. A grant
 derived from a dispatch input is a grant an attacker steers, which defeats deny-all outright.
 
-Six names are reserved and served: `public-repo-read`, `js-install`, `rust-install`,
-`browser-fetch`, `cf-api`, `github-api-read`, each an entry in `GRANT_PROFILES`
+Seven names are reserved and served: `public-repo-read`, `js-install`, `py-install`,
+`rust-install`, `browser-fetch`, `cf-api`, `github-api-read`, each an entry in `GRANT_PROFILES`
 (`apps/substrate/src/engine/profiles.ts`). `recipeProblem` in `apps/substrate/src/facade.ts` checks
 every selection against that catalog and rejects a name it does not carry — or any profile on a
 recipe with no `repo` — with a `recipe-rejected` refusal, so a consumer gets a typed answer rather
 than silent open egress. Selected profiles compose onto `public-repo-read`; they never replace it.
+
+With `REGISTRY_MIRROR_URL` set on the substrate, the two registry install profiles
+(`REGISTRY_INSTALL_PROFILES`: `js-install`, `py-install`) admit the mirror's `/npm/` and `/pypi/`
+trees in place of the public registries, attach `REGISTRY_MIRROR_TOKEN` handler-side, and are served
+only under `enforce` ([ADR-0013](../../substrate/specs/adr/0013-registry-mirror.md)).
 
 ## What a profile is made of
 

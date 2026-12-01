@@ -143,6 +143,17 @@ describe("the recipe is what the substrate derives a grant from", () => {
     expect(f.calls.exec[0]?.command).toBe("pnpm test");
   });
 
+  it("asks for the registry mirror only when the deploy requires it", async () => {
+    const required = facade();
+    const r2 = bucket();
+    await run(exec("pnpm test"), required.api, r2.binding, { requireRegistryMirror: true });
+    expect(required.calls.exec[0]?.recipe.requireRegistryMirror).toBe(true);
+
+    const optional = facade();
+    await run(exec("pnpm test"), optional.api, r2.binding);
+    expect(optional.calls.exec[0]?.recipe).not.toHaveProperty("requireRegistryMirror");
+  });
+
   it("passes the rollout position straight through — the layer never picks one", async () => {
     const f = facade();
     const r2 = bucket();

@@ -64,6 +64,7 @@ import {
   type GuardedSandbox,
 } from "./engine/exec-fence";
 import { redactCapturedGitConfigCommand, scrubRemotesCommand } from "./engine/git-scrub";
+import { parseRegistryMirror } from "./engine/mirror";
 import { clampTailBytes, nonceLogPath, shellQuote } from "./engine/policy";
 import { resolveSubstrateSecret } from "./secrets";
 import type { Env } from "./env";
@@ -434,6 +435,9 @@ export class SubstrateSandboxBase extends Sandbox<Env> implements GuardedSandbox
           grantParamsFor(recipe.repo, this.ctx.id.toString(), {
             lfs: recipe.lfs,
             profiles: recipe.profiles,
+            // A mirrored install grant maps the mirror host, so the backstop
+            // has to name it to clear it.
+            mirror: parseRegistryMirror(this.env.REGISTRY_MIRROR_URL),
           }),
         ),
       );
@@ -476,9 +480,15 @@ export class SubstrateSandboxBase extends Sandbox<Env> implements GuardedSandbox
    * the grant binding (ADR-0003: the substrate derives the grant from the
    * recipe and its own DO id; a consumer never sees either).
    */
-  async guardedExec(input: Omit<FenceInput, "containerId">): Promise<FenceOutcome> {
+  async guardedExec(input: Omit<FenceInput, "containerId" | "mirror">): Promise<FenceOutcome> {
     try {
-      return await runFence(this, { ...input, containerId: this.ctx.id.toString() });
+      // The mirror comes from this worker's own configuration, spread last so
+      // no caller-supplied field can name one (ADR-0013).
+      return await runFence(this, {
+        ...input,
+        containerId: this.ctx.id.toString(),
+        mirror: parseRegistryMirror(this.env.REGISTRY_MIRROR_URL),
+      });
     } catch (error) {
       const refusal = revokeRefusal(error);
       if (refusal !== undefined) return { ok:false, refusal };
@@ -534,6 +544,7 @@ export class SubstrateSandboxBase extends Sandbox<Env> implements GuardedSandbox
     logPath: string;
     timeoutMs: number;
     tailBytes: number;
+    env?: Record<string, string>;
   }): Promise<ExecReceipt> {
     // Durable steps are at-least-once and `git push` is not. A retried step
     // arrives with the same key and must be recognised as the same work
@@ -568,6 +579,7 @@ export class SubstrateSandboxBase extends Sandbox<Env> implements GuardedSandbox
       logPath: string;
       timeoutMs: number;
       tailBytes: number;
+      env?: Record<string, string>;
     },
     key: string,
   ): Promise<ExecReceipt> {
@@ -593,6 +605,9 @@ export class SubstrateSandboxBase extends Sandbox<Env> implements GuardedSandbox
     const result = await this.exec(`sh ${shellQuote(scriptFile)} > ${shellQuote(logFile)} 2>&1`, {
       timeout: input.timeoutMs,
       cwd: WORKSPACE_DIR,
+      // The registry mirror's install-tool settings (`mirrorEnv`): values the
+      // substrate derived from its own configuration, never a secret.
+      ...(input.env !== undefined ? { env: input.env } : {}),
     });
 
     const { tail, truncated } = await this.readLogTail(logFile, input.tailBytes);

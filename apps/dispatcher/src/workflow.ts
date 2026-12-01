@@ -116,7 +116,13 @@ import { WRITEBACK_ARTIFACT } from "@fractalboxdev/flare-dispatch-core";
 import { lookupRun } from "./registry";
 import { contextfulReleaseCell, nativeGate } from "@fractalboxdev/flare-dispatch-runs";
 import { makeNativeGateLayer, makeNativeReleaseLayer } from "./native-release-layer";
-import { preAssertedApproval, resolveTargets, runGrant, runsOnFacade } from "./grant-catalog";
+import {
+  mirrorProblem,
+  preAssertedApproval,
+  resolveTargets,
+  runGrant,
+  runsOnFacade,
+} from "./grant-catalog";
 import { selectAdmission, selectSandboxNs } from "./sandbox-routing";
 import { nextPositionReport, type PositionReport, queuedSummary, serialQueuedSummary } from "./admission-summary";
 import {
@@ -437,6 +443,16 @@ export class RunWorkflow extends WorkflowEntrypoint<Env> {
       throw new Error(`RunWorkflow: ${targets.reason}`);
     }
 
+    // A deploy that requires the registry mirror fails an installing run here,
+    // before a container boots, when nothing downstream could keep it off the
+    // public registry (`mirrorProblem`). The substrate enforces the rest: it
+    // refuses the recipe when it has no mirror to serve it from.
+    const mirrorRequired = this.env.REGISTRY_MIRROR_REQUIRED === "on";
+    if (mirrorRequired) {
+      const problem = mirrorProblem(payload.run, grant, substrateFacade !== undefined);
+      if (problem !== undefined) throw new Error(`RunWorkflow: ${problem}`);
+    }
+
     // Route to the sandbox image the run declares (`sandboxImage: "browser"`
     // → the chromium-baked binding; default → lean). A DIFFERENT axis from
     // `limits.requiresBrowser` — see sandbox-routing.ts + define-run.ts
@@ -634,6 +650,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env> {
               ...(targets.hosts.length > 0 ? { targets: targets.hosts } : {}),
               enforcement: grant.rollout,
               ...(grant.lfs === true ? { lfs: true } : {}),
+              ...(mirrorRequired ? { requireRegistryMirror: true } : {}),
               // The `approvedBy: "run-definition"` half of ADR-0007: the Worker
               // mints an attestation for a command its reviewed definition
               // pre-asserts, and for nothing else. No dispatch input reaches it.

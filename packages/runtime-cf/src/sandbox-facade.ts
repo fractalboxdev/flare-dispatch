@@ -149,6 +149,12 @@ export type SandboxFacadeOptions = {
   readonly enforcement: EnforcementPosition;
   readonly lfs?: boolean;
   /**
+   * The deploy requires package installs to go through the substrate's
+   * registry mirror: the substrate refuses an install profile it cannot serve
+   * from one rather than reaching the public registry.
+   */
+  readonly requireRegistryMirror?: boolean;
+  /**
    * Mints the `approvedBy: "run-definition"` attestation for a command the run's
    * definition pre-asserts, or `undefined` (ADR-0007). Passed as a closure so
    * the catalog stays in the dispatcher and this layer stays run-agnostic.
@@ -181,6 +187,7 @@ export const makeSandboxFacadeLive = (opts: SandboxFacadeOptions): Layer.Layer<S
     ...(opts.targets !== undefined && opts.targets.length > 0 ? { targets: opts.targets } : {}),
     enforcement: opts.enforcement,
     ...(opts.lfs === true ? { lfs: true } : {}),
+    ...(opts.requireRegistryMirror === true ? { requireRegistryMirror: true } : {}),
   };
 
   const key = opts.executionId;

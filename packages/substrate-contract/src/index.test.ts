@@ -80,6 +80,7 @@ describe("contract shapes stay structured-clone-safe", () => {
       "profiles",
       "targets",
       "enforcement",
+      "requireRegistryMirror",
     ]);
     for (const banned of ["pool", "image", "imageClass", "class", "tier", "instanceType"])
       expect(SUBSTRATE_RECIPE_KEYS, banned).not.toContain(banned);

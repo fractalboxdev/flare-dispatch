@@ -33,6 +33,8 @@ export function resolveSubstrateSecret(env: Env, name: string): string | undefin
       ? env.CLOUDFLARE_API_TOKEN
       : name === "NPM_TOKEN"
         ? env.NPM_TOKEN
-        : undefined;
+        : name === "REGISTRY_MIRROR_TOKEN"
+          ? env.REGISTRY_MIRROR_TOKEN
+          : undefined;
   return value !== undefined && value.length > 0 ? value : undefined;
 }

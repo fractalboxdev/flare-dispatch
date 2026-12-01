@@ -57,6 +57,7 @@ import {
   resolveCredential,
   type SecretResolver,
 } from "./credentials";
+import type { RegistryMirrorSetting } from "./mirror";
 import {
   BODYLESS,
   grantPolicy,
@@ -702,6 +703,8 @@ export function grantParamsFor(
     profiles?: readonly GrantProfileName[];
     targets?: readonly string[];
     position?: EnforcementPosition;
+    mirror?: RegistryMirrorSetting;
+    requireMirror?: boolean;
   } = {},
 ): GrantParams {
   return {
@@ -711,5 +714,7 @@ export function grantParamsFor(
     profiles: opts.profiles,
     targets: opts.targets,
     position: opts.position,
+    ...(opts.mirror !== undefined ? { mirror: opts.mirror } : {}),
+    ...(opts.requireMirror === true ? { requireMirror: true } : {}),
   };
 }

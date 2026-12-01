@@ -448,5 +448,51 @@ describe("runFence — what reaches the container", () => {
     });
     expect(outcome).toMatchObject({ ok: false, refusal: { kind: "recipe-rejected" } });
     expect(calls).toHaveLength(0);
+  });});
+
+describe("runFence — the registry mirror (ADR-0013)", () => {
+  const mirror = { ok: true, origin: "https://mirror.example.test", host: "mirror.example.test" } as const;
+  const installs: SubstrateRecipe = { ...RECIPE, profiles: ["js-install"] };
+
+  it("admits the mirror and points the install tools at it, with no token in the env", async () => {
+    const { sandbox, calls, execInputs } = fakeSandbox();
+    await runFence(sandbox, { ...base, recipe: installs, mirror });
+    expect(calls).toContain("allow:mirror.example.test");
+    expect(calls).not.toContain("allow:registry.npmjs.org");
+    expect((execInputs[0] as { env?: Record<string, string> }).env).toMatchObject({
+      npm_config_registry: "https://mirror.example.test/npm/",
+      pnpm_config_registry: "https://mirror.example.test/npm/",
+    });
+  });
+
+  it("sets no env without a mirror, or for a grant that installs nothing", async () => {
+    const none = fakeSandbox();
+    await runFence(none.sandbox, { ...base, recipe: installs });
+    expect(none.execInputs[0]).not.toHaveProperty("env");
+
+    const noInstall = fakeSandbox();
+    await runFence(noInstall.sandbox, { ...base, mirror });
+    expect(noInstall.execInputs[0]).not.toHaveProperty("env");
+  });
+
+  it("refuses an install under an open posture before touching the container", async () => {
+    const { sandbox, calls } = fakeSandbox();
+    const outcome = await runFence(sandbox, {
+      ...base,
+      recipe: { ...installs, enforcement: "legacy" },
+      mirror,
+    });
+    expect(outcome).toMatchObject({ ok: false, refusal: { kind: "recipe-rejected" } });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses an install a recipe requires the mirror for, when none is configured", async () => {
+    const { sandbox, calls } = fakeSandbox();
+    const outcome = await runFence(sandbox, {
+      ...base,
+      recipe: { ...installs, requireRegistryMirror: true },
+    });
+    expect(outcome).toMatchObject({ ok: false, refusal: { kind: "recipe-rejected" } });
+    expect(calls).toHaveLength(0);
   });
 });

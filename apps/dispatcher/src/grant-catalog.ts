@@ -18,10 +18,11 @@
 // Spec: apps/substrate/specs/adr/0005-deny-all-egress-with-grant-profiles.md,
 //       apps/substrate/specs/adr/0007-approval-attestation-at-exec.md.
 
-import type {
-  ApprovalAttestation,
-  EnforcementPosition,
-  GrantProfileName,
+import {
+  REGISTRY_INSTALL_PROFILES,
+  type ApprovalAttestation,
+  type EnforcementPosition,
+  type GrantProfileName,
 } from "@fractalboxdev/flare-dispatch-substrate-contract";
 
 /**
@@ -266,6 +267,32 @@ export const runGrant = (run: string): RunGrant =>
 
 /** Whether the facade can serve this run at all — see `FacadeGap`. */
 export const runsOnFacade = (run: string): boolean => (runGrant(run).facadeGaps ?? []).length === 0;
+
+/**
+ * Why a run cannot execute when the deploy requires the registry mirror
+ * (`REGISTRY_MIRROR_REQUIRED`), or undefined when it can.
+ *
+ * Only the substrate under `enforce` can pin an install to the mirror: it alone
+ * holds the egress floor that leaves the public registries unreachable and
+ * attaches the mirror's token outside the container. The dispatcher's own
+ * containers reach the internet directly, and `legacy` / `report` admit every
+ * host, so a run that installs and lands in either place would reach the public
+ * registry. It fails before it boots instead — a run that installs nothing is
+ * unaffected wherever it runs.
+ */
+export const mirrorProblem = (
+  run: string,
+  grant: RunGrant,
+  onSubstrate: boolean,
+): string | undefined => {
+  const install = grant.profiles.find((name) => REGISTRY_INSTALL_PROFILES.includes(name));
+  if (install === undefined) return undefined;
+  if (!onSubstrate)
+    return `run ${run} selects ${install}, and the registry mirror is required, but it does not execute on the substrate`;
+  if (grant.rollout !== "enforce")
+    return `run ${run} selects ${install}, and the registry mirror is required, but its rollout is ${grant.rollout}, not enforce`;
+  return undefined;
+};
 
 /**
  * Host glob matching, the substrate's shape: anchored at both ends, `*` matches

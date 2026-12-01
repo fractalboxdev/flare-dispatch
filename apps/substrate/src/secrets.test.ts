@@ -9,6 +9,7 @@ const env = (overrides: Partial<Env> = {}): Env =>
     MODEL_PROXY_SECRET: "the-key-that-signs-model-tokens",
     CLOUDFLARE_API_TOKEN: "cf-token",
     NPM_TOKEN: "npm-token",
+    REGISTRY_MIRROR_TOKEN: "mirror-token",
     ...overrides,
   }) as unknown as Env;
 
@@ -16,6 +17,7 @@ describe("resolveSubstrateSecret", () => {
   it("resolves the injectable bindings", () => {
     expect(resolveSubstrateSecret(env(), "CLOUDFLARE_API_TOKEN")).toBe("cf-token");
     expect(resolveSubstrateSecret(env(), "NPM_TOKEN")).toBe("npm-token");
+    expect(resolveSubstrateSecret(env(), "REGISTRY_MIRROR_TOKEN")).toBe("mirror-token");
   });
 
   it("cannot reach TICKET_SECRET — a descriptor naming it resolves to nothing", () => {
