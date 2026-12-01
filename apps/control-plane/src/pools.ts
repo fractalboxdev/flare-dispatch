@@ -88,8 +88,15 @@ const CLIENT_HEADERS = [
   "user-agent",
 ];
 
-/** A git smart-HTTP client's methods; a push needs `POST` to `git-receive-pack`, which no repository grant serves. */
+/** A git smart-HTTP client's methods: `GET` for the ref advertisement and `POST` for `git-upload-pack`. */
 const GIT_METHODS = ["GET", "POST"];
+
+/**
+ * The headers a git client sends to the repository's git host: an HTTPS client's own without `authorization`. The
+ * grant attaches no credential, so a request that carries one carries the job's own, and the decision denies it; a
+ * `git-receive-pack` push leaves unauthenticated, which the git host refuses (FD-GATE-143).
+ */
+const GIT_HEADERS = CLIENT_HEADERS.filter((h) => h !== "authorization");
 
 /** The headers a job's GitHub REST client sends beside an HTTPS client's own. */
 const GITHUB_API_HEADERS = [...CLIENT_HEADERS, "x-github-api-version"];
@@ -102,8 +109,8 @@ export const CONTROL_PLANE_READ_PATHS = ["/v1/executions", "/v1/logs/"] as const
 
 /**
  * The grant catalogue each Container's outbound handler decides over (MAMEKO-ISO-021): `git-remote`, the repository's git
- * host for the checkout of the `setup` phase (FD-GATE-110); `cf-api`, the Cloudflare API under the deploy token the
- * Worker holds (FD-GATE-066); `deploy-claim`, `POST` to the dispatcher's deploy-claim route alone, where
+ * host for the checkout of the `setup` phase, with no `authorization` header (FD-GATE-110, FD-GATE-143); `cf-api`, the
+ * Cloudflare API under the deploy token the Worker holds (FD-GATE-066); `deploy-claim`, `POST` to the dispatcher's deploy-claim route alone, where
  * `worker-deploy` presents its lease's deploy-claim token (FD-GATE-067); `model-gateway`, `POST` to the dispatcher's
  * model route alone, which an agentic recipe reaches in its `agent` phase (FD-AGT-010); `control-plane-read`, `GET`
  * under the dispatcher's `/v1/executions` and `/v1/logs/` paths alone, where `ci-triage-pr` reads its repository's
@@ -127,7 +134,7 @@ export const poolGrants = (
       methods: GIT_METHODS,
       pathPrefix: "/",
       maxBodyBytes: 1024 * 1024,
-      headers: CLIENT_HEADERS,
+      headers: GIT_HEADERS,
     },
     {
       name: "github-api-read",

@@ -172,6 +172,28 @@ describe("Container pools", () => {
     expect(git.credential).toBeUndefined();
   });
 
+  it("[FD-GATE-143] git-remote attaches no credential and admits no request that carries its own authorization, so a push leaves unauthenticated or not at all", () => {
+    const setup = launchGrants(poolSettings(env(), profile), "check").setup;
+    const git = (method: string, path: string, headers: readonly string[]) =>
+      decide(
+        { scheme: "https", host: "github.com", method, path, bodyBytes: 0, headers: [...headers] },
+        setup,
+        "enforce",
+      );
+    const fetchHeaders = ["accept", "content-type", "git-protocol", "user-agent"];
+    expect(git("GET", "/acme/app.git/info/refs", fetchHeaders)).toEqual({
+      _tag: "Admit",
+      grant: "git-remote",
+      credential: undefined,
+    });
+    expect(git("POST", "/acme/app.git/git-upload-pack", fetchHeaders)._tag).toBe("Admit");
+    for (const [method, path] of [
+      ["GET", "/acme/app.git/info/refs"],
+      ["POST", "/other/repo.git/git-receive-pack"],
+    ] as const)
+      expect(git(method, path, [...fetchHeaders, "authorization"])._tag, path).toBe("Deny");
+  });
+
   it("[FD-AGT-005] [FD-AGT-094] github-api-read covers GET of GitHub's repository routes with no credential, in triage-prs' agent phase and triage-issues' setup phase alone", () => {
     const settings = poolSettings(env({ PUBLIC_ORIGIN: "https://ci.example.com/" }), profile);
     const read = launchGrants(settings, "triage-prs").agent.find(
