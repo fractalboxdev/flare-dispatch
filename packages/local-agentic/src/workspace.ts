@@ -17,7 +17,7 @@ import {
   type StoredBlob,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Layer } from "effect";
-import { GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
+import { gitEnv, GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
 import { appendIntent, type IntentLog } from "./intents.ts";
 import { LocalProcess, processDetail } from "./process.ts";
 
@@ -174,8 +174,10 @@ export const localIssueWorkspacesLayer = (
       const processes = yield* LocalProcess;
       const github = yield* GithubApi;
       const work = workEnv(config.env);
+      // Every git and wt in the worktree runs with no hook and no fsmonitor (FD-IFC-116).
+      const gitWork = gitEnv(work);
       const checkHome = join(config.executionDir, "check-home");
-      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
+      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = gitWork) =>
         processes.run("git", args, { cwd, timeoutMs: 600_000, env });
       const gitOk = (cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
         Effect.flatMap(git(cwd, args, env), (r) =>
@@ -201,7 +203,7 @@ export const localIssueWorkspacesLayer = (
           const named = yield* processes.run("wt", ["path", name], {
             cwd: config.checkout,
             timeoutMs: 60_000,
-            env: work,
+            env: gitWork,
           });
           const path = named.stdout.trim().split("\n").at(-1)?.trim() ?? "";
           if (named.exitCode !== 0 || path === "" || !existsSync(path)) return null;
@@ -281,7 +283,7 @@ export const localIssueWorkspacesLayer = (
                   local.exitCode === 0
                     ? ["add", input.name, input.branch]
                     : ["add", input.name, "-b", input.branch, `origin/${input.branch}`],
-                  { cwd: config.checkout, timeoutMs: 600_000, env: work },
+                  { cwd: config.checkout, timeoutMs: 600_000, env: gitWork },
                 );
                 dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
                 if (added.exitCode !== 0 || dir === "")
@@ -319,7 +321,7 @@ export const localIssueWorkspacesLayer = (
               const added = yield* processes.run(
                 "wt",
                 ["add", input.name, "-b", input.branch, `origin/${base}`],
-                { cwd: config.checkout, timeoutMs: 600_000, env: work },
+                { cwd: config.checkout, timeoutMs: 600_000, env: gitWork },
               );
               dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
               if (added.exitCode !== 0 || dir === "")
@@ -350,7 +352,8 @@ export const localIssueWorkspacesLayer = (
                     cwd: dir,
                     timeoutMs: EDIT_LOOP_TIMEOUT_MS,
                     stdin: prompt,
-                    env: work,
+                    // The loop's own git commands carry the same guard.
+                    env: gitWork,
                   }),
                   (r) => ({
                     started: r.started,

@@ -35,6 +35,15 @@ const planned = async (recipe: string, intents: readonly LocalIntent[], input?: 
   return exit.value;
 };
 
+/** The configuration a process's `GIT_CONFIG_*` variables set. */
+const gitConfigOf = (env: NodeJS.ProcessEnv) =>
+  Object.fromEntries(
+    Array.from({ length: Number(env["GIT_CONFIG_COUNT"] ?? 0) }, (_, i) => [
+      env[`GIT_CONFIG_KEY_${i}`],
+      env[`GIT_CONFIG_VALUE_${i}`],
+    ]),
+  );
+
 const apply = (writes: readonly Write[], github: ReturnType<typeof fakeGithub>, push = ok()) => {
   const processes = fakeProcesses(() => push);
   return Effect.runPromiseExit(
@@ -426,7 +435,7 @@ describe("the local applier", () => {
     });
   });
 
-  it("[FD-IFC-109] [FD-IFC-112] pushes the branch with the token in git's environment, never its arguments, then opens a draft pull request", async () => {
+  it("[FD-IFC-109] [FD-IFC-112] [FD-IFC-116] pushes the branch with the token in git's environment, never its arguments, with no hook, then opens a draft pull request", async () => {
     const write: Write = {
       _tag: "ProposePr",
       repository: "o/r",
@@ -460,6 +469,10 @@ describe("the local applier", () => {
     ]);
     expect(push?.args.join(" ")).not.toContain("ghp_");
     expect(push?.options.env?.["GIT_CONFIG_VALUE_0"]).toMatch(/^AUTHORIZATION: basic /);
+    expect(gitConfigOf(push?.options.env ?? {})).toMatchObject({
+      "core.hooksPath": "/dev/null",
+      "core.fsmonitor": "false",
+    });
     expect(github.calls.at(-1)).toMatchObject({
       method: "POST",
       path: "/repos/o/r/pulls",

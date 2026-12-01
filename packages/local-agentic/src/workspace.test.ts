@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IssueWorkspaces } from "@fractalboxdev/flare-dispatch-agentic";
@@ -176,6 +176,67 @@ describe("issue-pr's local workspace", () => {
     expect(git(out.ws.dir, "log", "-1", "--format=%s").trim()).toBe("fix: a");
     expect(out.staged.head).toBe(git(out.ws.dir, "rev-parse", "HEAD").trim());
     expect(log.intents).toEqual([]);
+  });
+
+  it("[FD-IFC-116] runs no hook and no fsmonitor command that the repository's git configuration names", async () => {
+    const f = fixture();
+    const marker = join(f.root, "ran");
+    const hooks = join(f.root, "hooks");
+    mkdirSync(hooks);
+    const script = (name: string) =>
+      writeFileSync(join(hooks, name), `#!/bin/sh\necho ${name} >> '${marker}'\n`, { mode: 0o755 });
+    for (const name of ["post-checkout", "pre-commit", "prepare-commit-msg", "post-commit"])
+      script(name);
+    script("fsmonitor");
+    git(f.checkout, "config", "core.hooksPath", hooks);
+    git(f.checkout, "config", "core.fsmonitor", join(hooks, "fsmonitor"));
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: intentLog(),
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const dir = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-11",
+          branch: "issue-11",
+          branchPrefix: "issue-",
+          base: "main",
+        });
+        yield* ws.edit("fix it", { shell: false });
+        yield* ws.changedPaths();
+        yield* ws.diff();
+        yield* ws.stage({
+          message: "fix: a",
+          pr: { title: "fix: a", body: "b", draft: true, labels: [] },
+          push: false,
+        });
+        return ws.dir;
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(existsSync(marker) ? readFileSync(marker, "utf8") : "").toBe("");
+    expect(git(dir, "log", "-1", "--format=%s").trim()).toBe("fix: a");
+    // The same configuration runs its fsmonitor command and its hooks for a git without the guard.
+    git(dir, "status", "--short");
+    git(
+      dir,
+      "-c",
+      "core.fsmonitor=false",
+      "commit",
+      "--allow-empty",
+      "--no-verify",
+      "-q",
+      "-m",
+      "x",
+    );
+    expect(readFileSync(marker, "utf8")).toContain("fsmonitor");
+    expect(readFileSync(marker, "utf8")).toContain("post-commit");
   });
 
   it("[FD-AGT-099] refuses a staged write the gate rejects, and commits nothing", async () => {

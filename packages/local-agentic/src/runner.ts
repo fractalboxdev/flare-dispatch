@@ -27,7 +27,7 @@ import {
   contextfulPlanningLayer,
   contextfulRetrievalLayer,
 } from "./contextful.ts";
-import { githubApiLayer, resolveToken } from "./github.ts";
+import { gitEnv, githubApiLayer, resolveToken } from "./github.ts";
 import {
   githubIssueReadLayer,
   githubRevisionReadLayer,
@@ -214,7 +214,7 @@ const reviewShellLayer = (
           ),
       };
     }),
-  ).pipe(Layer.provide(shellLayer(checkout, workEnv(env))));
+  ).pipe(Layer.provide(shellLayer(checkout, gitEnv(workEnv(env)))));
 
 /** One local execution of `config.recipe`; its journal, intents and result go under `<stateDir>/executions/<id>`. */
 export const runLocal = (config: LocalRunConfig) =>
