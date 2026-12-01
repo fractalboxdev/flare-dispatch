@@ -341,7 +341,7 @@ compute_targets() {
 # Sets $resp; breaks on 202, exits non-zero on a permanent / exhausted failure.
 
 post_with_retry() {
-  local base_backoff_ms max_attempts attempt curl_rc delay dispatcher_fp
+  local base_backoff_ms max_attempts attempt curl_rc delay
   base_backoff_ms="${FLARE_RETRY_BACKOFF_MS:-5000}"
   max_attempts=3
   attempt=0
