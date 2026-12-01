@@ -2,12 +2,14 @@
 import { RUN_CATALOG } from "@fractalboxdev/flare-dispatch-catalog";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
 import { decide } from "@fractalboxdev/mameko-egress";
-import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
+import { migratedD1 } from "@fractalboxdev/flare-dispatch-intake/testing";
+import { launchGrants, mintGrants } from "@fractalboxdev/mameko-host-cloudflare";
 import { describe, expect, it } from "vitest";
 import type { ControlPlaneEnv } from "../src/config.ts";
 import {
   launchKeysOf,
   mintedGrants,
+  mintPoolCredential,
   POOL_DECLARATIONS,
   poolSettings,
   poolsServing,
@@ -81,21 +83,62 @@ describe("Container pools", () => {
     expect(woken).toEqual([]);
   });
 
-  it("[FD-GATE-066] worker-deploy's setup grants reach the Cloudflare API only through cf-api, which attaches the deploy token the Worker holds and none without it", () => {
-    const withToken = poolSettings(
-      env({ DEPLOY_API_TOKEN: "cf-token", PUBLIC_ORIGIN: "https://ci.example.com" }),
-      profile,
-    );
+  it("[FD-GATE-066] [FD-GATE-144] worker-deploy's setup grants reach the Cloudflare API only through cf-api, whose launch credential is the deploy token where the manifest grants cf-api, empty where it does not, and none without the token", async () => {
+    const db = await migratedD1();
+    const deadlineAt = Date.now() + 3_600_000;
+    for (const [id, grants] of [
+      ["e-granted", ["cf-api"]],
+      ["e-ungranted", []],
+      ["e-unnamed", undefined],
+    ] as const)
+      await db
+        .prepare(
+          `insert into intake_records (execution_id, trigger, run, repo, sha, ref, inputs_json, class, labels_json,
+             attempt, family_root, created_at)
+           values (?, 'webhook', 'worker-deploy', 'acme/app', ?, 'refs/heads/main', ?, 'release', '[]', 1, ?, 0)`,
+        )
+        .bind(
+          id,
+          "a".repeat(40),
+          JSON.stringify({
+            repo: "https://github.com/acme/app.git",
+            sha: "a".repeat(40),
+            ref: "refs/heads/main",
+            scope: "acme/app",
+            branch: "main",
+            entry: { command: "pnpm wrangler deploy", ...(grants === undefined ? {} : { grants }) },
+          }),
+          id,
+        )
+        .run();
+    const deploy = env({
+      DB: db,
+      DEPLOY_API_TOKEN: "cf-token",
+      PUBLIC_ORIGIN: "https://ci.example.com",
+    } as Partial<ControlPlaneEnv>);
+    const withToken = poolSettings(deploy, profile);
     const grants = launchGrants(withToken, "worker-deploy");
     expect(grants.setup.map((g) => g.name)).toEqual(["git-remote", "cf-api", "deploy-claim"]);
     expect(grants.agent).toEqual([]);
-    expect(grants.setup.filter((g) => g.host === "api.cloudflare.com")).toEqual([
+    expect(withToken.mintedGrants).toEqual(["cf-api"]);
+    // The launch's grants as mameko's controller builds them, each minted grant through the controller's minter.
+    const cfApiOf = async (executionId: string) =>
+      (
+        await mintGrants(grants, withToken.mintedGrants ?? [], deadlineAt, (grant) =>
+          mintPoolCredential(deploy)(grant, { executionId, epoch: 1, deadlineAt }),
+        )
+      ).setup.filter((g) => g.host === "api.cloudflare.com");
+    expect(await cfApiOf("e-granted")).toEqual([
       expect.objectContaining({ name: "cf-api", credential: "Bearer cf-token" }),
     ]);
+    // A manifest that names no cf-api grant gets an empty credential, which replaces any the job sends.
+    for (const id of ["e-ungranted", "e-unnamed", "e-unrecorded"])
+      expect((await cfApiOf(id))[0]!.credential, id).toBe("");
+    const withoutToken = poolSettings(env(), profile);
+    expect(withoutToken.mintedGrants).toEqual([]);
     expect(
-      launchGrants(poolSettings(env(), profile), "worker-deploy").setup.find(
-        (g) => g.name === "cf-api",
-      )!.credential,
+      launchGrants(withoutToken, "worker-deploy").setup.find((g) => g.name === "cf-api")!
+        .credential,
     ).toBe(undefined);
     // A run the catalogue does not declare gets no grant.
     expect(launchGrants(withToken, "no-such-run")).toEqual({ setup: [], agent: [] });

@@ -490,6 +490,7 @@ A release job's infrastructure retries are the parent's restarts of FD-GATE-060,
 - **FD-GATE-064** · phase 0 · `V-UNIT` `V-SIM` — When a `worker-deploy` job starts in any epoch, the recipe must read the branch head before the deploy command starts.
 - **FD-GATE-065** · phase 0 · `V-UNIT` `V-SIM` — If the branch head is not the execution's commit and the manifest does not set `requireHead: false`, then the recipe must record `cancelled` with the reason `superseded: branch head moved` and run no deploy command.
 - **FD-GATE-066** · phase 0 · `V-E2E-LOCAL` `V-UNIT` — The `worker-deploy` job must reach the Cloudflare API only through the `cf-api` egress-attached grant, and the credential must not appear in the job's environment, files or logs.
+- **FD-GATE-144** · phase 0 · `V-UNIT` — The pool controller must give a `worker-deploy` launch's `cf-api` grant the deploy token as its credential only when the execution's recorded `workerDeploy` entry names `cf-api` in its `grants`; for any other launch the grant's credential must be empty, so a request under it leaves with no usable credential and the Cloudflare API refuses it.
 - **FD-GATE-067** · phase 0 · `V-UNIT` — When a `worker-deploy` deploy command has started in an epoch, the recipe must not start it again in that epoch.
 - **FD-GATE-068** · phase 0 · `V-UNIT` — The `worker-deploy` recipe must run the deploy command with a job timeout of the manifest's `timeoutSec`, default 900 s, and must set `FD_BRANCH` and `FD_BRANCH_HEAD_SHA` in the job's environment.
 

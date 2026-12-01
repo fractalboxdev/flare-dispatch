@@ -352,7 +352,7 @@ describe("the model route", () => {
       poolSettings({ ...deploy, MODEL_LEASE_SECRET: "" }, buildProfile("production")).mintedGrants,
     ).toEqual([]);
     await expect(
-      mintPoolCredential(deploy)("cf-api", {
+      mintPoolCredential(deploy)("deploy-claim", {
         executionId: EXECUTION,
         epoch: 3,
         deadlineAt: DEADLINE,

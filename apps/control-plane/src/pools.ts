@@ -6,7 +6,9 @@ import {
   DEPLOY_CLAIM_ROUTE,
   MODEL_GATEWAY_PATH,
   RUN_CATALOG,
+  WorkerDeployInput,
 } from "@fractalboxdev/flare-dispatch-catalog";
+import { d1IntakeStore, IntakeStore } from "@fractalboxdev/flare-dispatch-intake";
 import { poolAdmissionCaps, type Profile } from "@fractalboxdev/flare-dispatch-profile";
 import {
   poolPartition,
@@ -23,7 +25,7 @@ import {
   type PoolControllerSettings,
 } from "@fractalboxdev/mameko-host-cloudflare";
 import { LeaseStore } from "@fractalboxdev/mameko-ports";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { ControlPlaneEnv } from "./config.ts";
 import {
   CONTROL_PLANE_READ_CREDENTIAL,
@@ -101,6 +103,9 @@ const GIT_HEADERS = CLIENT_HEADERS.filter((h) => h !== "authorization");
 /** The headers a job's GitHub REST client sends beside an HTTPS client's own. */
 const GITHUB_API_HEADERS = [...CLIENT_HEADERS, "x-github-api-version"];
 
+/** The grant that reaches the Cloudflare API under the operator's deploy token (FD-GATE-066). */
+export const CF_API_GRANT = "cf-api";
+
 /**
  * The path prefixes of the control-plane reads a lease's token serves: the executions list, and the logs under
  * `/v1/logs/`.
@@ -108,24 +113,23 @@ const GITHUB_API_HEADERS = [...CLIENT_HEADERS, "x-github-api-version"];
 export const CONTROL_PLANE_READ_PATHS = ["/v1/executions", "/v1/logs/"] as const;
 
 /**
- * The grant catalogue each Container's outbound handler decides over (MAMEKO-ISO-021): `git-remote`, the repository's git
- * host for the checkout of the `setup` phase, with no `authorization` header (FD-GATE-110, FD-GATE-143); `cf-api`, the
- * Cloudflare API under the deploy token the Worker holds (FD-GATE-066); `deploy-claim`, `POST` to the dispatcher's deploy-claim route alone, where
- * `worker-deploy` presents its lease's deploy-claim token (FD-GATE-067); `model-gateway`, `POST` to the dispatcher's
- * model route alone, which an agentic recipe reaches in its `agent` phase (FD-AGT-010); `control-plane-read`, `GET`
- * under the dispatcher's `/v1/executions` and `/v1/logs/` paths alone, where `ci-triage-pr` reads its repository's
- * executions and their logs under its lease's control-plane read token (FD-IFC-102, FD-IFC-103), one grant per path
- * under the one name, so the controller mints one credential for both; and `github-api-read`, `GET` of
- * GitHub's repository routes with no credential, which answer a public repository's reads alone. `cf-api` carries no
- * credential on a deploy without that token, so a request under it leaves unauthenticated and the API refuses it.
- * `deploy-claim` attaches no credential. `model-gateway` and `control-plane-read` name no credential here: each is a
- * minted grant, whose credential the controller issues for each launch, the lease's model-lease token and its
- * control-plane read token (`mintedGrants`). A deploy that names no `PUBLIC_ORIGIN` has no dispatcher grant, so its
- * leases carry no deploy claim, no model route and no control-plane read either.
+ * The grant catalogue each Container's outbound handler decides over (MAMEKO-ISO-021): `git-remote`, the repository's
+ * git host for the checkout of the `setup` phase, with no `authorization` header (FD-GATE-110, FD-GATE-143); `cf-api`,
+ * the Cloudflare API, whose credential the controller mints for each launch (FD-GATE-066, FD-GATE-144); `deploy-claim`,
+ * `POST` to the dispatcher's deploy-claim route alone, where `worker-deploy` presents its lease's deploy-claim token
+ * (FD-GATE-067); `model-gateway`, `POST` to the dispatcher's model route alone, which an agentic recipe reaches in its
+ * `agent` phase (FD-AGT-010); `control-plane-read`, `GET` under the dispatcher's `/v1/executions` and `/v1/logs/` paths
+ * alone, where `ci-triage-pr` reads its repository's executions and their logs under its lease's control-plane read
+ * token (FD-IFC-102, FD-IFC-103), one grant per path under the one name, so the controller mints one credential for
+ * both; and `github-api-read`, `GET` of GitHub's repository routes with no credential, which answer a public
+ * repository's reads alone. `deploy-claim` attaches no credential. `cf-api`, `model-gateway` and `control-plane-read`
+ * name no credential here: each is a minted grant, whose credential the controller issues for each launch, the deploy
+ * token where the execution's manifest grants it, the lease's model-lease token and its control-plane read token
+ * (`mintedGrants`). `cf-api` carries no credential on a deploy without the deploy token, so a request under it leaves
+ * unauthenticated and the API refuses it. A deploy that names no `PUBLIC_ORIGIN` has no dispatcher grant, so its leases
+ * carry no deploy claim, no model route and no control-plane read either.
  */
-export const poolGrants = (
-  env: Pick<ControlPlaneEnv, "DEPLOY_API_TOKEN" | "PUBLIC_ORIGIN">,
-): readonly Grant[] => {
+export const poolGrants = (env: Pick<ControlPlaneEnv, "PUBLIC_ORIGIN">): readonly Grant[] => {
   const dispatcher = deployClaimHost(env);
   return [
     {
@@ -145,16 +149,12 @@ export const poolGrants = (
       headers: GITHUB_API_HEADERS,
     },
     {
-      name: "cf-api",
+      name: CF_API_GRANT,
       host: "api.cloudflare.com",
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
       pathPrefix: "/client/v4/",
       maxBodyBytes: 100 * 1024 * 1024,
       headers: CLIENT_HEADERS,
-      credential:
-        env.DEPLOY_API_TOKEN === undefined || env.DEPLOY_API_TOKEN === ""
-          ? undefined
-          : `Bearer ${env.DEPLOY_API_TOKEN}`,
     },
     ...(dispatcher === undefined
       ? []
@@ -232,8 +232,9 @@ export const RUN_GRANTS: PoolControllerSettings["runGrants"] = Object.fromEntrie
 
 /**
  * The grants whose credential the controller mints for each launch (MAMEKO-ISO-052, MAMEKO-HOST-050), each on a deploy
- * with its dispatcher grant and its secret: `model-gateway`, whose credential is the lease's model-lease token, and
- * `control-plane-read`, whose credential is the lease's control-plane read token.
+ * with its grant and its secret: `cf-api`, whose credential is the deploy token where the execution's manifest grants
+ * it; `model-gateway`, whose credential is the lease's model-lease token; and `control-plane-read`, whose credential is
+ * the lease's control-plane read token.
  */
 export const mintedGrants = (
   env: Pick<
@@ -244,6 +245,7 @@ export const mintedGrants = (
   const granted = new Set(poolGrants(env).map((g) => g.name));
   const held = (secret: string | undefined) => secret !== undefined && secret !== "";
   return [
+    ...(granted.has(CF_API_GRANT) && held(env.DEPLOY_API_TOKEN) ? [CF_API_GRANT] : []),
     ...(granted.has(MODEL_LEASE_CREDENTIAL) && held(env.MODEL_LEASE_SECRET)
       ? [MODEL_LEASE_CREDENTIAL]
       : []),
@@ -253,13 +255,45 @@ export const mintedGrants = (
   ];
 };
 
+const decodeWorkerDeploy = Schema.decodeUnknownOption(WorkerDeployInput);
+
 /**
- * The credential the controller mints for one launch's grant (MAMEKO-HOST-050), as a bearer credential expiring at the
- * lease's `deadline_at`: the `model-gateway` grant's model-lease token and the `control-plane-read` grant's read token.
- * `mintedGrants` names no other grant, so any other is refused.
+ * The `cf-api` grant's credential for one launch: the deploy token as a bearer credential where the execution's
+ * recorded `workerDeploy` entry names `cf-api` among its `grants`, and otherwise an empty credential, which replaces
+ * any `authorization` the job sends, so the request leaves unauthenticated and the API refuses it (FD-GATE-144). A
+ * record that cannot be read fails the mint, and with it the launch.
+ */
+const mintDeployApiCredential = (
+  env: Pick<ControlPlaneEnv, "DB" | "DEPLOY_API_TOKEN">,
+  lease: { readonly executionId: string; readonly deadlineAt: number },
+): Promise<{ readonly credential: string; readonly expiresAt: number }> =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const record = yield* (yield* IntakeStore).get(lease.executionId);
+      const granted = Option.match(decodeWorkerDeploy(record?.inputs), {
+        onNone: () => false,
+        onSome: (input) => (input.entry.grants ?? []).includes(CF_API_GRANT),
+      });
+      const token = env.DEPLOY_API_TOKEN ?? "";
+      return {
+        credential: granted && token !== "" ? `Bearer ${token}` : "",
+        expiresAt: lease.deadlineAt,
+      };
+    }).pipe(Effect.provide(d1IntakeStore(env.DB))),
+  );
+
+/**
+ * The credential the controller mints for one launch's grant (MAMEKO-HOST-050), expiring at the lease's `deadline_at`:
+ * the `cf-api` grant's deploy token where the manifest grants it, the `model-gateway` grant's model-lease token and the
+ * `control-plane-read` grant's read token. `mintedGrants` names no other grant, so any other is refused.
  */
 export const mintPoolCredential =
-  (env: Pick<ControlPlaneEnv, "MODEL_LEASE_SECRET" | "CONTROL_PLANE_READ_SECRET">) =>
+  (
+    env: Pick<
+      ControlPlaneEnv,
+      "DB" | "DEPLOY_API_TOKEN" | "MODEL_LEASE_SECRET" | "CONTROL_PLANE_READ_SECRET"
+    >,
+  ) =>
   (
     grant: string,
     lease: { readonly executionId: string; readonly epoch: number; readonly deadlineAt: number },
@@ -269,11 +303,13 @@ export const mintPoolCredential =
       epoch: lease.epoch,
       expiresAt: lease.deadlineAt,
     };
-    return grant === MODEL_LEASE_CREDENTIAL
-      ? mintModelLeaseCredential(env, scope)
-      : grant === CONTROL_PLANE_READ_CREDENTIAL
-        ? mintControlPlaneReadCredential(env, scope)
-        : Promise.reject(new Error(`grant ${grant}: no credential minter is bound`));
+    return grant === CF_API_GRANT
+      ? mintDeployApiCredential(env, lease)
+      : grant === MODEL_LEASE_CREDENTIAL
+        ? mintModelLeaseCredential(env, scope)
+        : grant === CONTROL_PLANE_READ_CREDENTIAL
+          ? mintControlPlaneReadCredential(env, scope)
+          : Promise.reject(new Error(`grant ${grant}: no credential minter is bound`));
   };
 
 /**
