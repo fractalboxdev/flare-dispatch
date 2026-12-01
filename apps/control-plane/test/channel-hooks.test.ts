@@ -2,7 +2,8 @@
 // launch-bound socket, and the lease frame a pool's lease receives.
 import { logObjectName, memoryLedgers } from "@fractalboxdev/flare-dispatch-cache";
 import { migratedD1 } from "@fractalboxdev/flare-dispatch-intake/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { inLaunchScope } from "../src/cache.ts";
 import type { ControlPlaneEnv } from "../src/config.ts";
 import { channelHooks } from "../src/durable-objects.ts";
 import { MODEL_LEASE_CREDENTIAL } from "../src/model-gateway.ts";
@@ -111,6 +112,61 @@ describe("an exec.presign on a launch-bound socket", () => {
     expect(answer.ref).toBe("p1");
     expect(answer.urls.map((u) => u.key)).toEqual([key]);
     expect(new URL(answer.urls[0]!.url).searchParams.has("X-Amz-Signature")).toBe(true);
+  });
+});
+
+describe("a frame after mameko's channel on a launch-bound socket", () => {
+  const result = (executionId: string) =>
+    JSON.stringify({
+      type: "exec.result",
+      id: "r1",
+      execution_id: executionId,
+      epoch: 1,
+      result_id: `${executionId}:1`,
+      outcome: { status: "success" },
+      usage: {},
+      artifacts: [],
+    });
+
+  it("[FD-CACHE-092] MAMEKO-PROTO-016 names only the socket's own lease to stay in scope", () => {
+    const bound = { executorId: "lean", launch: { executionId: "e-own", epoch: 1 } };
+    expect(inLaunchScope(bound, result("e-own"))).toBe(true);
+    expect(inLaunchScope(bound, result("e-other"))).toBe(false);
+    expect(inLaunchScope(bound, "not json")).toBe(false);
+    expect(inLaunchScope(bound, JSON.stringify({ type: "capacity.renew", id: "c" }))).toBe(false);
+    // A socket with no launch credential is scoped by mameko's channel alone.
+    expect(inLaunchScope({ executorId: "mac-1" }, result("e-other"))).toBe(true);
+  });
+
+  it("[FD-CACHE-092] gets no cloud-builder statement for a result that names another lease", async () => {
+    const env = await plane(
+      [
+        { id: "e-own", run: "check", className: "required" },
+        { id: "e-other", run: "check", className: "required" },
+      ],
+      { id: "lean", kind: "cloudflare" },
+    );
+    // The bindings the statement hook reads: none for a frame it does not act on.
+    const read: string[] = [];
+    const watched = new Proxy(env, {
+      get: (target, key, receiver) => {
+        read.push(String(key));
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const hooks = channelHooks(watched);
+    const intruder = socket("lean", { executionId: "e-own", epoch: 1 });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      read.length = 0;
+      await hooks.afterFrame(intruder.ws, result("e-other"));
+      expect(read).toEqual([]);
+      // The socket's own result reaches the statement hook, which reads the bindings to find the placement row.
+      await hooks.afterFrame(intruder.ws, result("e-own"));
+      expect(read).not.toEqual([]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

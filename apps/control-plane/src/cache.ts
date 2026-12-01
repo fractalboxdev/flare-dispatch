@@ -260,6 +260,27 @@ export interface PresignSocket {
 }
 
 /**
+ * Whether a frame stays inside its socket's launch scope: on a socket opened with a launch credential, an `exec.*` frame
+ * whose every named lease is the credential's own (MAMEKO-PROTO-016); on any other socket, every frame. A frame that
+ * is not a JSON object with a `type` is outside a launch-bound socket's scope.
+ */
+export const inLaunchScope = (socket: PresignSocket, message: string | ArrayBuffer): boolean => {
+  if (socket.launch === undefined) return true;
+  const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+  try {
+    const frame: unknown = JSON.parse(text);
+    return (
+      frame !== null &&
+      typeof frame === "object" &&
+      typeof (frame as { type?: unknown }).type === "string" &&
+      launchScopeAllows(socket.launch, frame as { type: string } & Record<string, unknown>)
+    );
+  } catch {
+    return false;
+  }
+};
+
+/**
  * The channel's answer to an `exec.presign` whose objects are all cache objects under an entry's writer prefix or log
  * segments, the names a lease's `cache_prefix` and `log_prefix` cover; null for any other frame, which mameko's channel
  * answers. FlareDispatch's presign policy decides each object (FD-CACHE-049 to FD-CACHE-055) and the object-store

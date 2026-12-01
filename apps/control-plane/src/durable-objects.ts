@@ -38,7 +38,7 @@ import { Context, Effect, Match } from "effect";
 import { guardLease } from "./agentic.ts";
 import { isolateServices, presignerLayer } from "./composition.ts";
 import { controlPoolRuns } from "./control-pool.ts";
-import { leaseCache, presignOnFrame, type PresignSocket } from "./cache.ts";
+import { inLaunchScope, leaseCache, presignOnFrame, type PresignSocket } from "./cache.ts";
 import { leaseCacheAt } from "./cache-execution.ts";
 import { leaseCloudValues, withCloudLease } from "./cloud-lease.ts";
 import { leaseReadCredentials } from "./control-plane-read.ts";
@@ -125,10 +125,13 @@ export const channelHooks = (bindings: ControlPlaneEnv) => ({
   /**
    * An `exec.result` that the accept compare-and-set accepted from a cloud executor gets its cloud-builder statement,
    * signed with the provenance key and queued for the transparency log (FD-PROV-008, FD-PROV-009); the placement row,
-   * not the frame, decides whether it was accepted.
+   * not the frame, decides whether it was accepted. A launch-bound socket's frame that names another lease gets none
+   * (FD-CACHE-092).
    */
   afterFrame: async (ws: unknown, message: string | ArrayBuffer) => {
-    await cloudStatementOnFrame(bindings, ws as ChannelSocket, message, Date.now());
+    const socket = ws as ChannelSocket;
+    if (!inLaunchScope(socket.deserializeAttachment() as PresignSocket, message)) return;
+    await cloudStatementOnFrame(bindings, socket, message, Date.now());
   },
 
   /**
