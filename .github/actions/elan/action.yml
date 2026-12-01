@@ -1,0 +1,22 @@
+name: elan
+description: Installs elan from a pinned release archive checked against its SHA-256, with the toolchain formal/lean-toolchain pins.
+runs:
+  using: composite
+  steps:
+    # The release archive elan-init.sh would fetch, at a pinned release rather than the latest one: the job runs the
+    # installer only after the archive matches the checksum committed here. The step adds one fixed directory to
+    # GITHUB_PATH, so no input reaches the environment file.
+    - name: Install elan with the pinned toolchain
+      shell: bash
+      env:
+        ELAN_VERSION: v4.4.0
+        ELAN_SHA256: 0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2
+      run: | # zizmor: ignore[github-env]
+        archive="$RUNNER_TEMP/elan-x86_64-unknown-linux-gnu.tar.gz"
+        curl -fsSL -o "$archive" \
+          "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
+        echo "${ELAN_SHA256}  $archive" | sha256sum -c -
+        tar -xzf "$archive" -C "$RUNNER_TEMP" elan-init
+        "$RUNNER_TEMP/elan-init" -y --default-toolchain "$(cat formal/lean-toolchain)"
+        rm -f "$archive" "$RUNNER_TEMP/elan-init"
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"

@@ -28,11 +28,7 @@ jobs:
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
-      - name: Install elan with the pinned toolchain
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain "$(cat formal/lean-toolchain)"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/elan
       - run: (cd formal && lake build)
       - name: diff, 1,000,000 traces
         run: $STRIP_TYPES packages/ops/scripts/harness.ts diff --traces 1000000 --emit "$RUNNER_TEMP/regression.jsonl"
