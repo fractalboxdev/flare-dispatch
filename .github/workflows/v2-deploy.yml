@@ -24,8 +24,10 @@ name: v2-deploy
 # `/v1/ops/floor-canary` routes on the dispatcher hostname (FD-OPS-050).
 #
 # The deploy and doctor jobs run in the `production` environment, whose protection rules decide which branches and
-# reviewers may start them. The AWS role's trust policy matches the OIDC subject such a job presents,
-# `repo:<owner>/<repo>:environment:production`.
+# reviewers may start them. A manual dispatch runs from any branch, so the environment's deployment-branch policy is
+# what limits a dispatched deploy to the default branch. A job in the environment presents the OIDC subject
+# `repo:<owner>/<repo>:environment:production`; the AWS role's trust policy names that subject before
+# `FD_AWS_ROLE_ARN` is set.
 on:
   push:
     branches: [main]
