@@ -131,7 +131,9 @@ export const fakeGitLayer = (
     openPull: (_r, head) =>
       record("openPull", () => {
         const p = repo.pulls.find((x) => x.head === head && x.open);
-        return p === undefined ? null : { number: p.number, url: p.url, head: p.head };
+        return p === undefined
+          ? null
+          : { number: p.number, url: p.url, head: p.head, base: p.base };
       }),
     createPull: (_r, input) =>
       record("createPull", () => {

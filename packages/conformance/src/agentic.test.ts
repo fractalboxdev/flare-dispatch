@@ -271,7 +271,7 @@ const fakeGithub = (repos: Readonly<Record<string, { base: string; openPull?: nu
         "openPull",
         number === undefined
           ? null
-          : { number, url: `https://github.com/${key(r)}/pull/${number}`, head },
+          : { number, url: `https://github.com/${key(r)}/pull/${number}`, head, base: "main" },
       );
     },
     createPull: (r, input) =>

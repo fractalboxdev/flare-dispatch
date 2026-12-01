@@ -249,10 +249,12 @@ export const runScenario = async (seed: number): Promise<Observation> => {
         ),
       modelCalls: () => Effect.succeed(true),
       issuedCredentials: () => Effect.succeed([]),
+      runOf: () => Effect.succeed(RUN),
     });
     const git = fakeGitLayer(repo);
     const config = {
-      writebackFor: (run: string) => (run === RUN ? { writeback, declaresModel: true, labels: ["spec-drift"] } : undefined),
+      writebackFor: (run: string) =>
+        run === RUN ? { writeback, declaresModel: true, labels: ["spec-drift"] } : undefined,
       appLogin: "flare-dispatch[bot]",
     };
     const services = Layer.merge(git, records);

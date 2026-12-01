@@ -89,6 +89,7 @@ const unreadRecords = Layer.succeed(WritebackRecords, {
   modelCalls: () => Effect.fail(new StagedWriteReadFailed({ source: "gateway", detail: "unread" })),
   issuedCredentials: () =>
     Effect.fail(new StagedWriteReadFailed({ source: "credentials", detail: "unread" })),
+  runOf: () => Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "unread" })),
 });
 
 const applierWith = (seen: string[]) =>

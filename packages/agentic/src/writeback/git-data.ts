@@ -93,7 +93,11 @@ export class GitData extends Context.Service<
       branch: string,
       sha: string,
     ) => Effect.Effect<void, GitDataError>;
-    readonly openPull: (repo: Repo, head: string) => Effect.Effect<PullRef | null, GitDataError>;
+    /** The open pull request whose head is the branch, with the branch it targets; null when none is open. */
+    readonly openPull: (
+      repo: Repo,
+      head: string,
+    ) => Effect.Effect<(PullRef & { readonly base: string }) | null, GitDataError>;
     readonly createPull: (
       repo: Repo,
       input: {
@@ -309,7 +313,9 @@ export const gitDataLayer = (options: GitDataOptions): Layer.Layer<GitData> => {
     openPull: (repo, head) =>
       Effect.map(
         must(
-          call<{ number: number; html_url: string; head: { ref: string } }[]>(
+          call<
+            { number: number; html_url: string; head: { ref: string }; base: { ref: string } }[]
+          >(
             repo,
             "pulls",
             "GET",
@@ -319,7 +325,9 @@ export const gitDataLayer = (options: GitDataOptions): Layer.Layer<GitData> => {
         ),
         (pulls) => {
           const p = pulls[0];
-          return p === undefined ? null : { number: p.number, url: p.html_url, head: p.head.ref };
+          return p === undefined
+            ? null
+            : { number: p.number, url: p.html_url, head: p.head.ref, base: p.base.ref };
         },
       ),
     createPull: (repo, input) =>

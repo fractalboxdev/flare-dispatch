@@ -85,6 +85,8 @@ export class WritebackRecords extends Context.Service<
     readonly issuedCredentials: (
       executionId: string,
     ) => Effect.Effect<readonly string[], StagedWriteReadFailed>;
+    /** The run of the execution, from the control plane's executions row; null for an execution with no row. */
+    readonly runOf: (executionId: string) => Effect.Effect<string | null, StagedWriteReadFailed>;
   }
 >()("@fractalboxdev/flare-dispatch-agentic/WritebackRecords") {}
 
@@ -371,7 +373,8 @@ export const lookupPrPropose = (row: IntentRow) =>
 export const PrClosePayload = Schema.Struct({
   repo: RepoRef,
   branch: Schema.String,
-  base: Schema.String,
+  /** Not read: the applier takes the base from the pull request it closes. */
+  base: Schema.optionalKey(Schema.String),
   /** The pull request to close; when the branch's open pull request is another one, it stays open. */
   pull: Schema.optionalKey(Schema.Number),
 });
@@ -379,34 +382,54 @@ export const PrClosePayload = Schema.Struct({
 const decodeClose = Schema.decodeUnknownExit(PrClosePayload);
 
 /**
- * `apply` on a `pr.close` row: closes the open pull request only when its head branch is under `flare-dispatch/` and
- * carries no commit whose author is not the App (FD-GH-087). A row that names a pull request closes that one alone: a
- * branch with no open pull request, or whose open one is another, is left as it is.
+ * `apply` on a `pr.close` row: closes the open pull request only when its head branch is the row's recipe's declared
+ * branch, or that branch with one `-<suffix>` segment, under `flare-dispatch/`, and carries no commit since the pull
+ * request's own base whose author is not the App (FD-GH-087, FD-GH-107). The run comes from the control plane's
+ * executions row, never from the payload. A row that names a pull request closes that one alone: a branch with no open
+ * pull request, or whose open one is another, is left as it is.
  */
-export const applyPrClose = (config: Pick<ApplierConfig, "appLogin">) => (row: IntentRow) =>
-  Effect.gen(function* () {
-    const decoded = decodeClose(row.payload);
-    if (Exit.isFailure(decoded))
-      return { _tag: "refused", reason: "writeback: payload-invalid" } satisfies ApplyAnswer;
-    const { repo: r, branch, base, pull: named } = decoded.value;
-    const repo: Repo = { scopeId: row.scopeId, owner: r.owner, name: r.name };
-    const git = yield* GitData;
-    if (!branch.startsWith(BRANCH_PREFIX))
-      return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
-    const pull = yield* git.openPull(repo, branch);
-    if (pull === null || (named !== undefined && pull.number !== named))
-      return { _tag: "applied", externalRef: `closed:${branch}` } satisfies ApplyAnswer;
-    const head = yield* git.refSha(repo, branch);
-    const baseSha = yield* git.refSha(repo, base);
-    if (
-      head !== null &&
-      baseSha !== null &&
-      (yield* humanCommits(repo, baseSha, head, config.appLogin))
-    )
-      return { _tag: "refused", reason: "writeback: human-commits-present" } satisfies ApplyAnswer;
-    yield* git.closePull(repo, pull.number);
-    return { _tag: "applied", externalRef: pull.url } satisfies ApplyAnswer;
-  }).pipe(Effect.catchTag("GitDataError", (e) => Effect.succeed(fromGitError(e))));
+export const applyPrClose =
+  (config: Pick<ApplierConfig, "appLogin" | "writebackFor">) => (row: IntentRow) =>
+    Effect.gen(function* () {
+      const decoded = decodeClose(row.payload);
+      if (Exit.isFailure(decoded))
+        return { _tag: "refused", reason: "writeback: payload-invalid" } satisfies ApplyAnswer;
+      const { repo: r, branch, pull: named } = decoded.value;
+      const repo: Repo = { scopeId: row.scopeId, owner: r.owner, name: r.name };
+      const git = yield* GitData;
+      if (!branch.startsWith(BRANCH_PREFIX))
+        return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+      const records = yield* WritebackRecords;
+      const run = row.executionId === null ? null : yield* records.runOf(row.executionId);
+      const declaration = run === null ? undefined : config.writebackFor(run);
+      if (declaration === undefined)
+        return { _tag: "refused", reason: "writeback: no-writeback-block" } satisfies ApplyAnswer;
+      if (!branchDeclared(branch, declaration.writeback.branch))
+        return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+      const pull = yield* git.openPull(repo, branch);
+      if (pull === null || (named !== undefined && pull.number !== named))
+        return { _tag: "applied", externalRef: `closed:${branch}` } satisfies ApplyAnswer;
+      const head = yield* git.refSha(repo, branch);
+      const baseSha = yield* git.refSha(repo, pull.base);
+      if (baseSha === null)
+        return { _tag: "refused", reason: "writeback: base-invalid" } satisfies ApplyAnswer;
+      if (head !== null && (yield* humanCommits(repo, baseSha, head, config.appLogin)))
+        return {
+          _tag: "refused",
+          reason: "writeback: human-commits-present",
+        } satisfies ApplyAnswer;
+      yield* git.closePull(repo, pull.number);
+      return { _tag: "applied", externalRef: pull.url } satisfies ApplyAnswer;
+    }).pipe(
+      Effect.catchTags({
+        GitDataError: (e) => Effect.succeed(fromGitError(e)),
+        StagedWriteReadFailed: (e) =>
+          Effect.succeed({
+            _tag: "retryable",
+            reason: `writeback: read ${e.source}`,
+          } satisfies ApplyAnswer),
+      }),
+    );
 
 /** A refusal's reasons as the execution's dashboard page lists them (FD-AGT-018, FD-AGT-038). */
 export const refusalView = (

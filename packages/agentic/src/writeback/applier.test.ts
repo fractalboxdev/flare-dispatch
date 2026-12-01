@@ -72,7 +72,13 @@ const row = (m: Manifest): IntentRow => ({
 });
 
 const recordsLayer = (
-  opts: { blobs?: Record<string, string>; modelCalls?: boolean; fail?: boolean } = {},
+  opts: {
+    blobs?: Record<string, string>;
+    modelCalls?: boolean;
+    fail?: boolean;
+    /** The run the executions row records; null for no row, `fail` for a failed read. */
+    run?: string | null | "fail";
+  } = {},
 ) =>
   Layer.succeed(WritebackRecords, {
     blobs: (_x, entries) =>
@@ -88,6 +94,10 @@ const recordsLayer = (
           ),
     modelCalls: () => Effect.succeed(opts.modelCalls ?? false),
     issuedCredentials: () => Effect.succeed([]),
+    runOf: () =>
+      opts.run === "fail"
+        ? Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "down" }))
+        : Effect.succeed(opts.run === undefined ? "spec-drift-pr" : opts.run),
   });
 
 const config = {
@@ -486,10 +496,20 @@ describe("pr.close", () => {
       ...(pull === undefined ? {} : { pull }),
     },
   });
-  const close = (repo: FakeRepo, branch: string, pull?: number) =>
-    Effect.runPromise(
-      applyPrClose(config)(closeRow(branch, pull)).pipe(Effect.provide(fakeGitLayer(repo))),
+  const close = (
+    repo: FakeRepo,
+    branch: string,
+    pull?: number,
+    records = recordsLayer(),
+    base = "main",
+  ) => {
+    const r = closeRow(branch, pull);
+    return Effect.runPromise(
+      applyPrClose(config)({ ...r, payload: { ...(r.payload as object), base } }).pipe(
+        Effect.provide(Layer.merge(fakeGitLayer(repo), records)),
+      ),
     );
+  };
 
   it("[FD-AGT-088] a close that names a pull request closes that one, and leaves another open on the branch", async () => {
     const repo = fakeRepo();
@@ -529,5 +549,54 @@ describe("pr.close", () => {
       _tag: "refused",
       reason: "writeback: branch-invalid",
     });
+  });
+
+  it("[FD-GH-107] closes only the row's recipe's own branch, read from the executions row, and leaves another open", async () => {
+    const repo = fakeRepo();
+    repo.pulls.push({
+      number: 7,
+      url: "https://github.com/o/r/pull/7",
+      head: "flare-dispatch/ci-triage",
+      base: "main",
+      title: "t",
+      body: "b",
+      draft: true,
+      open: true,
+      labels: [],
+    });
+    expect(await close(repo, "flare-dispatch/ci-triage")).toEqual({
+      _tag: "refused",
+      reason: "writeback: branch-invalid",
+    });
+    expect(
+      await close(repo, "flare-dispatch/ci-triage", undefined, recordsLayer({ run: null })),
+    ).toEqual({
+      _tag: "refused",
+      reason: "writeback: no-writeback-block",
+    });
+    expect(
+      await close(repo, "flare-dispatch/ci-triage", undefined, recordsLayer({ run: "fail" })),
+    ).toEqual({ _tag: "retryable", reason: "writeback: read executions" });
+    expect(repo.pulls[0]!.open).toBe(true);
+    expect(repo.calls).not.toContain("closePull");
+  });
+
+  it("[FD-GH-107] reads the base from the pull request, so a payload base cannot hide a human commit", async () => {
+    const held = fakeRepo();
+    await apply(held, manifest());
+    const appHead = held.refs.get(SPEC_DRIFT_BRANCH) as string;
+    held.commits.set("h".repeat(40), {
+      sha: "h".repeat(40),
+      message: "human",
+      authorLogin: "dev",
+      tree: "t",
+      parents: [appHead],
+    });
+    held.refs.set(SPEC_DRIFT_BRANCH, "h".repeat(40));
+    // The payload names the branch itself as the base; the pull request's own base is `main`.
+    expect(
+      await close(held, SPEC_DRIFT_BRANCH, undefined, recordsLayer(), SPEC_DRIFT_BRANCH),
+    ).toEqual({ _tag: "refused", reason: "writeback: human-commits-present" });
+    expect(held.pulls[0]!.open).toBe(true);
   });
 });
