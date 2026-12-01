@@ -41,7 +41,6 @@ minimumReleaseAge: 4320
 # not on the npm registry, so the release-age check has no publish date to read.
 minimumReleaseAgeExclude:
   - "@fractalbox/merlion-*"
-  - wrangler@4.140.0
 
 # pnpm 11 runs a dependency's lifecycle (build) scripts only for a package this
 # list sets to true; a package set to false installs without them, and an
