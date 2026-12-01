@@ -334,20 +334,27 @@ const gate = (routes: readonly RouteSpec[]) =>
         const respond = (error: ApiError) => Effect.succeed(errorResponse(error, requestId));
         const run = Effect.gen(function* () {
           const url = new URL(request.url);
+          // The router cuts a path at `;` and then matches what is left, so a path holding one would be checked here
+          // against one route and served by another: `/v1/executions/;` passes as `get` and runs `list`.
+          if (url.pathname.includes(";")) return yield* apiError("not_found", "no such route");
           const matches = matchPath(routes, url.pathname);
+          const method = request.method.toUpperCase();
+          // The identity is checked against the surface of the route the request's method selects, which is the route
+          // the router serves; another method's route on the same path may admit other identities.
+          const matched = matches.find(
+            (m) => m.route.method === method || (method === "HEAD" && m.route.method === "GET"),
+          );
+          const checked = matched ?? matches[0];
           const surface =
-            matches[0]?.route.surface ??
+            checked?.route.surface ??
             (url.pathname.startsWith("/v1/") || url.pathname === "/v1" ? UNCLAIMED_V1 : undefined);
           const outcome =
             surface === undefined
               ? ({ _tag: "Unidentified" } as const)
-              : yield* surfaceCheck(request, surface, matches[0]?.params ?? {});
+              : yield* surfaceCheck(request, surface, checked?.params ?? {});
           if (outcome._tag === "LoginRedirect") return redirectResponse(outcome);
           if (matches.length === 0) return yield* apiError("not_found", "no such route");
-          const method = request.method.toUpperCase();
-          const route = matches.find(
-            (m) => m.route.method === method || (method === "HEAD" && m.route.method === "GET"),
-          )?.route;
+          const route = matched?.route;
           if (route === undefined)
             return yield* apiError("method_not_allowed", `${method} is not served on this path`);
           const limit = route.maxBodyBytes ?? DEFAULT_BODY_LIMIT;
