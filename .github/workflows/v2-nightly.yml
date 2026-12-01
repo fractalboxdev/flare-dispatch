@@ -97,7 +97,9 @@ jobs:
           git push origin "$branch"
           gh pr create --title "test(formal): keep a differing stagedWriteGate trace" \
             --body "The nightly diff run found a trace whose outputs differ; this appends it to formal/regressions.jsonl."
+      # A failed regression proposal does not hold back the seeds.
       - name: Propose the failing seeds
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

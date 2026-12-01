@@ -4,8 +4,9 @@ runs:
   using: composite
   steps:
     # The release archive elan-init.sh would fetch, at a pinned release rather than the latest one: the job runs the
-    # installer only after the archive matches the checksum committed here. The step adds one fixed directory to
-    # GITHUB_PATH, so no input reaches the environment file.
+    # installer only after the archive matches the checksum committed here. elan then downloads the Lean toolchain
+    # formal/lean-toolchain names over HTTPS from that release; elan has no setting that checks a toolchain's hash. The
+    # step adds one fixed directory to GITHUB_PATH, so no input reaches the environment file.
     - name: Install elan with the pinned toolchain
       shell: bash
       env:

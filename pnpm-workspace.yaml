@@ -21,8 +21,8 @@ packages:
 # of the shared package stays on the version mameko's own lockfile resolves.
 #
 # ws, hono and ip-address resolve to their patched releases: ws to the release
-# that fixes the ping-flood memory exhaustion (GHSA-37g9), hono and ip-address
-# to releases past their published advisories. Each stays within its
+# that fixes the ping-flood memory exhaustion (GHSA-37g9-w4hg-h9qr), hono and
+# ip-address to releases past their published advisories. Each stays within its
 # dependents' major version; ws also replaces miniflare's exact 8.18.0 and
 # 8.21.0 pins.
 overrides:
