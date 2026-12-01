@@ -135,13 +135,21 @@ export const executeLocally = <E, R>(
   dir: string,
   executionId: string,
   payload: object,
-): Effect.Effect<RunResult, E, R> =>
+): Effect.Effect<RunResult, E | UsageError, R> =>
   Effect.scoped(
     Effect.gen(function* () {
+      const decoded = yield* Schema.decodeUnknownEffect(run.workflow.payloadSchema)(payload).pipe(
+        Effect.mapError(
+          (error) =>
+            new UsageError({
+              detail: `${run.spec.name} input does not decode: ${error.message}`,
+            }),
+        ),
+      );
       const engine = yield* WorkflowEngine.WorkflowEngine;
       return (yield* engine.execute(
         run.workflow as never,
-        { executionId, payload } as never,
+        { executionId, payload: decoded } as never,
       )) as RunResult;
     }).pipe(
       Effect.provide(
@@ -153,7 +161,7 @@ export const executeLocally = <E, R>(
         ) as Layer.Layer<WorkflowEngine.WorkflowEngine>,
       ),
     ),
-  ) as Effect.Effect<RunResult, E, R>;
+  ) as Effect.Effect<RunResult, E | UsageError, R>;
 
 const need = (value: string | undefined, what: string) =>
   value === undefined ? Effect.fail(new UsageError({ detail: what })) : Effect.succeed(value);

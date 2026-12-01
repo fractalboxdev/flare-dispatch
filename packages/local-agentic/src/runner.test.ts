@@ -27,6 +27,39 @@ const answer = (c: ProcessCall) =>
       ? ok(JSON.stringify({ is_error: false, result: '{"verdict":"feature"}' }))
       : { started: false, exitCode: null, stdout: "", stderr: "unexpected" };
 
+const nextProcesses = () =>
+  fakeProcesses((c) => {
+    if (c.command === "claude")
+      return ok(
+        JSON.stringify({
+          is_error: false,
+          result: JSON.stringify({
+            items: Array.from({ length: 5 }, (_, n) => ({
+              title: `Implement milestone item ${n + 1}`,
+              problem: "The milestone needs this item.",
+              specPaths: ["specs/roadmap.md"],
+              requirementIds: [],
+              acceptance: ["The scenario passes."],
+            })),
+          }),
+        }),
+      );
+    if (c.command === "contextful" && c.args.includes("query")) {
+      const issues = c.args.some((arg) => arg.includes("_issues"));
+      return ok(
+        JSON.stringify(
+          issues
+            ? { columns: ["number"], rows: [] }
+            : {
+                columns: ["path", "heading", "text"],
+                rows: [["specs/roadmap.md", "Milestone", "The next milestone."]],
+              },
+        ),
+      );
+    }
+    return { started: false, exitCode: null, stdout: "", stderr: "not provided" };
+  });
+
 const config = (over: Partial<LocalRunConfig> = {}): LocalRunConfig => ({
   recipe: "triage-issues",
   repo: { owner: "fractalboxdev", name: "mameko" },
@@ -41,6 +74,29 @@ const config = (over: Partial<LocalRunConfig> = {}): LocalRunConfig => ({
 });
 
 describe("fd local run", () => {
+  it("[FD-IFC-108] rejects invalid merged input before the workflow calls any service", async () => {
+    const processes = nextProcesses();
+    const exit = await Effect.runPromiseExit(
+      runLocal(
+        config({
+          recipe: "next-steps",
+          input: { maxItems: 5 },
+        }),
+      ).pipe(Effect.provide(processes.layer)),
+    );
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("UsageError");
+    expect(processes.calls).toEqual([]);
+  });
+
+  it("[FD-IFC-108] executes valid merged input with the recipe's default item bound", async () => {
+    const processes = nextProcesses();
+    const execution = await Effect.runPromise(
+      runLocal(config({ recipe: "next-steps" })).pipe(Effect.provide(processes.layer)),
+    );
+    expect(execution.result).toEqual({ _tag: "success" });
+    expect(execution.intents).toHaveLength(2);
+  });
+
   it("[FD-IFC-108] executes the recipe on mameko's local runner, journals it under the state directory and returns its intents", async () => {
     const processes = fakeProcesses(answer);
     const c = config();
