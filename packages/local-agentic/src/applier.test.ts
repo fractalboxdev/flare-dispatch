@@ -15,6 +15,18 @@ import type { LocalIntent } from "./intents.ts";
 import { LocalProcess, LocalProcessLive } from "./process.ts";
 
 const repo = { owner: "o", name: "r" };
+const reviewInput = {
+  repo,
+  number: 9,
+  baseSha: "a".repeat(40),
+  headSha: "c".repeat(40),
+  draft: false,
+  labels: [],
+  authorLogin: "member",
+  authorAssociation: "MEMBER",
+  forkHead: false,
+  maxDiffChars: 10000,
+};
 const plan = (recipe: string, intents: readonly LocalIntent[], input?: unknown) =>
   Effect.runPromiseExit(planWrites(recipe, "o/r", intents, input));
 const planned = async (recipe: string, intents: readonly LocalIntent[], input?: unknown) => {
@@ -85,13 +97,17 @@ describe("the local applier's plan", () => {
       marker: NEUTRAL_PR_REVIEW_MARKER,
     });
     expect((writes[0] as { body: string }).body).toContain("Reviewed at `ccccccc`.");
-    const signed = await planned("pr-review", [
-      {
-        key: "run:comment:0",
-        kind: "comment",
-        payload: { repo, issue_number: 9, marker: PR_REVIEW_MARKER, body: "b" },
-      },
-    ]);
+    const signed = await planned(
+      "pr-review",
+      [
+        {
+          key: "run:comment:0",
+          kind: "comment",
+          payload: { repo, issue_number: 9, marker: PR_REVIEW_MARKER, body: "b" },
+        },
+      ],
+      reviewInput,
+    );
     expect(signed[0]?._tag).toBe("Review");
     expect((writes[0] as { body: string }).body).toContain("- **warning** `a.ts:3` t: m");
   });
@@ -133,6 +149,67 @@ describe("the local applier's plan", () => {
     expect(body).toContain("### More findings");
     expect(body).toContain("`b.ts:7` Only here");
     expect(body).not.toContain("### pr-review: comment");
+  });
+
+  it("[FD-IFC-110] pins a clean review to the saved input's head without annotations", async () => {
+    const writes = await planned(
+      "pr-review",
+      [
+        {
+          key: "run:comment:0",
+          kind: "comment",
+          payload: {
+            repo,
+            issue_number: 9,
+            marker: NEUTRAL_PR_REVIEW_MARKER,
+            body: "## Review: approve",
+          },
+        },
+      ],
+      reviewInput,
+    );
+    expect(writes[0]).toMatchObject({ commitId: reviewInput.headSha });
+    expect((writes[0] as { body: string }).body).toContain("Reviewed at `ccccccc`.");
+    const github = fakeGithub((c) =>
+      c.path === "/user"
+        ? { status: 200, body: { login: "me" } }
+        : c.method === "GET"
+          ? { status: 200, body: [] }
+          : { status: 201, body: { html_url: "https://example.invalid/review/1" } },
+    );
+    await apply(writes, github);
+    expect(github.calls.at(-1)?.body).toMatchObject({ commit_id: reviewInput.headSha });
+  });
+
+  it("[FD-IFC-110] refuses a review whose saved head and annotations disagree", async () => {
+    const exit = await plan(
+      "pr-review",
+      [
+        {
+          key: "run:comment:0",
+          kind: "comment",
+          payload: { repo, issue_number: 9, marker: NEUTRAL_PR_REVIEW_MARKER, body: "b" },
+        },
+        {
+          key: "run:annotate:0",
+          kind: "check.annotations",
+          payload: { head_sha: "d".repeat(40), title: "t", summary: "s", annotations: [] },
+        },
+      ],
+      reviewInput,
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+  });
+
+  it("[FD-IFC-110] refuses a review with no recorded commit instead of targeting the current head", async () => {
+    const exit = await plan("pr-review", [
+      {
+        key: "run:comment:0",
+        kind: "comment",
+        payload: { repo, issue_number: 9, marker: NEUTRAL_PR_REVIEW_MARKER, body: "b" },
+      },
+    ]);
+    expect(Exit.isFailure(exit)).toBe(true);
   });
 
   it("[FD-IFC-109] refuses the whole plan on a kind with no local write, or a check run outside pr-review", async () => {

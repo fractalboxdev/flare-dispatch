@@ -8,6 +8,7 @@ import {
   NEUTRAL_PR_REVIEW_MARKER,
   NEXT_STEP_MARKER_PREFIX,
   PR_REVIEW_MARKER,
+  PrReviewInput,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Match, Schema } from "effect";
 import { GithubApi, GithubFailed, gitTokenEnv, httpsRemote } from "./github.ts";
@@ -177,6 +178,15 @@ export const planWrites = (
       recipe === "pr-review" && annotations !== undefined
         ? yield* decode(AnnotationsPayload, annotations)
         : undefined;
+    const savedReview =
+      recipe === "pr-review" && input !== undefined
+        ? yield* Schema.decodeUnknownEffect(PrReviewInput)(input).pipe(
+            Effect.mapError(
+              () => new PlanRefused({ key: "input", detail: "pr-review input does not decode" }),
+            ),
+          )
+        : undefined;
+    const reviewedSha = savedReview?.headSha ?? review?.head_sha;
     const writes: Write[] = [];
     for (const intent of intents) {
       const write = yield* Match.value(intent.kind).pipe(
@@ -192,34 +202,50 @@ export const planWrites = (
           ]),
         ),
         Match.when("comment", () =>
-          Effect.map(decode(CommentPayload, intent), (p): Write[] =>
-            recipe === "pr-review" && p.marker !== undefined && isPrReviewMarker(p.marker)
-              ? [
-                  {
-                    _tag: "Review",
-                    marker: p.marker,
-                    repository: repositoryOf(p.repo, repository),
-                    pull: p.issue_number,
-                    commitId: review?.head_sha,
-                    body: [
-                      p.body,
-                      review === undefined ? "" : annotationsSection(review, p.body),
-                      review === undefined
-                        ? ""
-                        : `\n\nReviewed at \`${review.head_sha.slice(0, 7)}\`.`,
-                    ].join(""),
-                  },
-                ]
-              : [
-                  {
-                    _tag: "Comment",
-                    repository: repositoryOf(p.repo, repository),
-                    issue: p.issue_number,
-                    body: p.body,
-                    marker: p.marker,
-                  },
-                ],
-          ),
+          Effect.gen(function* () {
+            const p = yield* decode(CommentPayload, intent);
+            if (recipe === "pr-review" && p.marker !== undefined && isPrReviewMarker(p.marker)) {
+              if (reviewedSha === undefined || !/^[0-9a-f]{40}$/.test(reviewedSha))
+                return yield* new PlanRefused({
+                  key: intent.key,
+                  detail: "the reviewed commit is missing or invalid",
+                });
+              if (
+                savedReview !== undefined &&
+                (savedReview.number !== p.issue_number ||
+                  repositoryOf(savedReview.repo, repository) !== repository ||
+                  repositoryOf(p.repo, repository) !== repository ||
+                  (review !== undefined && review.head_sha !== savedReview.headSha))
+              )
+                return yield* new PlanRefused({
+                  key: intent.key,
+                  detail: "the review does not match the saved input",
+                });
+              return [
+                {
+                  _tag: "Review",
+                  marker: p.marker,
+                  repository: repositoryOf(p.repo, repository),
+                  pull: p.issue_number,
+                  commitId: reviewedSha,
+                  body: [
+                    p.body,
+                    review === undefined ? "" : annotationsSection(review, p.body),
+                    `\n\nReviewed at \`${reviewedSha.slice(0, 7)}\`.`,
+                  ].join(""),
+                },
+              ] satisfies Write[];
+            }
+            return [
+              {
+                _tag: "Comment",
+                repository: repositoryOf(p.repo, repository),
+                issue: p.issue_number,
+                body: p.body,
+                marker: p.marker,
+              },
+            ] satisfies Write[];
+          }),
         ),
         Match.when("issue", () =>
           Effect.flatMap(decode(IssuePayload, intent), (p): Effect.Effect<Write[], PlanRefused> => {
