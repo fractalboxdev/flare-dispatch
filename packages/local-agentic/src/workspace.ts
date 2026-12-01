@@ -51,7 +51,7 @@ export const EDIT_LOOP_COMMANDS = [
  * The edit loop's command. Claude Code runs in print mode, restricted: it reads no user, project or local settings file,
  * so no operator `additionalDirectories`, plugin or hook and no `.claude/` file in the worktree applies; its file tools
  * reach the worktree alone; and it needs a person to approve a write to git or tool configuration, which print mode
- * denies (FD-AGT-112). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
+ * denies (FD-AGT-116). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
  * `Bash` is added only with `shell`, held to the commands above. It loads no MCP server and has no web tool. Codex runs
  * `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the loop
  * does not start. Both read the prompt on stdin.

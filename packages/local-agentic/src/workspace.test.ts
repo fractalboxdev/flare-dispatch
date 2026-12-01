@@ -420,7 +420,7 @@ describe("issue-pr's local workspace", () => {
     );
   });
 
-  it("[FD-AGT-112] runs an untrusted issue's edit loop restricted to the worktree, with file tools no rule widens", () => {
+  it("[FD-AGT-116] runs an untrusted issue's edit loop restricted to the worktree, with file tools no rule widens", () => {
     expect(editLoopCommand("claude", "m", false)).toEqual([
       "claude",
       "-p",
@@ -443,7 +443,7 @@ describe("issue-pr's local workspace", () => {
     expect(editLoopCommand("codex", "m", false)).toBeNull();
   });
 
-  it("[FD-AGT-112] runs a trusted issue's edit loop restricted too, adding Bash held to the check commands", () => {
+  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to the check commands", () => {
     const claude = editLoopCommand("claude", "claude-opus-5-5", true) ?? ([] as readonly string[]);
     expect(claude).toEqual([
       "claude",
