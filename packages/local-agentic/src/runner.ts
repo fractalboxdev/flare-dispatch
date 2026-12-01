@@ -2,9 +2,11 @@
 // directory under the state directory, executed in this process with local services, its intents written beside the
 // journal (specs/interfaces.md § `fd local`).
 import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   artifactsLayer,
   issuePrRun,
@@ -13,7 +15,7 @@ import {
   shellLayer,
   triageIssuesRun,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
-import { OutputSignature, type ModelClient } from "@fractalboxdev/flare-dispatch-agentic";
+import { OutputSignature, Shell, type ModelClient } from "@fractalboxdev/flare-dispatch-agentic";
 import type { RunResult } from "@fractalboxdev/mameko-run";
 import { localRunner } from "@fractalboxdev/mameko-runner";
 import { Effect, Layer, Schema } from "effect";
@@ -174,6 +176,46 @@ const recipeRun = (recipe: LocalRecipe): AnyRun =>
     "pr-review": prReviewRun,
   })[recipe] as unknown as AnyRun;
 
+/** Local review lint loads only its installed executable and bundled configuration. */
+const reviewShellLayer = (
+  checkout: string,
+  env: NodeJS.ProcessEnv,
+): Layer.Layer<Shell, never, LocalProcess> =>
+  Layer.effect(
+    Shell,
+    Effect.gen(function* () {
+      const shell = yield* Shell;
+      const processes = yield* LocalProcess;
+      const executable = join(
+        dirname(createRequire(import.meta.url).resolve("oxlint/package.json")),
+        "bin",
+        "oxlint",
+      );
+      const config = fileURLToPath(new URL("./review-lint.json", import.meta.url));
+      const lintEnv: NodeJS.ProcessEnv = {};
+      for (const key of ["LANG", "LC_ALL", "SystemRoot", "WINDIR", "TMPDIR", "TMP", "TEMP"])
+        if (env[key] !== undefined) lintEnv[key] = env[key];
+      return {
+        ...shell,
+        lint: (paths: readonly string[]) =>
+          processes.run(
+            process.execPath,
+            [
+              executable,
+              "--config",
+              config,
+              "--disable-nested-config",
+              "--no-ignore",
+              "--format=unix",
+              "--",
+              ...paths,
+            ],
+            { cwd: checkout, timeoutMs: 600000, env: lintEnv },
+          ),
+      };
+    }),
+  ).pipe(Layer.provide(shellLayer(checkout, workEnv(env))));
+
 /** One local execution of `config.recipe`; its journal, intents and result go under `<stateDir>/executions/<id>`. */
 export const runLocal = (config: LocalRunConfig) =>
   Effect.flatMap(resolveToken(config.env), (token) =>
@@ -313,7 +355,7 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
                   run,
                   Layer.mergeAll(
                     base,
-                    shellLayer(reviewDir, workEnv(config.env)),
+                    reviewShellLayer(reviewDir, config.env),
                     artifacts,
                     retrieval,
                   ),

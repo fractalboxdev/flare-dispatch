@@ -1,11 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import { fakeProcesses, ok, type ProcessCall } from "./fakes.test-support.ts";
 import { command, exitOf, parseCommand } from "./main.ts";
 import { localExecutionId, runLocal, stateDirOf, type LocalRunConfig } from "./runner.ts";
+import { LocalProcess, LocalProcessLive } from "./process.ts";
 
 const ISSUES = JSON.stringify({
   columns: [
@@ -74,6 +84,117 @@ const config = (over: Partial<LocalRunConfig> = {}): LocalRunConfig => ({
 });
 
 describe("fd local run", () => {
+  it.skipIf(process.platform === "win32")(
+    "[FD-IFC-111] lints an untrusted review with installed tools and trusted configuration",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "fd-review-lint-"));
+      const checkout = join(root, "checkout");
+      const marker = join(root, "untrusted-code-ran");
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: checkout,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+      const modelPrompts: string[] = [];
+      try {
+        mkdirSync(checkout);
+        git("init");
+        writeFileSync(join(checkout, "README"), "fixture\n");
+        git("add", ".");
+        const commit = () =>
+          git(
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "fixture",
+          );
+        commit();
+        const base = git("rev-parse", "HEAD");
+        mkdirSync(join(checkout, "src"));
+        mkdirSync(join(checkout, "bin"));
+        writeFileSync(join(checkout, "src", "bad.ts"), "const value = ;\n");
+        const plugin = join(checkout, "plugin.mjs");
+        writeFileSync(
+          plugin,
+          `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "plugin"); export default { rules: {} };\n`,
+        );
+        writeFileSync(join(checkout, ".npmrc"), "registry=https://registry.example.invalid\n");
+        for (const dir of [checkout, join(checkout, "src")])
+          writeFileSync(join(dir, ".oxlintrc.json"), JSON.stringify({ jsPlugins: [plugin] }));
+        for (const tool of ["npx", "oxlint"]) {
+          const file = join(checkout, "bin", tool);
+          writeFileSync(file, `#!/bin/sh\nprintf package-manager > '${marker}'\nexit 1\n`);
+          chmodSync(file, 0o755);
+        }
+        git("add", ".");
+        commit();
+        const head = git("rev-parse", "HEAD");
+        const processes = Layer.effect(
+          LocalProcess,
+          Effect.gen(function* () {
+            const real = yield* LocalProcess;
+            return {
+              run: (command, args, options) => {
+                if (command === "git") return Effect.succeed(ok());
+                if (command === "wt") return Effect.succeed(ok(checkout));
+                if (command === "claude") {
+                  modelPrompts.push(options.stdin ?? "");
+                  return Effect.succeed(
+                    ok(JSON.stringify({ is_error: false, result: '{"findings":[]}' })),
+                  );
+                }
+                return real.run(command, args, options);
+              },
+            };
+          }),
+        ).pipe(Layer.provide(LocalProcessLive));
+        const execution = await Effect.runPromise(
+          runLocal(
+            config({
+              recipe: "pr-review",
+              repo: { owner: "o", name: "r" },
+              input: { number: 9 },
+              checkout,
+              stateDir: join(root, "state"),
+              contextDir: undefined,
+              env: {
+                ...process.env,
+                GH_TOKEN: "fixture",
+                PATH: `${join(checkout, "bin")}:${process.env["PATH"] ?? ""}`,
+                NODE_OPTIONS: `--import=${plugin}`,
+              },
+              fetch: async () =>
+                new Response(
+                  JSON.stringify({
+                    number: 9,
+                    state: "open",
+                    draft: false,
+                    labels: [],
+                    user: { login: "outsider" },
+                    author_association: "NONE",
+                    head: { sha: head, repo: { full_name: "fork/r" } },
+                    base: { sha: base, repo: { full_name: "o/r" } },
+                  }),
+                  { status: 200 },
+                ),
+            }),
+          ).pipe(Effect.provide(processes)),
+        );
+        expect(execution.result).toEqual({ _tag: "success" });
+        expect(existsSync(marker)).toBe(false);
+        expect(modelPrompts.some((prompt) => prompt.includes("Linter findings:"))).toBe(true);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("[FD-IFC-108] rejects invalid merged input before the workflow calls any service", async () => {
     const processes = nextProcesses();
     const exit = await Effect.runPromiseExit(

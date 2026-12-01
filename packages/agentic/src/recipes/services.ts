@@ -114,6 +114,8 @@ export class Shell extends Context.Service<
       command: string,
       options?: { readonly timeoutMs?: number; readonly cwd?: string },
     ) => Effect.Effect<CommandResult>;
+    /** Review-only lint over installed tools when the checkout is untrusted. */
+    readonly lint?: (paths: readonly string[]) => Effect.Effect<CommandResult>;
   }
 >()("@fractalboxdev/flare-dispatch-agentic/Shell") {}
 

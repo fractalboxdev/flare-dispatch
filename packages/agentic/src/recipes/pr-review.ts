@@ -289,9 +289,9 @@ export const buildReviewDiff = (
     const lint =
       files.length === 0
         ? ""
-        : (yield* shell.run(
-            `npx --yes oxlint@1.71.0 --format=unix ${files.map(shellQuote).join(" ")}`,
-          )).stdout.slice(0, LINT_MAX_CHARS);
+        : (yield* shell.lint === undefined
+            ? shell.run(`npx --yes oxlint@1.71.0 --format=unix ${files.map(shellQuote).join(" ")}`)
+            : shell.lint(files)).stdout.slice(0, LINT_MAX_CHARS);
     return { diff, lint, files };
   });
 
