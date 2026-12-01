@@ -2,7 +2,7 @@
 // FD-GATE-024).
 import { Effect } from "effect";
 import type { GateExec } from "./command.ts";
-import { checkedOutWorkspace, runStep, uploadLog } from "./job.ts";
+import { JOB_WORKSPACE_FAILURES, jobWorkspace, runStep, uploadLog } from "./job.ts";
 import type { OxlintInput } from "./inputs.ts";
 import { pullRequestSkip } from "./manifest.ts";
 import type { GateArtifacts } from "./ports.ts";
@@ -26,7 +26,7 @@ export const runOxlint = (
     if (!VERSION.test(version)) return Outcome.failure("config: oxlint version");
     return yield* Effect.scoped(
       Effect.gen(function* () {
-        const dir = yield* checkedOutWorkspace(input);
+        const dir = yield* jobWorkspace(input);
         const ran = yield* runStep({
           ctx: input,
           job: "oxlint",
@@ -39,8 +39,4 @@ export const runOxlint = (
         return ran.outcome;
       }),
     );
-  }).pipe(
-    Effect.catchTag("CheckoutFailed", () =>
-      Effect.succeed(Outcome.failure("infra: CheckoutFailed")),
-    ),
-  );
+  }).pipe(Effect.catchTags(JOB_WORKSPACE_FAILURES));

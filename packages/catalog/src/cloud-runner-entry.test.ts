@@ -5,7 +5,7 @@
 // whose workspace holds the lease's checkout.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -471,7 +471,9 @@ describe("the scan runs' per-lease Layers", () => {
       });
       expect(events).toEqual([url]);
       // Each lease's run program runs after the device executor serves its grants, and no scanner command runs.
-      expect(d.events).toEqual(Array.from({ length: 4 }, () => ["prepare", "grants", "stop"]).flat());
+      expect(d.events).toEqual(
+        Array.from({ length: 4 }, () => ["prepare", "grants", "stop"]).flat(),
+      );
     },
   );
 
@@ -552,5 +554,26 @@ describe("the scan runs' per-lease Layers", () => {
     expect(out.crates).toBeNull();
     // The directory is the execution's own, and goes when the execution's Layers close.
     expect(() => statSync(out.dir)).toThrow();
+  });
+});
+
+describe("the gate runs on a Container", () => {
+  it("[FD-GATE-142] ends a check's setup egress phase through the device executor once its checkout is written, before its steps run", async () => {
+    const { dir, head } = checkout();
+    const marker = join(tempDir("fd-step-"), "ran");
+    const stepRanBeforeEgress: boolean[] = [];
+    const d = device(dir, () => {
+      stepRanBeforeEgress.push(existsSync(marker));
+      return { type: "job.egress.ok" };
+    });
+    const { line } = await runLease(d, "check", {
+      repo: dir,
+      sha: head,
+      ref: "refs/heads/main",
+      steps: [{ label: "unit", command: `touch ${marker}` }],
+    });
+    expect(line.result).toEqual({ _tag: "success" });
+    expect(stepRanBeforeEgress).toEqual([false]);
+    expect(existsSync(marker)).toBe(true);
   });
 });
