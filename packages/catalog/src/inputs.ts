@@ -280,11 +280,20 @@ export const scanCommitOf = (commit: DispatchCommit) => ({
 /** The commit fields whose values GitHub compares without case: a clone URL and `<owner>/<repo>`. */
 const CASELESS_FIELDS: ReadonlySet<string> = new Set(["repo", "scope"]);
 
+/** A commit field's value as GitHub resolves it: without case, and a clone URL with or without its `.git` suffix. */
+const resolved = (field: string, value: string): string =>
+  field === "repo"
+    ? value.toLowerCase().replace(/\.git$/, "")
+    : CASELESS_FIELDS.has(field)
+      ? value.toLowerCase()
+      : value;
+
 /**
  * A `security-rescan` dispatch's inputs with its commit fields taken from the dispatch (FD-GATE-112): the clone URL and
  * `<owner>/<repo>` of the repository the caller is authorized for, and the commit and ref intake pinned. So the commit
  * the run scans, the check it concludes and its summary's `head_sha` are one commit. A field the caller omits is
- * filled; a field it sets to another value is a `Mismatch`, which intake refuses.
+ * filled, and one it sets to the same repository, commit or ref is replaced by intake's spelling; a field it sets to
+ * another value is a `Mismatch`, which intake refuses.
  */
 export const bindScanCommit = (inputs: unknown, commit: DispatchCommit): CommitBinding => {
   if (inputs === null || typeof inputs !== "object" || Array.isArray(inputs))
@@ -293,9 +302,7 @@ export const bindScanCommit = (inputs: unknown, commit: DispatchCommit): CommitB
   for (const [field, value] of Object.entries(bound)) {
     if (!Object.hasOwn(inputs, field)) continue;
     const given: unknown = (inputs as Record<string, unknown>)[field];
-    const same =
-      typeof given === "string" &&
-      (CASELESS_FIELDS.has(field) ? given.toLowerCase() === value.toLowerCase() : given === value);
+    const same = typeof given === "string" && resolved(field, given) === resolved(field, value);
     if (!same) return CommitBinding.Mismatch({ field });
   }
   return CommitBinding.Bound({ inputs: { ...inputs, ...bound } });
