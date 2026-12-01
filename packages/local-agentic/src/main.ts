@@ -3,9 +3,16 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { BRANCH_LOCAL } from "@fractalboxdev/flare-dispatch-agentic";
 import { RunResult } from "@fractalboxdev/mameko-run";
 import { Cause, Effect, Exit, Schema } from "effect";
-import { applyWrites, planWrites, previewWrites, type ApplyFailed } from "./applier.ts";
+import {
+  applyWrites,
+  BranchLocal,
+  planWrites,
+  previewWrites,
+  type ApplyFailed,
+} from "./applier.ts";
 import { githubApiLayer, resolveToken, type GithubApi, type GithubFailed } from "./github.ts";
 import { LocalIntent } from "./intents.ts";
 import { LocalProcessLive, type LocalProcess } from "./process.ts";
@@ -146,7 +153,31 @@ const verdictText = (r: LocalExecution["result"]) =>
         ? `cancelled (${r.cause})`
         : `skipped (${r.detail})`;
 
-/** The human report of one execution: its verdict, each intent and each write the plan holds. */
+const shellWord = (text: string) =>
+  /^[A-Za-z0-9_./:@%+=-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * For each branch an untrusted author's change kept local, where it is and the commands that review and push it; the
+ * applier pushes none of them (FD-IFC-115).
+ */
+export const keptBranchLines = (intents: readonly LocalIntent[]): readonly string[] =>
+  intents.flatMap((intent) => {
+    if (intent.kind !== BRANCH_LOCAL) return [];
+    const decoded = Schema.decodeUnknownOption(BranchLocal)(intent.payload);
+    if (decoded._tag === "None") return [];
+    const k = decoded.value;
+    const git = `git -C ${shellWord(k.worktree)}`;
+    const push = `${git} push origin ${shellWord(k.branch)}`;
+    return [
+      `kept local, not pushed: ${k.branch} at ${k.head.slice(0, 7)} in ${k.worktree}; the issue's author is untrusted, so no check ran`,
+      `  review: ${git} log -p ${k.from}..${shellWord(k.branch)}`,
+      k.pull === undefined
+        ? `  push:   ${push}, then open a draft pull request from ${k.branch} into ${k.base}`
+        : `  push:   ${push}, which updates #${k.pull}`,
+    ];
+  });
+
+/** The human report of one execution: its verdict, each intent, each branch kept local and each write the plan holds. */
 export const report = (
   execution: Pick<
     LocalExecution,
@@ -154,19 +185,22 @@ export const report = (
   >,
   writes: readonly { readonly write: string; readonly outcome: string }[],
   applied: boolean,
-) =>
-  [
+) => {
+  const kept = keptBranchLines(execution.intents);
+  return [
     `${execution.recipe} on ${execution.repository}: ${verdictText(execution.result)}`,
     `execution ${execution.executionId}, journal and intents in ${execution.dir}`,
     "",
     `intents (${execution.intents.length}):`,
     ...execution.intents.map((i) => `  ${i.key} ${i.kind} ${JSON.stringify(i.payload)}`),
+    ...(kept.length === 0 ? [] : ["", ...kept]),
     "",
     applied
       ? `writes (${writes.length}), applied:`
       : `writes (${writes.length}), not applied; rerun with --apply or run \`fd local apply ${execution.executionId}\`:`,
     ...writes.map((w) => `  ${w.write}${w.outcome === "" ? "" : `: ${w.outcome}`}`),
   ].join("\n");
+};
 
 const ExecutionFile = Schema.Struct({
   executionId: Schema.String,

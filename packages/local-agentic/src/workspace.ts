@@ -163,7 +163,7 @@ const nul = (out: string) => out.split(NUL).filter((p) => p !== "");
  * issue reuses that worktree, renames its branch to the requested one, and gates against its merge-base with the base
  * branch (FD-AGT-099). `stage` builds the staged write against the branch's base commit, runs `stagedWriteGate`
  * with the recipe's `writeback` block as model-authored, commits the worktree on the branch only when the gate accepts,
- * and records one `pr.propose` intent for the applier.
+ * and records one `pr.propose` intent for the applier unless the change stays on the local branch (FD-AGT-110).
  */
 export const localIssueWorkspacesLayer = (
   config: LocalWorkspaceConfig,
@@ -175,7 +175,7 @@ export const localIssueWorkspacesLayer = (
       const github = yield* GithubApi;
       const work = workEnv(config.env);
       const checkHome = join(config.executionDir, "check-home");
-      const git =(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
+      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
         processes.run("git", args, { cwd, timeoutMs: 600_000, env });
       const gitOk = (cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
         Effect.flatMap(git(cwd, args, env), (r) =>
@@ -352,7 +352,11 @@ export const localIssueWorkspacesLayer = (
                     stdin: prompt,
                     env: work,
                   }),
-                  (r) => ({ started: r.started, exitCode: r.exitCode, output: loopReport(r.stdout) }),
+                  (r) => ({
+                    started: r.started,
+                    exitCode: r.exitCode,
+                    output: loopReport(r.stdout),
+                  }),
                 );
               },
               run: (command, timeoutMs) =>
@@ -453,6 +457,8 @@ export const localIssueWorkspacesLayer = (
                   if (staged.exitCode !== 0)
                     yield* commit(["commit", "--no-verify", "-q", "-m", stageInput.message]);
                   const head = (yield* commit(["rev-parse", "HEAD"])).trim();
+                  // An untrusted author's commit stays on the local branch: no pr.propose (FD-AGT-110).
+                  if (!stageInput.push) return { manifest, head };
                   appendIntent(config.intents, "propose", "pr.propose", {
                     repo: repoOf(input.repository),
                     worktree: dir,

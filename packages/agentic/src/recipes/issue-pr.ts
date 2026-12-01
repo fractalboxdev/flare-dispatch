@@ -89,10 +89,14 @@ export interface IssueWorkspace {
   readonly read: (path: string) => Effect.Effect<string | null>;
   /** A file's text at `baseCommit`, null when it is absent there: what the checks are taken from (FD-AGT-100). */
   readonly readBase: (path: string) => Effect.Effect<string | null>;
-  /** Gates the changes as a staged write and records them on the branch; a refused write is `StageFailed`. */
+  /**
+   * Gates the changes as a staged write and records them on the branch; a refused write is `StageFailed`. With `push`
+   * false the commit stays on the local branch and no `pr.propose` is recorded (FD-AGT-110).
+   */
   readonly stage: (input: {
     readonly message: string;
     readonly pr: PullRequestFields;
+    readonly push: boolean;
   }) => Effect.Effect<{ readonly manifest: Manifest; readonly head: string }, StageFailed>;
 }
 
@@ -657,6 +661,37 @@ export const refusedChange = (changed: readonly string[]): string | null => {
   return null;
 };
 
+/** The intent kind an untrusted author's change returns in place of `pr.propose` and any comment (FD-AGT-110). */
+export const BRANCH_LOCAL = "branch.local";
+
+/**
+ * Records the commit an untrusted author's change keeps on the local issue branch: the worktree, the branch, the
+ * commit the change starts at, its head, its paths, and the title and body a pull request would carry. Nothing is
+ * pushed; the operator reviews the branch and pushes it (FD-AGT-110).
+ */
+const keepLocal = (input: {
+  readonly repo: IssuePrInput["repo"];
+  readonly workspace: IssueWorkspace;
+  readonly staged: { readonly manifest: Manifest; readonly head: string };
+  readonly paths: readonly string[];
+  readonly pull?: number;
+}) =>
+  Effect.gen(function* () {
+    const { manifest, head } = input.staged;
+    yield* (yield* RecipeIntents).append("keep", BRANCH_LOCAL, {
+      repo: input.repo,
+      worktree: input.workspace.dir,
+      branch: manifest.branch,
+      base: manifest.baseBranch,
+      from: manifest.baseCommit,
+      head,
+      paths: input.paths,
+      title: manifest.pr.title,
+      body: manifest.pr.body,
+      ...(input.pull === undefined ? {} : { pull: input.pull }),
+    });
+  });
+
 // ---------------------------------------------------------------------------
 // Revise mode (FD-AGT-106 to FD-AGT-109)
 
@@ -1047,6 +1082,8 @@ const reviseFromReview = (
     yield* putArtifact("issue-pr.edit-loop.log", editLog);
     const { verify, outcomes } = result;
 
+    // An untrusted author's revision writes nothing to GitHub: no comment and no push (FD-AGT-110).
+    const trusted = shell;
     const intents = yield* RecipeIntents;
     const report = (head: string | null) =>
       intents.append("revision", "comment", {
@@ -1056,7 +1093,7 @@ const reviseFromReview = (
         body: revisionComment(findings, outcomes, head),
       });
     if (verify === null) {
-      yield* report(null);
+      if (trusted) yield* report(null);
       return { _tag: "success" } satisfies RunResult;
     }
 
@@ -1074,7 +1111,7 @@ const reviseFromReview = (
     const fixed = findings.filter((f) =>
       outcomes.some((o) => o.index === f.index && o.status === "fixed"),
     );
-    const { head } = yield* workspace.stage({
+    const staged = yield* workspace.stage({
       message: [
         commitHeader(
           commitType([], verify.changed) === "docs" ? "docs" : "fix",
@@ -1101,8 +1138,17 @@ const reviseFromReview = (
         draft: true,
         labels: [],
       },
+      push: trusted,
     });
-    yield* report(head);
+    if (trusted) yield* report(staged.head);
+    else
+      yield* keepLocal({
+        repo: input.repo,
+        workspace,
+        staged,
+        paths: verify.changed,
+        pull: pullNumber,
+      });
     return { _tag: "success" } satisfies RunResult;
   });
 
@@ -1117,7 +1163,8 @@ export const runIssuePr = (input: IssuePrInput) =>
     if (!trusted && input.allowUntrustedAuthor !== true)
       return { _tag: "skipped", detail: "not-applicable: author-not-trusted" } satisfies RunResult;
     // An untrusted author's issue drives an edit loop with file tools alone and runs none of the repository's commands,
-    // so no check runs on its change (FD-AGT-110); a trusted one runs the checks.
+    // so no check runs on its change, and its commit stays on the local branch (FD-AGT-110); a trusted one runs the
+    // checks and proposes the pull request.
     const shell = trusted;
     if (input.revise !== undefined)
       return yield* reviseFromReview(input, input.revise, issue, shell);
@@ -1164,7 +1211,7 @@ export const runIssuePr = (input: IssuePrInput) =>
       issue.title,
       subject,
     );
-    yield* workspace.stage({
+    const staged = yield* workspace.stage({
       message: `${header}\n\n${issueReference(issue.number, acceptance.complete)}`,
       pr: {
         title: header,
@@ -1180,7 +1227,9 @@ export const runIssuePr = (input: IssuePrInput) =>
         draft: true,
         labels: [],
       },
+      push: trusted,
     });
+    if (!trusted) yield* keepLocal({ repo: input.repo, workspace, staged, paths: changed });
     return { _tag: "success" } satisfies RunResult;
   }).pipe(
     Effect.catchTags({

@@ -112,6 +112,7 @@ describe("issue-pr's local workspace", () => {
         const manifest = yield* ws.stage({
           message: "fix: a\n\nCloses #7.",
           pr: { title: "fix: a", body: "Closes #7.", draft: true, labels: [] },
+          push: true,
         });
         return { ws, changed, manifest };
       }).pipe(Effect.provide(layer)),
@@ -132,6 +133,43 @@ describe("issue-pr's local workspace", () => {
     expect((log.intents[0]?.payload as { head: string } | undefined)?.head).toBe(
       git(out.ws.dir, "rev-parse", "HEAD").trim(),
     );
+  });
+
+  it("[FD-AGT-110] keeps an unpushed change's commit on the local branch and records no pr.propose", async () => {
+    const f = fixture();
+    const log = intentLog();
+    const layer = localIssueWorkspacesLayer({
+      checkout: f.checkout,
+      executionDir: join(f.root, "exec"),
+      editLoop: "claude",
+      editModel: "m",
+      env: process.env,
+      intents: log,
+    }).pipe(
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
+    );
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ws = yield* (yield* IssueWorkspaces).open({
+          repository: "o/r",
+          name: "issue-9",
+          branch: "issue-9",
+          branchPrefix: "issue-",
+          base: "main",
+        });
+        yield* ws.edit("fix it", { shell: false });
+        const staged = yield* ws.stage({
+          message: "fix: a",
+          pr: { title: "fix: a", body: "b", draft: true, labels: [] },
+          push: false,
+        });
+        return { ws, staged };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(git(out.ws.dir, "branch", "--show-current").trim()).toBe("issue-9");
+    expect(git(out.ws.dir, "log", "-1", "--format=%s").trim()).toBe("fix: a");
+    expect(out.staged.head).toBe(git(out.ws.dir, "rev-parse", "HEAD").trim());
+    expect(log.intents).toEqual([]);
   });
 
   it("[FD-AGT-099] refuses a staged write the gate rejects, and commits nothing", async () => {
@@ -160,6 +198,7 @@ describe("issue-pr's local workspace", () => {
         return yield* ws.stage({
           message: "m",
           pr: { title: "t", body: "b", draft: true, labels: [] },
+          push: true,
         });
       }).pipe(Effect.provide(layer)),
     );
@@ -210,6 +249,7 @@ describe("issue-pr's local workspace", () => {
         yield* ws.stage({
           message: "fix: a",
           pr: { title: "fix: a", body: "b", draft: true, labels: [] },
+          push: true,
         });
         return { ws, changed };
       }).pipe(Effect.provide(layer(log))),
@@ -266,6 +306,7 @@ describe("issue-pr's local workspace", () => {
         const staged = yield* ws.stage({
           message: "fix: a",
           pr: { title: "t", body: "b", draft: true, labels: [] },
+          push: true,
         });
         return { ws, delta, scope, staged };
       }).pipe(Effect.provide(layer)),
@@ -303,6 +344,7 @@ describe("issue-pr's local workspace", () => {
         return yield* ws.stage({
           message: "m",
           pr: { title: "t", body: "b", draft: true, labels: [] },
+          push: true,
         });
       }).pipe(Effect.provide(layer)),
     );
@@ -385,9 +427,7 @@ describe("issue-pr's local workspace", () => {
       env: { PATH: process.env.PATH, HOME: "/Users/op", GH_TOKEN: "ghp_x", SECRET_X: "s" },
       intents: intentLog(),
     }).pipe(
-      Layer.provide(
-        Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
-      ),
+      Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
     );
     const r = await Effect.runPromise(
       Effect.gen(function* () {

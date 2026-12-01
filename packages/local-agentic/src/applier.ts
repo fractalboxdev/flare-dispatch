@@ -2,6 +2,7 @@
 // § `fd local`). `planWrites` maps the intents to writes without any call, so a run without `--apply` prints exactly what
 // `--apply` would write; `applyWrites` makes them in order.
 import {
+  BRANCH_LOCAL,
   DEFAULT_BRANCH_PREFIX,
   issueBranch,
   IssuePrInput,
@@ -51,6 +52,20 @@ const AnnotationsPayload = Schema.Struct({
     }),
   ),
 });
+/** `issue-pr`'s kept branch: an untrusted author's commit on the local issue branch, never pushed (FD-AGT-110). */
+export const BranchLocal = Schema.Struct({
+  repo: Repo,
+  worktree: Schema.String,
+  branch: Schema.String,
+  base: Schema.String,
+  from: Schema.String,
+  head: Schema.String,
+  paths: Schema.Array(Schema.String),
+  title: Schema.String,
+  body: Schema.String,
+  pull: Schema.optionalKey(Schema.Number),
+});
+
 export const LocalPrPropose = Schema.Struct({
   repo: Repo,
   worktree: Schema.String,
@@ -164,7 +179,9 @@ export const annotationsSection = (a: typeof AnnotationsPayload.Type, comment: s
  * marker updates the comment carrying it; an `issue` closes (as a duplicate where it names the original) or creates;
  * a `pr.propose` pushes its branch and opens a draft pull request. `pr-review`'s marked comment becomes one pull-request
  * review posted as `COMMENT`, its `check.annotations` folded into the review's body, since a token opens no check run
- * (FD-IFC-110). Any other kind refuses the whole plan, so nothing is applied in part.
+ * (FD-IFC-110). A `branch.local` makes no write, and an execution that returns one makes none at all: every other intent
+ * of it refuses the plan, so nothing of an untrusted author's change is pushed or proposed (FD-IFC-115). Any other kind
+ * refuses the whole plan, so nothing is applied in part.
  */
 export const planWrites = (
   recipe: string,
@@ -187,6 +204,17 @@ export const planWrites = (
           )
         : undefined;
     const reviewedSha = savedReview?.headSha ?? review?.head_sha;
+    if (intents.some((i) => i.kind === BRANCH_LOCAL)) {
+      for (const intent of intents) {
+        if (intent.kind !== BRANCH_LOCAL)
+          return yield* new PlanRefused({
+            key: intent.key,
+            detail: "the execution keeps its branch local, so it writes nothing to GitHub",
+          });
+        yield* decode(BranchLocal, intent);
+      }
+      return [] as Write[];
+    }
     const writes: Write[] = [];
     for (const intent of intents) {
       const write = yield* Match.value(intent.kind).pipe(

@@ -291,6 +291,40 @@ describe("the local applier's plan", () => {
       await planned("issue-pr", [intent("fix/issue-7")], { ...input, branchPrefix: "fix/issue-" }),
     ).toHaveLength(1);
   });
+
+  it("[FD-IFC-115] makes no write for an execution that keeps its branch local, and refuses any other intent of it", async () => {
+    const payload = {
+      repo,
+      worktree: "/w/issue-7",
+      branch: "issue-7",
+      base: "main",
+      from: "b".repeat(40),
+      head: "c".repeat(40),
+      paths: ["src/a.ts"],
+      title: "t",
+      body: "b",
+    };
+    const kept: LocalIntent = { key: "run:keep:0", kind: "branch.local", payload };
+    const input = { repo, issue: 7, allowUntrustedAuthor: true };
+    expect(await planned("issue-pr", [kept], input)).toEqual([]);
+    const propose: LocalIntent = {
+      key: "run:propose:0",
+      kind: "pr.propose",
+      payload: { ...payload, draft: true, labels: [] },
+    };
+    const refused = await plan("issue-pr", [kept, propose], input);
+    expect(Exit.isFailure(refused)).toBe(true);
+    expect(JSON.stringify(refused)).toContain("keeps its branch local");
+    const comment: LocalIntent = {
+      key: "run:revision:0",
+      kind: "comment",
+      payload: { repo, issue_number: 12, body: "b", marker: "<!-- revision: issue-pr -->" },
+    };
+    expect(Exit.isFailure(await plan("issue-pr", [comment, kept], input))).toBe(true);
+    expect(
+      Exit.isFailure(await plan("issue-pr", [{ ...kept, payload: { branch: "issue-7" } }], input)),
+    ).toBe(true);
+  });
 });
 
 describe("the local applier", () => {
