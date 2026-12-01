@@ -587,7 +587,7 @@ const router = baseRouter.pipe(
   HttpRouter.all("/v1/artifacts/:execution/:name/*", artifactsRoute),
   HttpRouter.all(
     "/v1/github/install/new",
-    route("GET", ({ request }) => handleInstallNew(request)),
+    route("GET", ({ request, env }) => handleInstallNew(request, env)),
   ),
   HttpRouter.all(
     "/v1/github/install/llms.txt",
@@ -595,7 +595,7 @@ const router = baseRouter.pipe(
   ),
   HttpRouter.all(
     "/v1/github/installed",
-    route("GET", ({ request }) => handleInstalled(request)),
+    route("GET", ({ request, env }) => handleInstalled(request, env)),
   ),
   HttpRouter.all("/v1/dashboard.json", dashboardJsonRoute),
   HttpRouter.all("/v1/analytics.json", analyticsJsonRoute),
