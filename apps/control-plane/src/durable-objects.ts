@@ -38,7 +38,7 @@ import { Context, Effect, Match } from "effect";
 import { guardLease } from "./agentic.ts";
 import { isolateServices, presignerLayer } from "./composition.ts";
 import { controlPoolRuns } from "./control-pool.ts";
-import { leaseCache, presignOnFrame } from "./cache.ts";
+import { leaseCache, presignOnFrame, type PresignSocket } from "./cache.ts";
 import { leaseCacheAt } from "./cache-execution.ts";
 import { leaseCloudValues, withCloudLease } from "./cloud-lease.ts";
 import { leaseReadCredentials } from "./control-plane-read.ts";
@@ -91,18 +91,19 @@ const presignWith =
     );
   };
 
-const channelHooks = (bindings: ControlPlaneEnv) => ({
+export const channelHooks = (bindings: ControlPlaneEnv) => ({
   /**
    * An `exec.presign` for cache objects under an entry's writer prefix or for log segments is answered by
    * FlareDispatch's presign policy (FD-CACHE-047), on the socket, before mameko's channel reads the frame; any other
-   * frame answers `false` and goes to mameko's channel. A failure is reported on the socket, as mameko's channel
-   * reports one, never dropped.
+   * frame answers `false` and goes to mameko's channel. A launch-bound socket's request is answered only for the lease
+   * its launch credential binds; one that names another lease goes to mameko's channel, which closes the socket
+   * (FD-CACHE-092). A failure is reported on the socket, as mameko's channel reports one, never dropped.
    */
   beforeFrame: async (ws: unknown, message: string | ArrayBuffer): Promise<boolean> => {
     const socket = ws as MamekoChannelSocket;
     const presigned = await presignOnFrame(
       bindings,
-      (socket.deserializeAttachment() as { readonly executorId: string }).executorId,
+      socket.deserializeAttachment() as PresignSocket,
       message,
       Date.now(),
     ).catch((error: unknown) => ({
