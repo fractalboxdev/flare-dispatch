@@ -181,7 +181,7 @@ export const channelHooks = (bindings: ControlPlaneEnv) => ({
    * execution at the placement's epoch (FD-GATE-067), and an agentic or scan input its executor values
    * (`cloud-lease.ts`). Outside a pool, an agentic lease that calls models carries its model-lease token in
    * `credentials` (`model-gateway.ts`), and a `ci-triage-pr` lease its control-plane read token
-   * (`control-plane-read.ts`); a pool's lease carries none (FD-AGT-112). A payload that carries a write credential
+   * (`control-plane-read.ts`); a pool's lease carries none (FD-AGT-117). A payload that carries a write credential
    * fails the grant (FD-AGT-008). The nonce is 128 random bits bound to the execution and the placement's epoch
    * (FD-PROV-010).
    */
@@ -223,7 +223,7 @@ export const channelHooks = (bindings: ControlPlaneEnv) => ({
         // proxy attaches it to the model route (FD-AGT-010), and a `ci-triage-pr` lease its control-plane read token,
         // which the proxy attaches to the executions and log routes (FD-IFC-102); the input carries neither. A pool's
         // lease carries none: the Container's outbound handler attaches the copies the controller mints for its launch,
-        // so a token in the frame would only reach the sandbox the job runs in (FD-AGT-112).
+        // so a token in the frame would only reach the sandbox the job runs in (FD-AGT-117).
         const scope = { executionId, epoch: row.epoch, expiresAt: row.deadline_at };
         const credentials =
           row.kind === POOL_EXECUTOR_KIND

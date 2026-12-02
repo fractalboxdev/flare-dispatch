@@ -27,7 +27,7 @@ import {
   contextfulPlanningLayer,
   contextfulRetrievalLayer,
 } from "./contextful.ts";
-import { githubApiLayer, resolveToken } from "./github.ts";
+import { gitEnv, githubApiLayer, resolveToken } from "./github.ts";
 import {
   githubIssueReadLayer,
   githubRevisionReadLayer,
@@ -61,6 +61,8 @@ export interface LocalRunConfig {
   /** The repository's canonical checkout, which `issue-pr` and `pr-review` need. */
   readonly checkout: string | undefined;
   readonly editLoop: EditLoopKind;
+  /** The command a Claude Code edit loop runs for an API key; the restricted loop reads no other setting. */
+  readonly claudeApiKeyHelper?: string | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly fetch: typeof globalThis.fetch;
 }
@@ -214,7 +216,7 @@ const reviewShellLayer = (
           ),
       };
     }),
-  ).pipe(Layer.provide(shellLayer(checkout, workEnv(env))));
+  ).pipe(Layer.provide(shellLayer(checkout, gitEnv(workEnv(env)))));
 
 /** One local execution of `config.recipe`; its journal, intents and result go under `<stateDir>/executions/<id>`. */
 export const runLocal = (config: LocalRunConfig) =>
@@ -310,6 +312,7 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
               executionDir: dir,
               editLoop: config.editLoop,
               editModel: models.judgment,
+              claudeApiKeyHelper: config.claudeApiKeyHelper,
               env: config.env,
               intents: log,
             });

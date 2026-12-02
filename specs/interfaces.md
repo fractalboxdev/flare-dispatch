@@ -277,6 +277,7 @@ stateDiagram-v2
 | Model client | [model-gateway.md](model-gateway.md) § Local mode's model client |
 | Context store | `--context <dir>` or `FD_CONTEXTFUL_DIR`: a contextful project directory ([runs/agentic.md](runs/agentic.md) § Local recipes); without one, `triage-issues` reads open issues from GitHub |
 | Canonical checkout | `--checkout <dir>` or `FD_CHECKOUT`, for `issue-pr` and `pr-review` |
+| Edit loop credential | `--claude-api-key-helper <command>` or `FD_CLAUDE_API_KEY_HELPER`: the `apiKeyHelper` of `issue-pr`'s restricted Claude Code edit loop, which reads no user settings file; without one, the loop authenticates with `ANTHROPIC_API_KEY` or the operator's Claude Code login ([runs/agentic.md](runs/agentic.md) FD-AGT-116) |
 | State directory | `--state-dir <dir>`, `FD_STATE_DIR`, else `$XDG_STATE_HOME/flare-dispatch/local`; each execution's journal, intents and artifacts live in `executions/<id>/` |
 
 | Intent | Local write |
@@ -286,7 +287,10 @@ stateDiagram-v2
 | `issue` with `number` | Close the issue, with the state reason `duplicate` where it names an original |
 | `issue` with `title` | Create the issue, unless an open issue the token user opened carries the recipe's marker (`<!-- next-step: …`) |
 | `pr.propose` | Push the branch the execution's input names (`issue-pr`: `<branchPrefix><issue>`) over HTTPS with the token, never forced and never onto the base branch or a protected branch, then open a draft pull request or update the open one; in revise mode, push only onto the head branch of the open pull request the input names, in the same repository, and update its body, keeping its title |
+| `branch.local` | None: `issue-pr` keeps an untrusted author's change on the issue branch in its worktree, and `fd local` prints how to review and push it |
 | `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` the review comment does not already show, and the reviewed commit, are listed in the body |
+
+A trusted author's checks run as the operator, outside any sandbox: the allowlisted environment of FD-IFC-114 keeps the operator's credential variables and home directory from them, but a check can still read and write every file and reach every host the operator can. An untrusted author's change runs no check (FD-AGT-110).
 
 ### MCP tools
 
@@ -464,6 +468,10 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-113** · phase 2 · `V-UNIT` — `fd local` must post unsigned text: `pr-review`'s heading `## Review: <outcome>` and marker `<!-- review: pr-review -->`, `triage-issues`' marker `<!-- triage: triage-issues -->`, and no footer, so no comment, review, issue or pull request it writes names FlareDispatch.
 - **FD-IFC-111** · phase 2 · `V-UNIT` — `fd local run pr-review` must build the `pr-review` input from the pull request's GitHub record, must review a draft as though it carried `request-ai-review`, since the command names the pull request, and must read the review diff in a detached worktree at the head that it removes when the execution ends.
 - **FD-IFC-112** · phase 2 · `V-UNIT` — `fd local` must pass the GitHub token to `git` only through `GIT_CONFIG_*` environment variables, never in an argument or a remote URL, and must withhold it from the model client, the edit loop and every check process.
+- **FD-IFC-114** · phase 2 · `V-UNIT` — `fd local` must start each `issue-pr` check with an environment built from an allowlist, never from the operator's environment: `PATH`, `TMPDIR`, `LANG`, `NODE_EXTRA_CA_CERTS` and the `LC_*` and `COREPACK_*` variables where the operator's environment sets them, except a variable whose name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `AUTH`, `CREDENTIAL` or `KEY`, plus `CI=true`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `HOME` set to a directory under the execution's directory.
+- **FD-IFC-115** · phase 2 · `V-UNIT` — The local applier must make no GitHub write for an execution that returns a `branch.local` intent, and must refuse its plan where it holds any other intent; `fd local run` must print, for each `branch.local` intent, the branch, its head and its worktree, the `git log -p` command that shows the change from the commit it starts at, and the `git push` command that publishes the branch, with opening a draft pull request into the base branch or, in revise mode, the pull request the push updates, each value shell-quoted. A `branch.local` whose start or head is not a 40-character commit ID, whose branch or base is not a branch name, or whose worktree holds a control character must have its plan refused and print nothing.
+- **FD-IFC-116** · phase 2 · `V-UNIT` — `fd local` must run every `git` and `wt` command of the `issue-pr` workspace, its staged write and edit loop, the `pr-review` worktree and the local applier with `core.hooksPath=/dev/null` and `core.fsmonitor=false` set through `GIT_CONFIG_*` environment variables or `-c`, which take precedence over every configuration file, so no hook and no fsmonitor command that a repository, a worktree or its git directory configures runs.
+- **FD-IFC-117** · phase 2 · `V-UNIT` — Before it pushes a branch or writes a comment for an `issue-pr` execution, the local applier must read from GitHub the issue the execution names, by its input or else its worktree `issue-<n>`, and must fail the write, pushing and posting nothing, where the issue's author's association is outside `OWNER`, `MEMBER` and `COLLABORATOR`, whatever the execution's intents hold; an execution that names no issue must have its plan refused.
 
 ### MCP tools
 

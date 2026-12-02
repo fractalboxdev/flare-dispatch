@@ -2,7 +2,7 @@
 // loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
 // that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import {
@@ -17,7 +17,7 @@ import {
   type StoredBlob,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Layer } from "effect";
-import { GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
+import { gitEnv, GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
 import { appendIntent, type IntentLog } from "./intents.ts";
 import { LocalProcess, processDetail } from "./process.ts";
 
@@ -48,16 +48,20 @@ export const EDIT_LOOP_COMMANDS = [
 ] as const;
 
 /**
- * The edit loop's command. Claude Code runs in print mode with edits accepted; its built-in tools are the file tools,
- * plus `Bash` limited to the commands above only when `shell` is true; every other permission prompt is denied; it
- * loads no MCP server and only the user's own settings, so no `.claude/` settings or hooks in the worktree run. Codex
- * runs `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the
- * loop does not start. Both read the prompt on stdin.
+ * The edit loop's command. Claude Code runs in print mode, restricted: it reads no user, project or local settings file,
+ * so no operator `additionalDirectories`, plugin or hook and no `.claude/` file in the worktree applies; its file tools
+ * reach the worktree alone; and it needs a person to approve a write to git or tool configuration, which print mode
+ * denies (FD-AGT-116). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
+ * `Bash` is added only with `shell`, held to the commands above. `settings` names the file of `editLoopSettings`, read
+ * under restricted mode as the only settings. It loads no MCP server and has no web tool. Codex runs
+ * `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the loop
+ * does not start. Both read the prompt on stdin.
  */
 export const editLoopCommand = (
   kind: EditLoopKind,
   model: string,
   shell: boolean,
+  settings?: string,
 ): readonly [string, ...string[]] | null =>
   kind === "claude"
     ? [
@@ -65,8 +69,8 @@ export const editLoopCommand = (
         "-p",
         "--model",
         model,
-        "--setting-sources",
-        "user",
+        "--restricted",
+        ...(settings === undefined ? [] : ["--settings", settings]),
         "--strict-mcp-config",
         "--tools",
         [...EDIT_LOOP_FILE_TOOLS, ...(shell ? ["Bash"] : [])].join(","),
@@ -74,8 +78,7 @@ export const editLoopCommand = (
         "acceptEdits",
         "--permission-prompts",
         "none",
-        "--allowedTools",
-        [...EDIT_LOOP_FILE_TOOLS, ...(shell ? EDIT_LOOP_COMMANDS : [])].join(" "),
+        ...(shell ? ["--allowedTools", EDIT_LOOP_COMMANDS.join(" ")] : []),
         "--disallowedTools",
         "WebFetch WebSearch",
         "--no-session-persistence",
@@ -85,6 +88,29 @@ export const editLoopCommand = (
     : shell
       ? ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]
       : null;
+
+/**
+ * The only settings the restricted edit loop reads: the operator's API key helper, so an operator whose Claude Code
+ * authenticates through one keeps it; no permission, directory or plugin of the operator's settings applies (FD-AGT-116).
+ */
+export const editLoopSettings = (apiKeyHelper: string) => JSON.stringify({ apiKeyHelper });
+
+/**
+ * Whether the loop reported that it could not work: Claude Code's JSON result marks an error, as a missing or rejected
+ * credential does, or a loop that exited non-zero says it is not logged in (FD-AGT-116).
+ */
+export const loopFailed = (r: {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}): boolean => {
+  try {
+    if ((JSON.parse(r.stdout) as { is_error?: unknown } | null)?.is_error === true) return true;
+  } catch {
+    // Codex prints text.
+  }
+  return r.exitCode !== 0 && /not logged in/i.test(`${r.stdout}\n${r.stderr}`);
+};
 
 /** Characters of the edit loop's report an execution keeps. */
 const LOOP_REPORT_MAX = 20_000;
@@ -101,13 +127,49 @@ export const loopReport = (stdout: string): string => {
   return text.length <= LOOP_REPORT_MAX ? text : text.slice(-LOOP_REPORT_MAX);
 };
 
-/** The variables a check or the edit loop never receives: the GitHub token stays with local mode. */
+/** The variables the edit loop and git never receive: the GitHub token stays with local mode. */
 const WITHHELD = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"] as const;
 
 export const workEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   const out = { ...env };
   for (const k of WITHHELD) delete out[k];
   return out;
+};
+
+/** The operator's variables a check receives by name: the search path, temporary files, locale and trusted CAs. */
+const CHECK_ENV_KEYS: ReadonlySet<string> = new Set([
+  "PATH",
+  "TMPDIR",
+  "LANG",
+  "NODE_EXTRA_CA_CERTS",
+]);
+
+/** The prefixes of the operator's variables a check receives: the locale categories and Corepack's settings. */
+const CHECK_ENV_PREFIXES = ["LC_", "COREPACK_"] as const;
+
+/** A variable name that marks a credential; such a variable never reaches a check, whatever its prefix. */
+const CREDENTIAL_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|KEY/i;
+
+/**
+ * The environment of one of the repository's checks: the allowlisted variables of the operator's environment, none
+ * whose name marks a credential, with `CI=true`, `HOME` at `home`, a directory under the execution's, and git reading
+ * no system or global configuration, so no configuration or credential file in the operator's home reaches the check.
+ * `PNPM_HOME` is not passed, so pnpm installs no global binary into the operator's (FD-IFC-114).
+ */
+export const checkEnv = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv => {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || CREDENTIAL_NAME.test(key)) continue;
+    if (CHECK_ENV_KEYS.has(key) || CHECK_ENV_PREFIXES.some((p) => key.startsWith(p)))
+      out[key] = value;
+  }
+  return {
+    ...out,
+    HOME: home,
+    CI: "true",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
 };
 
 export interface LocalWorkspaceConfig {
@@ -121,6 +183,8 @@ export interface LocalWorkspaceConfig {
   readonly env: NodeJS.ProcessEnv;
   /** Where the `pr.propose` the staged write records goes. */
   readonly intents: IntentLog;
+  /** The command Claude Code runs for an API key, the only setting the restricted edit loop reads (FD-AGT-116). */
+  readonly claudeApiKeyHelper?: string | undefined;
 }
 
 const NUL = String.fromCharCode(0);
@@ -133,7 +197,7 @@ const nul = (out: string) => out.split(NUL).filter((p) => p !== "");
  * issue reuses that worktree, renames its branch to the requested one, and gates against its merge-base with the base
  * branch (FD-AGT-099). `stage` builds the staged write against the branch's base commit, runs `stagedWriteGate`
  * with the recipe's `writeback` block as model-authored, commits the worktree on the branch only when the gate accepts,
- * and records one `pr.propose` intent for the applier.
+ * and records one `pr.propose` intent for the applier unless the change stays on the local branch (FD-AGT-110).
  */
 export const localIssueWorkspacesLayer = (
   config: LocalWorkspaceConfig,
@@ -144,7 +208,35 @@ export const localIssueWorkspacesLayer = (
       const processes = yield* LocalProcess;
       const github = yield* GithubApi;
       const work = workEnv(config.env);
-      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = work) =>
+      // Every git and wt in the worktree runs with no hook and no fsmonitor (FD-IFC-116).
+      const gitWork = gitEnv(work);
+      const checkHome = join(config.executionDir, "check-home");
+      /**
+       * The `--settings` file of a Claude Code loop the operator gave an API key helper: written once, holding that
+       * helper alone; undefined without one, null when it cannot be written (FD-AGT-116).
+       */
+      const settingsPath = join(config.executionDir, "edit-loop.settings.json");
+      const helper = config.editLoop === "claude" ? config.claudeApiKeyHelper : undefined;
+      const editSettings: Effect.Effect<string | undefined | null> =
+        helper === undefined
+          ? Effect.succeed(undefined)
+          : yield* Effect.cached(
+              Effect.tryPromise(async () => {
+                await mkdir(config.executionDir, { recursive: true });
+                await writeFile(settingsPath, editLoopSettings(helper), { mode: 0o600 });
+                return settingsPath;
+              }).pipe(
+                Effect.catch((e) =>
+                  Effect.as(
+                    Effect.logWarning("issue-pr: the edit loop's settings were not written", {
+                      detail: String(e),
+                    }),
+                    null,
+                  ),
+                ),
+              ),
+            );
+      const git = (cwd: string, args: readonly string[], env: NodeJS.ProcessEnv = gitWork) =>
         processes.run("git", args, { cwd, timeoutMs: 600_000, env });
       const gitOk = (cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) =>
         Effect.flatMap(git(cwd, args, env), (r) =>
@@ -170,7 +262,7 @@ export const localIssueWorkspacesLayer = (
           const named = yield* processes.run("wt", ["path", name], {
             cwd: config.checkout,
             timeoutMs: 60_000,
-            env: work,
+            env: gitWork,
           });
           const path = named.stdout.trim().split("\n").at(-1)?.trim() ?? "";
           if (named.exitCode !== 0 || path === "" || !existsSync(path)) return null;
@@ -250,7 +342,7 @@ export const localIssueWorkspacesLayer = (
                   local.exitCode === 0
                     ? ["add", input.name, input.branch]
                     : ["add", input.name, "-b", input.branch, `origin/${input.branch}`],
-                  { cwd: config.checkout, timeoutMs: 600_000, env: work },
+                  { cwd: config.checkout, timeoutMs: 600_000, env: gitWork },
                 );
                 dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
                 if (added.exitCode !== 0 || dir === "")
@@ -288,7 +380,7 @@ export const localIssueWorkspacesLayer = (
               const added = yield* processes.run(
                 "wt",
                 ["add", input.name, "-b", input.branch, `origin/${base}`],
-                { cwd: config.checkout, timeoutMs: 600_000, env: work },
+                { cwd: config.checkout, timeoutMs: 600_000, env: gitWork },
               );
               dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
               if (added.exitCode !== 0 || dir === "")
@@ -304,31 +396,53 @@ export const localIssueWorkspacesLayer = (
               baseCommit,
               reused: earlier !== null,
               mergeBase,
-              edit: (prompt, options) => {
-                const argv = editLoopCommand(config.editLoop, config.editModel, options.shell);
-                if (argv === null)
-                  return Effect.as(
-                    Effect.logWarning(
-                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
-                    ),
-                    { started: false, exitCode: null },
+              edit: (prompt, options) =>
+                Effect.gen(function* () {
+                  const settings = yield* editSettings;
+                  if (settings === null) return { started: false, exitCode: null };
+                  const argv = editLoopCommand(
+                    config.editLoop,
+                    config.editModel,
+                    options.shell,
+                    settings,
                   );
-                const [command, ...args] = argv;
-                return Effect.map(
-                  processes.run(command, args, {
+                  if (argv === null) {
+                    yield* Effect.logWarning(
+                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
+                    );
+                    return { started: false, exitCode: null };
+                  }
+                  const [command, ...args] = argv;
+                  const r = yield* processes.run(command, args, {
                     cwd: dir,
                     timeoutMs: EDIT_LOOP_TIMEOUT_MS,
                     stdin: prompt,
-                    env: work,
-                  }),
-                  (r) => ({ started: r.started, exitCode: r.exitCode, output: loopReport(r.stdout) }),
-                );
-              },
+                    // The loop's own git commands carry the same guard.
+                    env: gitWork,
+                  });
+                  return {
+                    started: r.started,
+                    exitCode: r.exitCode,
+                    output: loopReport(r.stdout),
+                    ...(r.started && loopFailed(r) ? { unavailable: true } : {}),
+                  };
+                }),
               run: (command, timeoutMs) =>
-                Effect.map(
-                  processes.run("sh", ["-c", command], { cwd: dir, timeoutMs, env: work }),
-                  (r) => ({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }),
-                ),
+                Effect.gen(function* () {
+                  // A failed mkdir leaves HOME unwritable, which fails the check, never widens its environment.
+                  yield* Effect.promise(() =>
+                    mkdir(checkHome, { recursive: true }).then(
+                      () => undefined,
+                      () => undefined,
+                    ),
+                  );
+                  const r = yield* processes.run("sh", ["-c", command], {
+                    cwd: dir,
+                    timeoutMs,
+                    env: checkEnv(config.env, checkHome),
+                  });
+                  return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+                }),
               diff: (from = baseCommit) =>
                 Effect.gen(function* () {
                   // Untracked files enter the diff as intent-to-add; the staged write's commit adds them in full.
@@ -411,6 +525,8 @@ export const localIssueWorkspacesLayer = (
                   if (staged.exitCode !== 0)
                     yield* commit(["commit", "--no-verify", "-q", "-m", stageInput.message]);
                   const head = (yield* commit(["rev-parse", "HEAD"])).trim();
+                  // An untrusted author's commit stays on the local branch: no pr.propose (FD-AGT-110).
+                  if (!stageInput.push) return { manifest, head };
                   appendIntent(config.intents, "propose", "pr.propose", {
                     repo: repoOf(input.repository),
                     worktree: dir,

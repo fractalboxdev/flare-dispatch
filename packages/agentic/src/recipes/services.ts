@@ -189,6 +189,8 @@ export interface EditLoopResult {
   readonly exitCode: number | null;
   /** The loop's final report, where the executable answers one; kept as an execution artifact, never acted on. */
   readonly output?: string;
+  /** Whether the loop started but reported that it could not work, such as an error result for a missing credential. */
+  readonly unavailable?: boolean;
 }
 
 /** The edit loop: the coding agent that edits the checkout in the job sandbox under the `agent` egress profile. */
@@ -198,11 +200,12 @@ export class EditLoop extends Context.Service<
 >()("@fractalboxdev/flare-dispatch-agentic/EditLoop") {}
 
 /**
- * Whether the edit loop is unavailable: its executable did not start, or exited 126 (not executable) or 127 (not
- * found). A loop that started and was killed, or exited any other code, leaves the verdict to the recipe's check.
+ * Whether the edit loop is unavailable: its executable did not start, exited 126 (not executable) or 127 (not found),
+ * or reported that it could not work. A loop that started and was killed, or exited any other code, leaves the verdict
+ * to the recipe's check.
  */
 export const editLoopUnavailable = (loop: EditLoopResult) =>
-  !loop.started || loop.exitCode === 126 || loop.exitCode === 127;
+  !loop.started || loop.exitCode === 126 || loop.exitCode === 127 || loop.unavailable === true;
 
 /** A suppression ledger row: the proposal's key, declined for good, or the matching pull request's close time. */
 export interface SuppressionEntry {

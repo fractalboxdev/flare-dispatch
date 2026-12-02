@@ -35,6 +35,8 @@ export interface Recorder {
 
 export interface FakeOptions {
   readonly shell?: (command: string) => CommandResult;
+  /** The executor's review lint over the given paths; absent, the shell provides none. */
+  readonly lint?: (paths: readonly string[]) => CommandResult;
   /** The model's answer per call; a thrown `ModelCallError` kind fails the call. */
   readonly model?: (request: ModelRequest, call: number) => string | ModelCallError;
   readonly files?: Record<string, string>;
@@ -56,6 +58,11 @@ export const recorder = (files: Record<string, string> = {}): Recorder => ({
   suppressionLookups: [],
 });
 
+const lintOf = (lint: FakeOptions["lint"]) =>
+  lint === undefined
+    ? {}
+    : { lint: (paths: readonly string[]) => Effect.sync(() => lint(paths)) };
+
 export const fakeServices = (rec: Recorder, options: FakeOptions = {}) =>
   Layer.mergeAll(
     Layer.succeed(Shell, {
@@ -65,6 +72,7 @@ export const fakeServices = (rec: Recorder, options: FakeOptions = {}) =>
           rec.timeouts.push(runOptions?.timeoutMs);
           return options.shell?.(command) ?? { exitCode: 0, stdout: "", stderr: "" };
         }),
+      ...lintOf(options.lint),
     }),
     Layer.succeed(ModelClient, {
       complete: (request) =>
