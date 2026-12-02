@@ -13,7 +13,22 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+  # A call passes each secret by name. The phase-gate job runs only on a pull request, so a call leaves its three
+  # credentials unset.
   workflow_call:
+    secrets:
+      MAMEKO_DEPLOY_KEY:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      FD_R2_CONFORMANCE_API_TOKEN:
+        required: false
+      FD_OPERATOR_OVERLAY:
+        required: false
+      FD_ACCESS_CLIENT_ID:
+        required: false
+      FD_ACCESS_CLIENT_SECRET:
+        required: false
 
 concurrency:
   group: v2-ci-${{ github.workflow }}-${{ github.ref }}
@@ -22,11 +37,17 @@ concurrency:
 env:
   STRIP_TYPES: node --experimental-strip-types --no-warnings
 
+# Every job reads the repository and writes nothing to it.
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -35,7 +56,9 @@ jobs:
   typecheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -44,7 +67,9 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -55,9 +80,10 @@ jobs:
   spec-tags:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -74,7 +100,9 @@ jobs:
   deploy-dry-run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -90,7 +118,9 @@ jobs:
   profile-reference:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -102,17 +132,14 @@ jobs:
   formal:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
-      - name: Install elan with the pinned toolchain
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain "$(cat formal/lean-toolchain)"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/elan
       - name: Install the pinned Tamarin prover and Maude
         env:
           TAMARIN_SHA256: 201be06f469e47cff554df6ca93db8366fc2c69d70c61fcbd1370a1074b469c6
@@ -147,35 +174,58 @@ jobs:
   # CREDENTIALS. `FD_OPERATOR_OVERLAY`: the operator overlay the deploy reads, for the dispatcher hostname.
   # `FD_ACCESS_CLIENT_ID`, `FD_ACCESS_CLIENT_SECRET`: a Cloudflare Access service token whose common name the overlay
   # lists among `operators`.
+  #
+  # The job runs the base commit's code alone. It reads the pull request's `.github/phase` through the API as data,
+  # checks out the base commit, and judges the move with the base commit's specs, harness entries and gate script, so
+  # a pull request cannot rewrite the gate that judges it. A runner holds every secret a job names for the whole job,
+  # so no pull-request code runs here, and the install restores and saves no cache, which a pull request's job can
+  # write. The credentials reach the records step alone.
   phase-gate:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: The phase the pull request moves to
+        id: phase
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          to="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/phase?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" | tr -d '[:space:]')"
+          if ! printf '%s' "$to" | grep -Eq '^[0-9]+$'; then
+            echo "::error::.github/phase of the pull request is not a phase number"
+            exit 1
+          fi
+          echo "to=$to" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
+          cache: "false"
       - name: phase-gate records
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          TO: ${{ steps.phase.outputs.to }}
           FD_OPERATOR_OVERLAY: ${{ secrets.FD_OPERATOR_OVERLAY }}
           FD_ACCESS_CLIENT_ID: ${{ secrets.FD_ACCESS_CLIENT_ID }}
           FD_ACCESS_CLIENT_SECRET: ${{ secrets.FD_ACCESS_CLIENT_SECRET }}
-        run: $STRIP_TYPES packages/ops/scripts/phase-gate.ts --base "$BASE" --fetch --records .tmp/phase-gate-records.json
+        run: $STRIP_TYPES packages/ops/scripts/phase-gate.ts --base "$BASE" --to "$TO" --fetch --records "$RUNNER_TEMP/phase-gate-records.json"
       - name: phase-gate
         if: ${{ !cancelled() }}
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: $STRIP_TYPES packages/ops/scripts/phase-gate.ts --base "$BASE" --records .tmp/phase-gate-records.json
+          TO: ${{ steps.phase.outputs.to }}
+        run: $STRIP_TYPES packages/ops/scripts/phase-gate.ts --base "$BASE" --to "$TO" --records "$RUNNER_TEMP/phase-gate-records.json"
 
   # FD-VER-032: mameko's coordinator suites on host-cloudflare under workerd, with FlareDispatch's application ports.
   # The job holds no Cloudflare credential, so FD-CACHE-041's real-R2 leg is skipped here and the Miniflare leg runs.
   conf:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -190,7 +240,9 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -204,7 +256,9 @@ jobs:
   sim:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -214,7 +268,9 @@ jobs:
   replay:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -225,15 +281,13 @@ jobs:
   diff:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
-      - name: Install elan with the pinned toolchain
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain "$(cat formal/lean-toolchain)"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/elan
       - run: (cd formal && lake build)
       - run: $STRIP_TYPES packages/ops/scripts/harness.ts diff --traces 10000
 
@@ -245,7 +299,9 @@ jobs:
   e2e-local:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -273,7 +329,9 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}

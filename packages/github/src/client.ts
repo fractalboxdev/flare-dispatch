@@ -123,7 +123,7 @@ export const observeHeaders = (headers: Headers, now: number): QuotaObservation 
  */
 /**
  * The `User-Agent` of every request FlareDispatch sends to GitHub's REST API: GitHub refuses a request without one, and
- * a Worker's `fetch` sends none (FD-GH-103).
+ * a Worker's `fetch` sends none (FD-GH-108).
  */
 export const GITHUB_USER_AGENT = "flare-dispatch";
 
