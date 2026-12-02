@@ -199,6 +199,48 @@ describe("improve-pr schedules", () => {
   });
 });
 
+describe("repository-scoped agentic schedules", () => {
+  it("[FD-AGT-118] [FD-INT-052] a triage-issues, triage-prs, spec-drift-pr or ci-triage-pr schedule starts one execution for the repository, on the branch it pins", async () => {
+    const scheduled = manifest([
+      {
+        recipe: "triage-issues",
+        triggers: ["cron", "dispatch"],
+        schedules: [{ cron: "0 3 * * *" }],
+      },
+      {
+        recipe: "triage-prs",
+        triggers: ["cron"],
+        schedules: [{ cron: "0 3 * * *", branch: "develop" }],
+      },
+      { recipe: "spec-drift-pr", triggers: ["cron"], schedules: [{ cron: "0 3 * * *" }] },
+      { recipe: "ci-triage-pr", triggers: ["cron"], schedules: [{ cron: "0 4 * * *" }] },
+    ]);
+    const h = await harness({
+      settings: { catalog: catalogRuns("development") },
+      repos: { [REPO]: repoWithManifest(scheduled, { branches: { main: BASE, develop: HEAD } }) },
+    });
+    const unit: TickUnit = {
+      _tag: "schedules",
+      installation: 7,
+      scheduledAt: at(3, 0),
+      repoIndex: 0,
+    };
+    const result = await h.run(runTickUnit(unit));
+    expect(result.outcome.executions).toHaveLength(3);
+    const repo = { owner: "acme", name: "app" };
+    expect(
+      h
+        .records()
+        .map((r) => [r.run, r.sha, JSON.parse(r.inputs_json as string)])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["spec-drift-pr", BASE, { repo, baseBranch: "main" }],
+      ["triage-issues", BASE, { repo }],
+      ["triage-prs", HEAD, { repo, baseBranch: "develop" }],
+    ]);
+  });
+});
+
 const pull = (n: number, head: string, updatedAgoMs: number) => ({
   number: n,
   updated_at: new Date(Date.UTC(2026, 10, 4, 12) - updatedAgoMs).toISOString(),
