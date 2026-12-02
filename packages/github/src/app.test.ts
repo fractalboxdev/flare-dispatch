@@ -206,6 +206,7 @@ const alarms = Layer.mergeAll(
   Layer.succeed(AlarmPort, { deliver: () => Effect.void }),
   fakeConcludeFacts(fakeGithub()),
   Layer.succeed(SideOutputConfig, {
+    runOf: () => Effect.succeed(null),
     appBot: { login: "flare-dispatch[bot]", name: "flare-dispatch[bot]", email: "bot@example.com" },
     slack: undefined,
     fetch: globalThis.fetch,
