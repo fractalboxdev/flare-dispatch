@@ -285,8 +285,9 @@ export type CloudAgenticServices =
 /**
  * The agentic recipes' services on the cloud executor. The model client sends no credential and reaches the model
  * route through the egress proxy, which alone holds the per-lease token; the shell and the edit loop start with the
- * sandbox environment, so no runner variable reaches them (FD-AGT-010). Artifacts go to the execution's artifact store
- * (FD-AGT-059). `ExecutionsRead` reads the control plane's executions and log routes, so the job holds no binding of the
+ * sandbox environment, so no runner variable reaches them (FD-AGT-010). The shell has no review lint, so `pr-review`
+ * reviews without lint grounding and runs no linter the checkout resolves (FD-AGT-111). Artifacts go to the
+ * execution's artifact store (FD-AGT-059). `ExecutionsRead` reads the control plane's executions and log routes, so the job holds no binding of the
  * executions table or the log store (FD-AGT-071). `IssuesRead` is `config.issuesRead` where set, else GitHub's issue
  * list through the egress proxy, and `PullRequestsRead` reads GitHub's open pull requests through it. The suppression ledger is the read the runner entry supplies.
  * `ExecutionIdentity` names the execution the lease serves.

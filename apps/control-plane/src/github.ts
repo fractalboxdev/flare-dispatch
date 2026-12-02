@@ -33,11 +33,14 @@ import {
   insertProvenanceRefresh,
   installationQuotaObjectLayer,
   ReleaseProvenance,
+  RunRecordUnread,
   SideOutputConfig,
+  type ExecutionRun,
   type ReleaseGateAnswer,
   d1CommentWrites,
   type AppOptions,
 } from "@fractalboxdev/flare-dispatch-github";
+import { agenticClosesDuplicates, agenticLabels } from "@fractalboxdev/flare-dispatch-agentic";
 import { d1IntakeStore, IntakeStore } from "@fractalboxdev/flare-dispatch-intake";
 import { APP_BINDINGS, unsetBindings } from "@fractalboxdev/flare-dispatch-ops";
 import type { ActuatorRateLimit, Actuators, AlarmPort } from "@fractalboxdev/mameko-ports";
@@ -101,11 +104,39 @@ export const recordsEndpointOf = (env: ControlPlaneEnv) => {
     : { url, secret: env.RECORDS_SIGNING_KEY as string };
 };
 
-/** The identity the App commits as, and the Slack and records endpoints where the deploy names them. */
+/**
+ * The run of an execution, from mameko's executions row, with the labels the agentic catalogue declares for it and
+ * whether it closes issues as duplicates (FD-GH-106); null for an execution with no row.
+ */
+export const executionRunOf =
+  (db: ControlPlaneEnv["DB"]) =>
+  (executionId: string): Effect.Effect<ExecutionRun | null, RunRecordUnread> =>
+    Effect.tryPromise({
+      try: () =>
+        db.prepare("select run from mameko_executions where id = ?").bind(executionId).all(),
+      catch: (cause) => new RunRecordUnread({ reason: String(cause) }),
+    }).pipe(
+      Effect.map(({ results }) => {
+        const row = results[0] as { readonly run: string } | undefined;
+        return row === undefined
+          ? null
+          : {
+              run: row.run,
+              labels: agenticLabels(row.run),
+              closesDuplicates: agenticClosesDuplicates(row.run),
+            };
+      }),
+    );
+
+/**
+ * The identity the App commits as, the Slack and records endpoints where the deploy names them, and each execution's
+ * run as mameko's executions row records it.
+ */
 export const sideOutputLayer = (env: ControlPlaneEnv, app: DeployedApp) => {
   const login = botLoginOf(app);
   const records = recordsEndpointOf(env);
   return Layer.succeed(SideOutputConfig, {
+    runOf: executionRunOf(env.DB),
     commentWrites: d1CommentWrites(env.DB),
     appBot: {
       login,

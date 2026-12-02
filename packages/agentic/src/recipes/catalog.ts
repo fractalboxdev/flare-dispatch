@@ -5,6 +5,8 @@ import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
 import type { Capability } from "@fractalboxdev/mameko-run";
 import type { AgenticDeclaration } from "../declaration.ts";
 import { PR_REVIEW_MAX_DURATION_SEC } from "./pr-review.ts";
+import { SELF_HEAL_LABELS } from "./self-heal-pr.ts";
+import { TRIAGE_LABELS } from "./triage-issues.ts";
 
 export interface AgenticSpec {
   readonly name: string;
@@ -103,6 +105,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, false),
       intentKinds: ["pr.propose"],
       writeback: writeback("flare-dispatch/improve", ["**"]),
+      labels: ["improve-pr"],
     },
     triggers: ["cron", "dispatch"],
   },
@@ -114,6 +117,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, true),
       intentKinds: ["pr.propose"],
       writeback: writeback("flare-dispatch/self-heal", ["**"]),
+      labels: [...SELF_HEAL_LABELS],
     },
     triggers: ["dispatch"],
   },
@@ -127,6 +131,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, false),
       intentKinds: ["pr.propose", "pr.close"],
       writeback: writeback("flare-dispatch/spec-drift", ["specs/**"]),
+      labels: ["spec-drift"],
     },
     triggers: ["cron"],
   },
@@ -137,6 +142,8 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       needsModel: true,
       dataClasses: classes(true, true, false),
       intentKinds: ["label", "comment", "issue"],
+      labels: Object.values(TRIAGE_LABELS),
+      closesDuplicates: true,
     },
     triggers: ["cron", "dispatch"],
   },
@@ -148,6 +155,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, true),
       intentKinds: ["pr.propose"],
       writeback: writeback("flare-dispatch/triage", [".flare-dispatch/triage/**"]),
+      labels: ["triage-prs"],
     },
     triggers: ["cron", "dispatch"],
   },
@@ -164,6 +172,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
       dataClasses: classes(true, false, false),
       intentKinds: ["pr.propose", "pr.close"],
       writeback: writeback("flare-dispatch/ci-triage", [".flare-dispatch/**"]),
+      labels: ["ci-triage"],
     },
     triggers: ["cron"],
   },
@@ -186,6 +195,7 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
         "CHANGELOG.md",
         ".flare-dispatch/release/**",
       ]),
+      labels: ["release"],
     },
     triggers: ["cron", "dispatch", "pull_request_review"],
   },
@@ -196,6 +206,18 @@ export const agenticClassRanks: Readonly<Record<string, number>> = Object.fromEn
   buildProfile("production").classes.map((c) => [c.name, c.rank]),
 );
 
+/** The labels a recipe declares (FD-GH-105, FD-GH-106); none for a run the catalogue holds no agentic entry for. */
+export const agenticLabels = (run: string): readonly string[] => {
+  const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
+  return entry?.declaration.labels ?? [];
+};
+
+/** Whether a recipe's `issue` intents may close an issue as a duplicate (FD-GH-106); false for any other run. */
+export const agenticClosesDuplicates = (run: string): boolean => {
+  const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
+  return entry?.declaration.closesDuplicates === true;
+};
+
 /** The `writeback` view the `pr.propose` applier and the writeback gate read (FD-AGT-016, FD-LOCAL-094). */
 export const agenticWriteback = (run: string) => {
   const entry = Object.hasOwn(AGENTIC_CATALOG, run) ? AGENTIC_CATALOG[run] : undefined;
@@ -204,5 +226,40 @@ export const agenticWriteback = (run: string) => {
     : {
         writeback: entry.declaration.writeback,
         declaresModel: entry.declaration.callSites.length > 0,
+        labels: agenticLabels(run),
       };
+};
+
+/**
+ * The local recipes: served only by `fd local run` on the operator's machine, whose services read the repository's
+ * context store and its canonical checkout (specs/runs/agentic.md § Local recipes). They hold no entry in the run
+ * registry, so no executor of the composed control plane is offered them.
+ */
+export const LOCAL_AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
+  "next-steps": {
+    spec: spec("next-steps", "batch", 1800, ["issue"]),
+    declaration: {
+      callSites: [{ name: "propose", tier: "judgment" }],
+      needsModel: true,
+      dataClasses: classes(true, true, false),
+      intentKinds: ["issue"],
+    },
+    triggers: ["dispatch"],
+  },
+  "issue-pr": {
+    spec: spec("issue-pr", "batch", 7200, ["pr.propose"]),
+    declaration: {
+      callSites: [
+        { name: "edit-loop", tier: "judgment" },
+        { name: "describe", tier: "transform" },
+        { name: "acceptance", tier: "judgment" },
+        { name: "revision", tier: "judgment" },
+      ],
+      needsModel: true,
+      dataClasses: classes(true, true, false),
+      intentKinds: ["pr.propose"],
+      writeback: { ...writeback("issue-", ["**"]), branchPrefix: "issue-" },
+    },
+    triggers: ["dispatch"],
+  },
 };

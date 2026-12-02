@@ -27,6 +27,17 @@ mameko lets an application register a route kind through the provider registry's
 
 FlareDispatch composes only `host-cloudflare`, so the `workers-ai` route always has its binding. The `bedrock` route exists on a deploy whose overlay sets `models.bedrock.region` and `models.bedrock.roleArn` and whose Worker holds the secrets `BEDROCK_ACCESS_KEY_ID` and `BEDROCK_SECRET_ACCESS_KEY`, the IAM credentials the `AssumeRole` call is signed with. The route calls `InvokeModel` on `bedrock-runtime.<region>.amazonaws.com` with the model entry's `upstreamModel` as the model id, signed under the role's temporary credentials; on any other deploy, the gateway skips `bedrock` entries.
 
+### Local mode's model client
+
+`fd local` ([interfaces.md](interfaces.md) § `fd local`) runs a recipe on the operator's machine with no control plane, so its model calls reach no model gateway, no allowance and no registered route. Its `ModelClient` is one of two clients on that machine, both holding the operator's own credential:
+
+| Client | Selected when | One call | Model per tier |
+| --- | --- | --- | --- |
+| Headless Claude Code | `ANTHROPIC_API_KEY` is unset | One `claude -p --safe-mode --tools "" --strict-mcp-config --no-session-persistence --output-format json` process from a fresh empty working directory, the system message as `--system-prompt`, the rest on stdin | `transform` → `claude-sonnet-5-5`, `judgment` → `claude-opus-5-5` |
+| Messages API | `ANTHROPIC_API_KEY` is set | One Messages API request | The same |
+
+`FD_MODEL_TRANSFORM` and `FD_MODEL_JUDGMENT` name another model for a tier. Safe mode and the empty working directory keep every project and user instruction file out of the call, and no tool or MCP server is offered, so a call is a completion only.
+
 ### Decide calls
 
 A decide call asks single-choice questions about one text instead of a free completion. The request carries the text as `state` and up to 64 `questions`, each with `instructions` and its options as `criteria`, an option-to-description map. It also carries chat `messages` that pose the same questions, from which a chat entry answers it and with which the gateway reserves the call maximum. A registry entry whose `api` is `decide` takes the state and questions natively. Workers AI's Clef (`@cf/cloudflare/clef`) is one: it answers each question with a `choice`, a `confidence` and per-option `probabilities`, and charges input tokens alone. Every answer reaches the job in one shape: `text` is one JSON object from question id to the chosen option, and `answers` carries each choice with whatever confidence the entry gave.
@@ -56,11 +67,17 @@ The call goes through the control plane's model route, which a Container reaches
 - **FD-MDL-024** · phase 0 · `V-UNIT` — The `bedrock` route must sign its requests in the control plane, and the control plane must be the only component that reaches `bedrock`.
 - **FD-MDL-070** · phase 0 · `V-UNIT` — The `bedrock` route must sign each `InvokeModel` request with SigV4 under the temporary credentials of an STS `AssumeRole` of `models.bedrock.roleArn` on `sts.<region>.amazonaws.com`, itself signed under `BEDROCK_ACCESS_KEY_ID` and `BEDROCK_SECRET_ACCESS_KEY`, and must reuse those credentials until 5 min before they expire; if the `AssumeRole` call fails, then the model route must answer 503 `unavailable` and send no `InvokeModel` request.
 
+### Local mode's model client
+
+- **FD-MDL-071** · phase 2 · `V-UNIT` — `fd local` must route a `transform` call to `claude-sonnet-5-5` and a `judgment` call to `claude-opus-5-5`, unless `FD_MODEL_TRANSFORM` or `FD_MODEL_JUDGMENT` names another model for that tier.
+- **FD-MDL-072** · phase 2 · `V-UNIT` — While `ANTHROPIC_API_KEY` is unset, `fd local` must make each model call as one `claude -p` process in safe mode with no tools and no MCP server, from a new empty working directory that it removes after the call, with the request's system message as the system prompt and its other messages on stdin.
+- **FD-MDL-073** · phase 2 · `V-UNIT` — `fd local` must map a model call's failure to the failure kinds of [runs/agentic.md](runs/agentic.md): a 429 or rate-limit answer to `rate-limited`, a prompt-length answer to `context-overflow`, a 401, 403 or refusal to `refused`, and any other failure, a process that does not start included, to `unavailable`.
+
 ### Decide calls
 
-- **FD-MDL-071** · phase 2 · `V-UNIT` — When a model call carries a decide request and the selected entry's `api` is `decide`, the `workers-ai` route must send the entry's model the request's `state` and `questions`, a `model` field naming the last segment of the entry's model id (`clef` for `@cf/cloudflare/clef`), and no messages; if the request holds no question, more than 64, or a question with fewer than two options, then the model route must answer 400 `model_request_invalid`.
-- **FD-MDL-072** · phase 2 · `V-UNIT` — The model route must send a decide call to the first registry entry serving its tier whose `api` is `decide`, else to the first chat entry serving it, and must never send a call without a decide request to an entry whose `api` is `decide`.
-- **FD-MDL-073** · phase 2 · `V-UNIT` — When a decide call ends, the model route must answer `text` as one JSON object from question id to the chosen option, keeping only answers that name one of their question's options, whether a decide entry answered natively or a chat entry answered in its text.
+- **FD-MDL-074** · phase 2 · `V-UNIT` — When a model call carries a decide request and the selected entry's `api` is `decide`, the `workers-ai` route must send the entry's model the request's `state` and `questions`, a `model` field naming the last segment of the entry's model id (`clef` for `@cf/cloudflare/clef`), and no messages; if the request holds no question, more than 64, or a question with fewer than two options, then the model route must answer 400 `model_request_invalid`.
+- **FD-MDL-075** · phase 2 · `V-UNIT` — The model route must send a decide call to the first registry entry serving its tier whose `api` is `decide`, else to the first chat entry serving it, and must never send a call without a decide request to an entry whose `api` is `decide`.
+- **FD-MDL-076** · phase 2 · `V-UNIT` — When a decide call ends, the model route must answer `text` as one JSON object from question id to the chosen option, keeping only answers that name one of their question's options, whether a decide entry answered natively or a chat entry answered in its text.
 
 ## Open items
 

@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CREDENTIAL_PLACEHOLDER, githubReadLayer } from "@fractalboxdev/flare-dispatch-catalog";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
-import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
+import { launchGrants, mintGrants } from "@fractalboxdev/mameko-host-cloudflare";
 import { egressOutbound } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -155,14 +155,21 @@ beforeAll(async () => {
         ...(body === undefined ? {} : { body }),
       });
       fromJob.push({ url: target, authorization: asSent.headers.get("authorization") });
-      // The setup grants the pool controller launches the `worker-deploy` Container with.
+      // The setup grants the pool controller launches the `worker-deploy` Container with: the manifest names `cf-api`
+      // among its grants, so the controller mints the deploy token as its credential.
       const settings = poolSettings(
         { DEPLOY_API_TOKEN: SENTINEL } as unknown as ControlPlaneEnv,
         buildProfile("production"),
       );
+      const launched = await mintGrants(
+        launchGrants(settings, "worker-deploy"),
+        settings.mintedGrants ?? [],
+        Number.MAX_SAFE_INTEGER,
+        async () => ({ credential: `Bearer ${SENTINEL}`, expiresAt: Number.MAX_SAFE_INTEGER }),
+      );
       const answer = await egressOutbound(
         asSent,
-        { grants: launchGrants(settings, "worker-deploy").setup, objectStoreHost: null },
+        { grants: launched.setup, objectStoreHost: null },
         (decided) => {
           const headers = new Headers(decided.headers);
           headers.set("x-forwarded-host", host);
