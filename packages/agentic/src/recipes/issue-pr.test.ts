@@ -4,6 +4,8 @@ import { LOCAL_AGENTIC_CATALOG } from "./catalog.ts";
 import { fakeServices, payload, recorder } from "./fakes.test-support.ts";
 import {
   checkCommands,
+  checkName,
+  fixPrompt,
   commitHeader,
   parseReviewFindings,
   stateOnlyReason,
@@ -142,6 +144,7 @@ const run = (script: Script = {}) => {
               return {
                 dir: "/w",
                 baseCommit: "b".repeat(40),
+                checkRunner: "/x/bin/fd-check",
                 reused: script.reused ?? false,
                 mergeBase: "m".repeat(40),
                 edit: (prompt: string, options: { readonly shell: boolean }) =>
@@ -615,6 +618,19 @@ describe("issue-pr", () => {
       _tag: "failure",
       reason: "infra: workspace: wt add exited 128",
     });
+  });
+
+  it("[FD-AGT-116] tells a trusted edit loop to run the checks through the workspace's check runner and no other way", async () => {
+    const { log } = await run();
+    const prompt = log.prompts[0] ?? "";
+    expect(prompt).toContain(
+      "Run them before you finish with `/x/bin/fd-check`, which runs them all in order in the check sandbox; `/x/bin/fd-check <name>` runs one of `install`, `lint`, `typecheck`, `test`, `rust:check`. Run them no other way.",
+    );
+    expect(fixPrompt("pnpm test", "out", "/x/bin/fd-check")).toContain(
+      "Run the check again with `/x/bin/fd-check test` before you finish.",
+    );
+    expect(checkName("pnpm install --frozen-lockfile")).toBe("install");
+    expect(checkName("pnpm rust:check")).toBe("rust:check");
   });
 
   it("[FD-AGT-006] marks an issue from outside the trusted members as untrusted data in the edit loop's prompt", () => {

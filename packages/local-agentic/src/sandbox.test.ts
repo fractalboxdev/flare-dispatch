@@ -1,19 +1,29 @@
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, connect as tcpConnect, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkName } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import {
+  checkContainerArgs,
+  checkRunNames,
+  containerEnv,
+  DEFAULT_CHECK_IMAGE,
+  HARDENING,
+} from "./check-container.ts";
+import { selectChecks } from "./check-runner.ts";
 import {
   BWRAP_FORWARDER,
   BWRAP_PROXY_PORT,
   bubblewrapArgs,
+  bubblewrapCommand,
+  refusedNote,
   registryHosts,
   registryProxy,
-  sandboxedCommand,
   sandboxEnv,
+  sandboxKind,
   sandboxPolicy,
-  seatbeltProfile,
   toolchainPaths,
   type SandboxPolicy,
 } from "./sandbox.ts";
@@ -25,10 +35,10 @@ const policy: SandboxPolicy = {
   hidden: ["/usr/local/var"],
 };
 
-/** One CONNECT through the proxy at `port`: the status line, and what the tunnel echoes of `probe`. */
-const tunnel = (port: number, target: string, probe = "ping") =>
+/** One CONNECT through the proxy at the Unix socket `socket`: the status line, and what the tunnel echoes of `probe`. */
+const tunnel = (socket: string, target: string, probe = "ping") =>
   new Promise<{ status: string; echoed: string }>((done, fail) => {
-    const s = tcpConnect(port, "127.0.0.1", () => s.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`));
+    const s = connect(socket, () => s.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`));
     let text = "";
     let status = "";
     s.on("data", (c) => {
@@ -54,44 +64,102 @@ const tunnel = (port: number, target: string, probe = "ping") =>
   });
 
 describe("the check sandbox", () => {
-  it("[FD-IFC-118] generates a macOS profile that denies by default and opens only the policy's paths and loopback", () => {
-    const profile = seatbeltProfile(policy);
-    const lines = profile.split("\n");
-    expect(lines.slice(0, 3)).toEqual(["(version 1)", "(deny default)", '(import "system.sb")']);
-    expect(lines).toContain('(allow file-read* (subpath "/usr") (subpath "/repo/.git"))');
-    expect(lines).toContain(
-      '(allow file-read* file-write* (subpath "/w/tree") (subpath "/state/e1/check-home"))',
-    );
-    expect(lines).toContain('(deny file-write* (subpath "/w/tree/.git"))');
-    expect(lines).toContain('(deny file-read* file-write* (subpath "/usr/local/var"))');
-    expect(lines).toContain('(deny process-exec (literal "/bin/launchctl"))');
-    expect(lines).toContain('(allow network-outbound (remote ip "localhost:*"))');
-    // A deny of `.git` must follow the allow of the worktree: the last matching rule decides.
-    expect(lines.indexOf('(deny file-write* (subpath "/w/tree/.git"))')).toBeGreaterThan(
-      lines.findIndex((l) => l.startsWith("(allow file-read* file-write* (subpath")),
-    );
-    // No rule other than the profile's own fixed ones opens a whole operation without a path filter.
-    expect(lines.filter((l) => /^\(allow (file-read\*|file-write\*|network\*)\)$/.test(l))).toEqual(
-      [],
-    );
+  it("[FD-IFC-118] runs a macOS check in a container and a Linux one under bubblewrap, and has none elsewhere", () => {
+    expect(sandboxKind("darwin")).toBe("docker");
+    expect(sandboxKind("linux")).toBe("bwrap");
+    expect(sandboxKind("win32")).toBeNull();
   });
 
-  it("[FD-IFC-118] emits no rule for an empty path list, since an SBPL rule without a filter matches every path", () => {
-    const profile = seatbeltProfile({ writable: [], protected: [], readable: [], hidden: [] });
-    expect(profile).not.toMatch(/\(allow file-read\*\s*\)/);
-    expect(profile).not.toMatch(/\(allow file-read\* file-write\*\s*\)/);
-    expect(profile).not.toMatch(/\(allow network\*\s*\)/);
+  it("[FD-IFC-118] runs a macOS check in a removed, unprivileged container on the run's internal network, mounting only the worktree, its read-only .git and the HOME volume", () => {
+    const names = checkRunNames("ab12cd34");
+    const args =
+      checkContainerArgs({
+        name: `${names.check}1`,
+        names,
+        image: DEFAULT_CHECK_IMAGE,
+        worktree: "/w/tree",
+        env: { CI: "true", HOME: "/home/node" },
+        command: "pnpm test",
+      }) ?? [];
+    expect(args.slice(0, 8)).toEqual([
+      "run",
+      "--rm",
+      "--name",
+      "fd-check-ab12cd34-run-1",
+      "--network",
+      "fd-check-ab12cd34",
+      "--init",
+      ...HARDENING.slice(0, 1),
+    ]);
+    expect(args.join(" ")).toContain(
+      "--cap-drop ALL --security-opt no-new-privileges --read-only --user 1000:1000",
+    );
+    const mounts = args.flatMap((a, i) => (a === "--mount" ? [`${args[i + 1]}`] : []));
+    expect(mounts).toEqual([
+      "type=volume,source=fd-check-ab12cd34-home,target=/home/node",
+      "type=bind,source=/w/tree,target=/w/tree",
+      "type=bind,source=/w/tree/.git,target=/w/tree/.git,readonly",
+    ]);
+    expect(args).not.toContain("-v");
+    expect(args).not.toContain("--volume");
+    expect(args).not.toContain("--privileged");
+    expect(args).toContain("--pids-limit");
+    expect(args.slice(-2)).toEqual(["fd-check", "pnpm test"]);
+    expect(args[args.indexOf(DEFAULT_CHECK_IMAGE) - 2]).toBe("-e");
+    expect(
+      checkContainerArgs({
+        name: "n",
+        names,
+        image: "i",
+        worktree: "/w/a,readonly=false",
+        env: {},
+        command: "true",
+      }),
+    ).toBeNull();
   });
 
-  it("[FD-IFC-118] quotes a path in the profile, so a path cannot add a rule", () => {
-    const profile = seatbeltProfile({ ...policy, writable: ['/w/a") (allow default) ("'] });
-    expect(profile).toContain('(subpath "/w/a\\") (allow default) (\\"")');
+  it("[FD-IFC-118] gives a container check no path of this machine and sends it through the run's proxy", () => {
+    expect(
+      containerEnv(
+        {
+          PATH: "/usr/bin:/bin",
+          HOME: "/state/e1/check-home",
+          TMPDIR: "/var/folders/x/T/",
+          NODE_EXTRA_CA_CERTS: "/etc/ca.pem",
+          COREPACK_HOME: "/Users/op/.cache/node/corepack",
+          LANG: "en_US.UTF-8",
+          CI: "true",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+        "fd-check-ab12cd34-proxy",
+      ),
+    ).toEqual({
+      LANG: "en_US.UTF-8",
+      CI: "true",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      HOME: "/home/node",
+      TMPDIR: "/tmp",
+      PATH: "/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      npm_config_store_dir: "/home/node/pnpm-store",
+      pnpm_config_store_dir: "/home/node/pnpm-store",
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+      HTTPS_PROXY: "http://fd-check-ab12cd34-proxy:3128",
+      HTTP_PROXY: "http://fd-check-ab12cd34-proxy:3128",
+      https_proxy: "http://fd-check-ab12cd34-proxy:3128",
+      http_proxy: "http://fd-check-ab12cd34-proxy:3128",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+      NODE_USE_ENV_PROXY: "1",
+    });
   });
 
-  it("[FD-IFC-118] runs a Linux check in its own namespaces, network included, with the worktree's .git read-only", () => {
+  it("[FD-IFC-118] runs a Linux check in its own namespaces, network and PID included, with the worktree's .git read-only", () => {
     const args = bubblewrapArgs(policy, "/w/tree");
     expect(args.slice(0, 3)).toEqual(["--die-with-parent", "--new-session", "--unshare-all"]);
     expect(args).not.toContain("--share-net");
+    expect(args.slice(3, 5)).toEqual(["--proc", "/proc"]);
     const pairs = (flag: string) => args.flatMap((a, i) => (a === flag ? [`${args[i + 1]}`] : []));
     expect(pairs("--ro-bind")).toEqual(["/usr", "/repo/.git", "/w/tree/.git"]);
     expect(pairs("--bind")).toEqual(["/w/tree", "/state/e1/check-home"]);
@@ -100,14 +168,7 @@ describe("the check sandbox", () => {
     expect(args.lastIndexOf("/w/tree/.git")).toBeGreaterThan(args.indexOf("/w/tree"));
     expect(args.slice(-4)).toEqual(["--remount-ro", "/", "--chdir", "/w/tree"]);
 
-    const argv = sandboxedCommand(
-      "bwrap",
-      policy,
-      "/w/tree",
-      "pnpm test",
-      { path: "/p/s" },
-      "/n/bin/node",
-    );
+    const argv = bubblewrapCommand(policy, "/w/tree", "pnpm test", "/p/s", "/n/bin/node");
     expect(argv.slice(argv.indexOf("--"))).toEqual([
       "--",
       "/n/bin/node",
@@ -119,12 +180,9 @@ describe("the check sandbox", () => {
       "-c",
       "pnpm test",
     ]);
-    expect(
-      sandboxedCommand("sandbox-exec", policy, "/w/tree", "pnpm test", { port: 1 }, "n"),
-    ).toEqual(["/usr/bin/sandbox-exec", "-p", seatbeltProfile(policy), "sh", "-c", "pnpm test"]);
   });
 
-  it("[FD-IFC-118] reads a toolchain from PATH and each command's prefix, never a directory that holds the operator's home or the worktree", () => {
+  it("[FD-IFC-118] reads a Linux toolchain from PATH and each command's prefix, never a directory that holds the operator's home or the worktree", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "fd-tc-")));
     const home = join(root, "home");
     const prefix = join(root, "opt", "node-22");
@@ -143,34 +201,24 @@ describe("the check sandbox", () => {
     expect(paths).toEqual([bin, prefix]);
   });
 
-  it("[FD-IFC-118] opens each policy path as named and as its real path", () => {
+  it("[FD-IFC-118] mounts each Linux policy path as named and as its real path", () => {
     const root = mkdtempSync(join(tmpdir(), "fd-pol-"));
-    const worktree = join(root, "wt");
-    const home = join(root, "home");
-    const tmp = join(root, "tmp");
-    mkdirSync(worktree);
-    mkdirSync(home);
-    mkdirSync(tmp);
+    const [worktree, home, tmp, proxyDir] = ["wt", "home", "tmp", "proxy"].map((d) => {
+      mkdirSync(join(root, d));
+      return join(root, d);
+    }) as [string, string, string, string];
     writeFileSync(join(worktree, ".git"), "gitdir: x\n");
     const p = sandboxPolicy({
-      platform: "linux",
       worktree,
       home,
       tmp,
+      proxyDir,
       gitDirs: [join(root, "missing")],
       env: { PATH: "", HOME: root },
       execPath: "/nonexistent/node",
-      developerDir: null,
     });
     expect(p.writable).toEqual([
-      ...new Set([
-        worktree,
-        realpathSync(worktree),
-        home,
-        realpathSync(home),
-        tmp,
-        realpathSync(tmp),
-      ]),
+      ...new Set([worktree, home, tmp, proxyDir].flatMap((d) => [d, realpathSync(d)])),
     ]);
     expect(p.protected).toEqual([
       ...new Set([join(worktree, ".git"), realpathSync(join(worktree, ".git"))]),
@@ -196,22 +244,34 @@ describe("the check sandbox", () => {
     ).toEqual(["npm.example.com:443", "pkgs.example.org:8443", "registry.npmjs.org:443"]);
   });
 
-  it("[FD-IFC-118] tunnels a CONNECT to an allowed registry and refuses every other host", async () => {
+  it("[FD-IFC-118] tunnels a CONNECT to an allowed registry, refuses every other host and plain request, and reports each refusal", async () => {
     const echo = createServer((s) => s.pipe(s));
     await new Promise<void>((r) => echo.listen(0, "127.0.0.1", r));
     const echoPort = (echo.address() as AddressInfo).port;
+    const socket = join(mkdtempSync(join(tmpdir(), "fd-px-")), "s");
     try {
       const out = await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const proxy = yield* registryProxy([`localhost:${echoPort}`], "loopback");
-            const port = "port" in proxy.address ? proxy.address.port : 0;
-            const allowed = yield* Effect.promise(() => tunnel(port, `LOCALHOST:${echoPort}`));
-            const other = yield* Effect.promise(() => tunnel(port, "example.com:443"));
+            const proxy = yield* registryProxy([`localhost:${echoPort}`], socket, process.execPath);
+            const allowed = yield* Effect.promise(() => tunnel(socket, `LOCALHOST:${echoPort}`));
+            const other = yield* Effect.promise(() => tunnel(socket, "example.com:443"));
             const otherPort = yield* Effect.promise(() =>
-              tunnel(port, `localhost:${echoPort + 1}`),
+              tunnel(socket, `localhost:${echoPort + 1}`),
             );
-            return { allowed, other, otherPort, refused: proxy.refused() };
+            const plain = yield* Effect.promise(
+              () =>
+                new Promise<string>((done) => {
+                  const s = connect(socket, () =>
+                    s.write("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+                  );
+                  s.once("data", (d) => {
+                    s.destroy();
+                    done(d.toString("utf8").split("\r\n")[0] ?? "");
+                  });
+                }),
+            );
+            return { allowed, other, otherPort, plain, refused: proxy.refused() };
           }),
         ),
       );
@@ -221,66 +281,66 @@ describe("the check sandbox", () => {
       });
       expect(out.other.status).toBe("HTTP/1.1 403 Forbidden");
       expect(out.otherPort.status).toBe("HTTP/1.1 403 Forbidden");
-      expect(out.refused).toEqual(["example.com:443", `localhost:${echoPort + 1}`]);
+      expect(out.plain).toBe("HTTP/1.1 403 Forbidden");
+      expect(out.refused).toEqual([
+        "example.com:443",
+        `localhost:${echoPort + 1}`,
+        "http://example.com/",
+      ]);
+      expect(refusedNote(out.refused.slice(0, 1), ["registry.npmjs.org:443"])).toBe(
+        "\nThe check sandbox refused a connection to example.com:443; a check reaches only registry.npmjs.org:443.",
+      );
     } finally {
       echo.close();
     }
   });
 
-  it("[FD-IFC-118] reads the whole Xcode bundle of the active developer directory", () => {
-    const p = sandboxPolicy({
-      platform: "darwin",
-      worktree: "/nonexistent/w",
-      home: "/nonexistent/h",
-      tmp: "/nonexistent/t",
-      gitDirs: [],
-      env: {},
-      execPath: "/nonexistent/node",
-      developerDir: tmpdir(),
-    });
-    expect(p.readable).toContain(realpathSync(tmpdir()));
-    const bundle = mkdtempSync(join(tmpdir(), "fd-x-"));
-    mkdirSync(join(bundle, "Xcode.app", "Contents", "Developer"), { recursive: true });
-    const xcode = sandboxPolicy({
-      platform: "darwin",
-      worktree: "/nonexistent/w",
-      home: "/nonexistent/h",
-      tmp: "/nonexistent/t",
-      gitDirs: [],
-      env: {},
-      execPath: "/nonexistent/node",
-      developerDir: join(bundle, "Xcode.app", "Contents", "Developer"),
-    });
-    expect(xcode.readable).toContain(realpathSync(join(bundle, "Xcode.app")));
-  });
-
-  it("[FD-IFC-118] gives a sandboxed check its own temporary directory, no COREPACK_HOME, and the registry proxy", () => {
+  it("[FD-IFC-118] gives a Linux check its own temporary directory, no COREPACK_HOME, pnpm's store in its HOME, and the registry proxy", () => {
     const env = sandboxEnv(
       {
-        PATH: "/opt/homebrew/bin:/usr/bin:/bin",
+        PATH: "/usr/bin:/bin",
         HOME: "/state/e1/check-home",
-        TMPDIR: "/var/folders/x/T/",
-        COREPACK_HOME: "/Users/op/.cache/node/corepack",
+        TMPDIR: "/tmp/",
+        COREPACK_HOME: "/home/op/.cache/node/corepack",
         COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
         CI: "true",
       },
-      "/var/folders/x/T/fd-check-1",
-      "http://127.0.0.1:5000",
-      "/Applications/Xcode.app/Contents/Developer",
+      "/tmp/fd-check-1",
+      "http://127.0.0.1:3128",
+      24,
     );
     expect(env).toEqual({
-      PATH: "/opt/homebrew/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin",
+      PATH: "/usr/bin:/bin",
       HOME: "/state/e1/check-home",
       npm_config_store_dir: "/state/e1/check-home/pnpm-store",
-      TMPDIR: "/var/folders/x/T/fd-check-1",
+      pnpm_config_store_dir: "/state/e1/check-home/pnpm-store",
+      TMPDIR: "/tmp/fd-check-1",
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
       CI: "true",
-      HTTPS_PROXY: "http://127.0.0.1:5000",
-      HTTP_PROXY: "http://127.0.0.1:5000",
-      https_proxy: "http://127.0.0.1:5000",
-      http_proxy: "http://127.0.0.1:5000",
+      HTTPS_PROXY: "http://127.0.0.1:3128",
+      HTTP_PROXY: "http://127.0.0.1:3128",
+      https_proxy: "http://127.0.0.1:3128",
+      http_proxy: "http://127.0.0.1:3128",
       NO_PROXY: "localhost,127.0.0.1,::1",
       no_proxy: "localhost,127.0.0.1,::1",
+      NODE_USE_ENV_PROXY: "1",
     });
+    // Node 22 warns on every process that sets it, so a Linux toolchain before Node 24 keeps its own fetch direct.
+    expect(sandboxEnv({ HOME: "/h" }, "/t", "http://127.0.0.1:3128", 22)).not.toHaveProperty(
+      "NODE_USE_ENV_PROXY",
+    );
+  });
+
+  it("[FD-AGT-116] serves the edit loop every check in order, or the one a name selects, and nothing else", () => {
+    const checks = ["pnpm install --frozen-lockfile", "pnpm lint", "pnpm test"];
+    expect(checks.map(checkName)).toEqual(["install", "lint", "test"]);
+    expect(checkName("npm ci")).toBe("install");
+    expect(checkName("npm run typecheck")).toBe("typecheck");
+    expect(selectChecks(checks, [])).toEqual({ commands: checks });
+    expect(selectChecks(checks, ["test"])).toEqual({ commands: ["pnpm test"] });
+    expect(selectChecks(checks, ["curl"])).toEqual({
+      usage: "usage: fd-check [install | lint | test]\n",
+    });
+    expect(selectChecks(checks, ["test", "&&", "curl"])).toHaveProperty("usage");
   });
 });

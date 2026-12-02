@@ -1,23 +1,18 @@
-// The sandbox a trusted author's `issue-pr` checks run in on this machine (FD-IFC-118): `sandbox-exec` with a profile
-// generated for each check on macOS, bubblewrap on Linux. A check reads the system and toolchain directories, the
-// repository's git directories and what it writes; it writes the worktree, its own HOME, which holds its package store,
-// and its own temporary directory; and it reaches the network only through a proxy `fd local` runs beside it, which
-// opens a tunnel to the package registries alone.
+// The sandbox a trusted author's `issue-pr` checks run in on this machine (FD-IFC-118): a Linux container on macOS
+// (check-container.ts), bubblewrap on Linux (this file). Either way a check sees no other process of the operator's,
+// writes only the worktree, its own HOME, which holds its package store, and its own temporary directory, never the
+// worktree's `.git`, and reaches the network only through a proxy that opens a tunnel to the package registries alone.
+import { spawn } from "node:child_process";
 import { accessSync, constants, realpathSync } from "node:fs";
-import { createServer } from "node:http";
-import { connect, type Socket } from "node:net";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { Effect, Schema } from "effect";
 import { processDetail, type LocalProcess } from "./process.ts";
 
-/** The tool that sandboxes a check on this platform; null where `fd local` has none. */
-export type SandboxKind = "sandbox-exec" | "bwrap";
+/** The sandbox a check runs in on this platform; null where `fd local` has none. */
+export type SandboxKind = "docker" | "bwrap";
 
 export const sandboxKind = (platform: NodeJS.Platform): SandboxKind | null =>
-  platform === "darwin" ? "sandbox-exec" : platform === "linux" ? "bwrap" : null;
-
-/** macOS's `sandbox-exec`, by its absolute path, so no `PATH` entry stands in for it. */
-export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+  platform === "darwin" ? "docker" : platform === "linux" ? "bwrap" : null;
 
 /** A check sandbox that cannot start on this machine: the tool is missing, or it refuses to start. */
 export class SandboxUnavailable extends Schema.TaggedError<SandboxUnavailable>()(
@@ -25,33 +20,17 @@ export class SandboxUnavailable extends Schema.TaggedError<SandboxUnavailable>()
   { detail: Schema.String },
 ) {}
 
-/** The paths one check's sandbox opens, each a real path. */
+/** The paths one Linux check's sandbox mounts. */
 export interface SandboxPolicy {
-  /** Read and write: the worktree, the check's HOME and its temporary directory. */
+  /** Read and write: the worktree, the check's HOME, its temporary directory and the registry proxy's socket. */
   readonly writable: readonly string[];
   /** Read only under a writable path: the worktree's `.git`, which names the git directory `fd local`'s own git uses. */
   readonly protected: readonly string[];
   /** Read only: the system and toolchain directories, the repository's git directories and single files. */
   readonly readable: readonly string[];
-  /** Neither read nor written under a readable path: the data, not tools, a package manager's prefix holds. */
+  /** Covered by an empty directory under a readable path: the data, not tools, a package manager's prefix holds. */
   readonly hidden: readonly string[];
 }
-
-/** The macOS directories and files every check reads: the system, its shell selection, and the developer tools. */
-const DARWIN_SYSTEM = [
-  "/bin",
-  "/sbin",
-  "/usr",
-  "/System",
-  "/Library/Apple",
-  "/Library/Developer/CommandLineTools",
-  "/Library/Preferences/com.apple.dt.Xcode.plist",
-  "/opt/homebrew",
-  "/nix/store",
-  "/private/etc",
-  "/private/var/db/timezone",
-  "/private/var/select",
-] as const;
 
 /** The Linux directories and files every check reads: the system, its libraries, and the name and CA configuration. */
 const LINUX_SYSTEM = [
@@ -77,7 +56,7 @@ const LINUX_SYSTEM = [
 ] as const;
 
 /** Data directories under a readable prefix: databases and logs a package manager keeps beside its tools. */
-const HIDDEN = ["/usr/local/var", "/opt/homebrew/var"] as const;
+const HIDDEN = ["/usr/local/var"] as const;
 
 /** The commands whose install prefix a check reads, wherever `PATH` finds them. */
 const TOOLCHAIN_COMMANDS = ["node", "npm", "npx", "pnpm", "corepack", "yarn", "git"] as const;
@@ -141,7 +120,6 @@ export const toolchainPaths = (
 };
 
 export interface SandboxPolicyInput {
-  readonly platform: NodeJS.Platform;
   readonly worktree: string;
   /** The check's HOME, a directory under the execution's. */
   readonly home: string;
@@ -152,19 +130,13 @@ export interface SandboxPolicyInput {
   /** The operator's environment: its `PATH`, `HOME` and `NODE_EXTRA_CA_CERTS` decide what else the check reads. */
   readonly env: NodeJS.ProcessEnv;
   readonly execPath: string;
-  /**
-   * The active developer directory on macOS, `xcode-select -p`; null elsewhere or without one. Where it is an Xcode
-   * bundle's, the check reads the whole bundle, whose frameworks `xcrun` loads.
-   */
-  readonly developerDir: string | null;
-  /** Read and written on Linux only: the directory of the registry proxy's socket. */
-  readonly proxyDir?: string;
+  /** The directory of the registry proxy's socket. */
+  readonly proxyDir: string;
 }
 
 /**
- * The paths one check's sandbox opens, each both as named and as its real path: `sandbox-exec` matches a real path,
- * and bubblewrap mounts a path where it is named, so a symbolic link such as `/bin` resolves inside the sandbox. A path
- * that does not exist is left out.
+ * The paths one Linux check's sandbox mounts, each both as named and as its real path, so a symbolic link such as
+ * `/bin` resolves inside the sandbox. A path that does not exist is left out.
  */
 export const sandboxPolicy = (input: SandboxPolicyInput): SandboxPolicy => {
   const present = (paths: readonly (string | null | undefined)[]) => [
@@ -178,68 +150,25 @@ export const sandboxPolicy = (input: SandboxPolicyInput): SandboxPolicy => {
   const writable = present([input.worktree, input.home, input.tmp, input.proxyDir]);
   const operatorHome = input.env["HOME"] === undefined ? null : real(input.env["HOME"]);
   const avoid = [...writable, ...(operatorHome === null ? [] : [operatorHome])];
-  const system = input.platform === "darwin" ? DARWIN_SYSTEM : LINUX_SYSTEM;
   const caFile = input.env["NODE_EXTRA_CA_CERTS"];
   return {
     writable,
     protected: present([join(input.worktree, ".git")]),
     readable: present([
-      ...system,
+      ...LINUX_SYSTEM,
       ...toolchainPaths(input.env["PATH"], input.execPath, avoid),
       ...input.gitDirs,
-      input.developerDir === null
-        ? null
-        : input.developerDir.replace(/(\.app)\/Contents\/Developer\/?$/, "$1"),
       caFile !== undefined && isAbsolute(caFile) ? caFile : null,
     ]),
     hidden: present([...HIDDEN]),
   };
 };
 
-const sbplString = (path: string) => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-
-/** One rule over `paths`, or none where `paths` is empty: an SBPL rule with no filter matches every path. */
-const rule = (verb: "allow" | "deny", operations: string, paths: readonly string[]) =>
-  paths.length === 0
-    ? []
-    : [`(${verb} ${operations} ${paths.map((p) => `(subpath ${sbplString(p)})`).join(" ")})`];
-
 /**
- * The `sandbox-exec` profile of one check. Everything not allowed is denied: file reads outside `readable` and
- * `writable` (a path's metadata excepted, so a path resolves), writes outside `writable` and into `protected`, every
- * Mach service but the system's own, `launchctl`, which would hand the check the operator's `SSH_AUTH_SOCK`, and every
- * socket but loopback TCP and Unix sockets under `writable`. Loopback stays open because a test suite talks to the
- * servers it starts, which macOS cannot tell from another process's (FD-IFC-118).
- */
-export const seatbeltProfile = (policy: SandboxPolicy): string =>
-  [
-    "(version 1)",
-    "(deny default)",
-    '(import "system.sb")',
-    "(allow process-fork process-exec)",
-    "(allow signal (target same-sandbox))",
-    "(allow process-info* (target same-sandbox))",
-    "(allow sysctl-read)",
-    "(allow ipc-posix-sem)",
-    "(allow pseudo-tty)",
-    '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
-    "(allow file-read-metadata file-test-existence)",
-    ...rule("allow", "file-read*", policy.readable),
-    ...rule("allow", "file-read* file-write*", policy.writable),
-    ...rule("deny", "file-write*", policy.protected),
-    ...rule("deny", "file-read* file-write*", policy.hidden),
-    '(deny process-exec (literal "/bin/launchctl"))',
-    "(allow system-socket)",
-    '(allow network-bind network-inbound (local ip "localhost:*"))',
-    '(allow network-outbound (remote ip "localhost:*"))',
-    ...rule("allow", "network*", policy.writable),
-  ].join("\n");
-
-/**
- * The `bwrap` options of one check: every namespace its own, the network one included, so the check's loopback is its
- * own; a fresh `/proc`, `/dev` and `/tmp`; `readable` and `protected` bound read-only, `writable` read-write, `hidden`
- * covered by an empty directory, and every other path of the sandbox's root read-only; and the worktree as the working
- * directory.
+ * The `bwrap` options of one check: every namespace its own, so the check sees no process but its own and no
+ * `/proc/<pid>/environ` of the operator's, and its loopback is its own; the sandbox dies with `fd local`; a fresh
+ * `/proc`, `/dev` and `/tmp`; `readable` and `protected` bound read-only, `writable` read-write, `hidden` covered by an
+ * empty directory, and every other path of the sandbox's root read-only; and the worktree as the working directory.
  */
 export const bubblewrapArgs = (policy: SandboxPolicy, cwd: string): readonly string[] => [
   "--die-with-parent",
@@ -284,69 +213,69 @@ server.listen(Number(port), "127.0.0.1", () => {
   child.on("exit", (code) => process.exit(code ?? 1));
 });`;
 
-/** Where the registry proxy listens: a loopback port on macOS, a Unix socket a Linux check's forwarder reaches. */
-export type ProxyAddress = { readonly port: number } | { readonly path: string };
-
-/** The command line that runs `command` under `sh -c` in the sandbox `kind` with `policy`. */
-export const sandboxedCommand = (
-  kind: SandboxKind,
+/** The command line that runs `command` under `sh -c` in a Linux check's sandbox. */
+export const bubblewrapCommand = (
   policy: SandboxPolicy,
   cwd: string,
   command: string,
-  proxy: ProxyAddress,
+  proxySocket: string,
   execPath: string,
-): readonly [string, ...string[]] =>
-  kind === "sandbox-exec"
-    ? [SANDBOX_EXEC, "-p", seatbeltProfile(policy), "sh", "-c", command]
-    : [
-        "bwrap",
-        ...bubblewrapArgs(policy, cwd),
-        "--",
-        execPath,
-        "-e",
-        BWRAP_FORWARDER,
-        "path" in proxy ? proxy.path : "",
-        String(BWRAP_PROXY_PORT),
-        "sh",
-        "-c",
-        command,
-      ];
+): readonly [string, ...string[]] => [
+  "bwrap",
+  ...bubblewrapArgs(policy, cwd),
+  "--",
+  execPath,
+  "-e",
+  BWRAP_FORWARDER,
+  proxySocket,
+  String(BWRAP_PROXY_PORT),
+  "sh",
+  "-c",
+  command,
+];
 
 /** Hosts a check never sends through the proxy. */
 const LOOPBACK = "localhost,127.0.0.1,::1";
 
 /**
- * A sandboxed check's environment: the check environment of FD-IFC-114 with `TMPDIR` at the check's own temporary
+ * The variables that send a check's HTTP traffic through the proxy at `proxyUrl`, and with `nodeFetch` Node's own
+ * `fetch` too, which Corepack downloads through; Node 22 prints a warning on every process that sets it, Node 24 none.
+ */
+export const proxyEnv = (proxyUrl: string, nodeFetch: boolean): NodeJS.ProcessEnv => ({
+  HTTPS_PROXY: proxyUrl,
+  HTTP_PROXY: proxyUrl,
+  https_proxy: proxyUrl,
+  http_proxy: proxyUrl,
+  NO_PROXY: LOOPBACK,
+  no_proxy: LOOPBACK,
+  ...(nodeFetch ? { NODE_USE_ENV_PROXY: "1" } : {}),
+});
+
+/**
+ * A Linux check's environment: the check environment of FD-IFC-114 with `TMPDIR` at the check's own temporary
  * directory, no `COREPACK_HOME`, so Corepack's downloads stay in the check's HOME, pnpm's store in that HOME, and every
- * proxy variable naming the registry proxy. The store is named because bubblewrap mounts the worktree and the HOME
- * apart, and pnpm, which cannot hard-link across mounts, would otherwise put its store in the worktree.
- * On macOS, where `/usr/bin/git` runs `xcrun`, whose cache the sandbox does not let it write, `PATH` names the active
- * developer directory's `usr/bin` just ahead of `/usr/bin`, so `git` is the binary `xcrun` would run.
+ * proxy variable naming the registry proxy, Node's own `fetch` included where `nodeMajor` is 24 or later. The store is
+ * named, for pnpm before and after version 11, because bubblewrap mounts the worktree and the HOME apart, and pnpm,
+ * which cannot hard-link across mounts, would otherwise put its store in the worktree.
  */
 export const sandboxEnv = (
   env: NodeJS.ProcessEnv,
   tmp: string,
   proxyUrl: string,
-  developerDir: string | null,
+  nodeMajor: number = Number(process.versions.node.split(".")[0]),
 ): NodeJS.ProcessEnv => {
   const out: NodeJS.ProcessEnv = { ...env };
   delete out["COREPACK_HOME"];
-  if (developerDir !== null && out["PATH"] !== undefined) {
-    const entries = out["PATH"].split(delimiter);
-    const at = entries.indexOf("/usr/bin");
-    if (at >= 0) entries.splice(at, 0, join(developerDir, "usr", "bin"));
-    out["PATH"] = entries.join(delimiter);
-  }
   return {
     ...out,
-    ...(out["HOME"] === undefined ? {} : { npm_config_store_dir: join(out["HOME"], "pnpm-store") }),
+    ...(out["HOME"] === undefined
+      ? {}
+      : {
+          npm_config_store_dir: join(out["HOME"], "pnpm-store"),
+          pnpm_config_store_dir: join(out["HOME"], "pnpm-store"),
+        }),
     TMPDIR: tmp,
-    HTTPS_PROXY: proxyUrl,
-    HTTP_PROXY: proxyUrl,
-    https_proxy: proxyUrl,
-    http_proxy: proxyUrl,
-    NO_PROXY: LOOPBACK,
-    no_proxy: LOOPBACK,
+    ...proxyEnv(proxyUrl, nodeMajor >= 24),
   };
 };
 
@@ -373,115 +302,125 @@ export const registryHosts = (npmrc: string | null): readonly string[] => {
   return [...hosts].sort();
 };
 
-/** The registry proxy of one check: where it listens, and each `CONNECT` target it refused. */
+/**
+ * The registry proxy, as the Node program both sandboxes run: an HTTP proxy that opens a `CONNECT` tunnel to a
+ * `host:port` among its arguments after the first and answers 403 to any other `CONNECT` and to every plain request,
+ * printing `refused <target>` for each. Its first argument is a TCP port, on which it listens on every interface of
+ * its container, or a Unix socket path. It prints `listening` once it accepts connections.
+ */
+export const REGISTRY_PROXY = `const http = require("node:http");
+const net = require("node:net");
+const [listen, ...allowed] = process.argv.slice(1);
+const hosts = new Set(allowed.map((h) => h.toLowerCase()));
+const refuse = (target) => process.stdout.write("refused " + JSON.stringify(target) + "\\n");
+const server = http.createServer((req, res) => {
+  refuse(String(req.url || ""));
+  res.writeHead(403).end();
+});
+server.on("connect", (req, client, head) => {
+  client.on("error", () => client.destroy());
+  const target = String(req.url || "");
+  const m = /^([A-Za-z0-9.-]+):(\\d{1,5})$/.exec(target);
+  if (m === null || !hosts.has(m[1].toLowerCase() + ":" + m[2])) {
+    refuse(target);
+    client.end("HTTP/1.1 403 Forbidden\\r\\n\\r\\n");
+    return;
+  }
+  const upstream = net.connect(Number(m[2]), m[1], () => {
+    client.write("HTTP/1.1 200 Connection Established\\r\\n\\r\\n");
+    if (head.length > 0) upstream.write(head);
+    upstream.pipe(client);
+    client.pipe(upstream);
+  });
+  upstream.on("error", () => client.destroy());
+  client.on("close", () => upstream.destroy());
+});
+server.listen(/^\\d+$/.test(listen) ? { port: Number(listen), host: "0.0.0.0" } : { path: listen }, () =>
+  process.stdout.write("listening\\n"),
+);`;
+
+/** The targets among a registry proxy's output lines that it refused, in order. */
+export const refusedTargets = (output: string): readonly string[] =>
+  output.split("\n").flatMap((line) => {
+    if (!line.startsWith("refused ")) return [];
+    try {
+      return [String(JSON.parse(line.slice("refused ".length)))];
+    } catch {
+      return [];
+    }
+  });
+
+/** The note a check's stderr ends with where the registry proxy refused a connection during it. */
+export const refusedNote = (refused: readonly string[], registries: readonly string[]) =>
+  refused.length === 0
+    ? ""
+    : `\nThe check sandbox refused a connection to ${refused.join(", ")}; a check reaches only ${registries.join(", ")}.`;
+
+/** The registry proxy of one Linux check, running beside it as this machine's process. */
 export interface RegistryProxy {
-  readonly address: ProxyAddress;
   readonly refused: () => readonly string[];
 }
 
 /**
- * An HTTP proxy for one check, closed with its scope: it opens a `CONNECT` tunnel to a `host:port` in `allowed` and
- * answers 403 to any other `CONNECT` and to every plain request, so the check reaches the registries and no other host.
- * It listens on a loopback port, or on the Unix socket `path` names.
+ * Runs the registry proxy on this machine for one Linux check, listening on the Unix socket `socket`, until the scope
+ * closes; fails where it does not start listening within 30 s.
  */
-export const registryProxy = (
-  allowed: readonly string[],
-  listen: { readonly path: string } | "loopback",
-) =>
+export const registryProxy = (allowed: readonly string[], socket: string, execPath: string) =>
   Effect.acquireRelease(
     Effect.callback<
-      { readonly proxy: RegistryProxy; readonly close: () => Promise<void> },
+      { readonly proxy: RegistryProxy; readonly stop: () => void },
       SandboxUnavailable
     >((resume) => {
-      const hosts = new Set(allowed);
-      const sockets = new Set<Socket>();
-      const refused: string[] = [];
-      const track = (s: Socket) => {
-        sockets.add(s);
-        s.on("close", () => sockets.delete(s));
+      let output = "";
+      let started = false;
+      const child = spawn(execPath, ["-e", REGISTRY_PROXY, socket, ...allowed], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {},
+      });
+      const fail = (detail: string) => {
+        if (started) return;
+        started = true;
+        child.kill("SIGKILL");
+        resume(Effect.fail(new SandboxUnavailable({ detail: `registry proxy: ${detail}` })));
       };
-      const server = createServer((_req, res) => {
-        res.writeHead(403).end();
-      });
-      server.on("connection", track);
-      server.on("connect", (req, client: Socket, head: Buffer) => {
-        // A check that resets its connection ends its tunnel, never this process.
-        client.on("error", () => client.destroy());
-        const target = String(req.url ?? "");
-        const m = /^([A-Za-z0-9.-]+):(\d{1,5})$/.exec(target);
-        if (m === null || !hosts.has(`${(m[1] as string).toLowerCase()}:${m[2]}`)) {
-          refused.push(target);
-          client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
-          return;
-        }
-        const upstream = connect(Number(m[2]), m[1] as string, () => {
-          client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-          if (head.length > 0) upstream.write(head);
-          upstream.pipe(client);
-          client.pipe(upstream);
-        });
-        track(upstream);
-        upstream.on("error", () => client.destroy());
-        client.on("close", () => upstream.destroy());
-      });
-      const close = () =>
-        new Promise<void>((done) => {
-          for (const s of sockets) s.destroy();
-          server.close(() => done());
-        });
-      let listening = false;
-      server.on("error", (e) => {
-        if (!listening)
-          resume(Effect.fail(new SandboxUnavailable({ detail: `registry proxy: ${e.message}` })));
-      });
-      server.listen(
-        listen === "loopback" ? { port: 0, host: "127.0.0.1" } : { path: listen.path },
-        () => {
-          listening = true;
-          const bound = server.address();
+      const timer = setTimeout(() => fail("it did not start listening"), 30_000);
+      child.stdout.on("data", (c: Buffer) => {
+        output += c.toString("utf8");
+        if (!started && output.includes("listening\n")) {
+          started = true;
+          clearTimeout(timer);
           resume(
             Effect.succeed({
-              proxy: {
-                address:
-                  listen === "loopback"
-                    ? { port: typeof bound === "object" && bound !== null ? bound.port : 0 }
-                    : { path: listen.path },
-                refused: () => [...refused],
-              },
-              close,
+              proxy: { refused: () => refusedTargets(output) },
+              stop: () => child.kill("SIGKILL"),
             }),
           );
-        },
-      );
+        }
+      });
+      child.stderr.on("data", () => {});
+      child.on("error", (e) => fail(e.message));
+      child.on("exit", (code) => fail(`it exited ${code ?? "on a signal"}`));
     }),
-    ({ close }) => Effect.promise(close),
+    ({ stop }) => Effect.sync(stop),
   ).pipe(Effect.map(({ proxy }) => proxy));
 
 /**
- * Starts the sandbox `kind` once around `true`, so a missing tool, or one this machine does not let start, fails the
- * run before any check runs, naming the tool, never letting the check run unsandboxed.
+ * Starts bubblewrap once around `true`, so a missing tool, or one this machine does not let start, fails the run before
+ * any check runs, naming the tool, never letting the check run unsandboxed.
  */
-export const probeSandbox = (
-  kind: SandboxKind,
-  processes: LocalProcess["Service"],
-  env: NodeJS.ProcessEnv,
-) =>
+export const probeBubblewrap = (processes: LocalProcess["Service"], env: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
-    const [command, ...args] =
-      kind === "sandbox-exec"
-        ? [SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]
-        : ["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "true"];
-    const r = yield* processes.run(command as string, args, {
-      cwd: "/",
-      timeoutMs: 60_000,
-      env: env["PATH"] === undefined ? {} : { PATH: env["PATH"] },
-    });
+    const r = yield* processes.run(
+      "bwrap",
+      ["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "true"],
+      { cwd: "/", timeoutMs: 60_000, env: env["PATH"] === undefined ? {} : { PATH: env["PATH"] } },
+    );
     if (!r.started)
       return yield* new SandboxUnavailable({
-        detail: `${kind} is not available: ${processDetail(r)}`,
+        detail: `bwrap is not available: ${processDetail(r)}`,
       });
     if (r.exitCode !== 0)
       return yield* new SandboxUnavailable({
-        detail: `${kind} cannot start a sandbox here: ${processDetail(r)}`,
+        detail: `bwrap cannot start a sandbox here: ${processDetail(r)}`,
       });
   });

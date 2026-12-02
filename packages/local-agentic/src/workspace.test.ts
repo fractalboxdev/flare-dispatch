@@ -1,7 +1,9 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
+import { type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { editLoopUnavailable, IssueWorkspaces } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Exit, Layer } from "effect";
@@ -11,7 +13,7 @@ import { intentLog } from "./intents.ts";
 import { LocalProcess, LocalProcessLive, type ProcessResult } from "./process.ts";
 import {
   checkEnv,
-  EDIT_LOOP_COMMANDS,
+  editLoopCommands,
   editLoopCommand,
   editLoopSettings,
   loopFailed,
@@ -32,11 +34,10 @@ const git = (cwd: string, ...args: string[]) =>
     },
   });
 
-/** Whether this machine starts a macOS sandbox: false off macOS, and inside one, which cannot start another. */
-const seatbelt =
+/** Whether this machine runs macOS checks: macOS, with a `docker` that reaches a container engine. */
+const containers =
   process.platform === "darwin" &&
-  spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"])
-    .status === 0;
+  spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0;
 
 /** Whether `command` is an executable along this process's `PATH`. */
 const onPath = (command: string) =>
@@ -73,7 +74,12 @@ snapshots:
  * temporary directory, so the test reaches neither GitHub nor the real worktree root.
  */
 const fixture = (
-  claude: { readonly exitCode: number; readonly stdout: string } = { exitCode: 0, stdout: "{}" },
+  claude: {
+    readonly exitCode: number;
+    readonly stdout: string;
+    /** A shell command the stand-in for the loop runs with the loop's environment, its output the loop's result. */
+    readonly script?: string;
+  } = { exitCode: 0, stdout: "{}" },
   answer?: (call: ProcessCall) => ProcessResult | undefined,
 ) => {
   const root = mkdtempSync(join(tmpdir(), "fd-ws-"));
@@ -113,6 +119,11 @@ const fixture = (
               (r) => ({ ...r, stdout: `${dir}\n` }),
             );
           }
+          if (command === "claude" && claude.script !== undefined)
+            return Effect.map(live.run("sh", ["-c", claude.script], options), (r) => ({
+              ...r,
+              stdout: JSON.stringify({ result: `${r.stdout}${r.stderr}` }),
+            }));
           if (command === "claude")
             return Effect.sync(() => {
               writeFileSync(join(options.cwd, "a.txt"), "two\n");
@@ -499,8 +510,11 @@ describe("issue-pr's local workspace", () => {
     expect(editLoopCommand("codex", "m", false)).toBeNull();
   });
 
-  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to the check commands", () => {
-    const claude = editLoopCommand("claude", "claude-opus-5-5", true) ?? ([] as readonly string[]);
+  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to the check runner and read-only git", () => {
+    const runner = "/state/executions/e1/bin/fd-check";
+    const claude =
+      editLoopCommand("claude", "claude-opus-5-5", true, undefined, runner) ??
+      ([] as readonly string[]);
     expect(claude).toEqual([
       "claude",
       "-p",
@@ -515,7 +529,7 @@ describe("issue-pr's local workspace", () => {
       "--permission-prompts",
       "none",
       "--allowedTools",
-      EDIT_LOOP_COMMANDS.join(" "),
+      `Bash(${runner}) Bash(${runner} *) Bash(git diff*) Bash(git status*) Bash(git log*)`,
       "--disallowedTools",
       "WebFetch WebSearch",
       "--no-session-persistence",
@@ -523,7 +537,8 @@ describe("issue-pr's local workspace", () => {
       "json",
     ]);
     expect(claude).not.toContain("--setting-sources");
-    expect(EDIT_LOOP_COMMANDS.every((c) => c.startsWith("Bash("))).toBe(true);
+    // No rule lets the loop's own shell run a package script or a build tool.
+    expect(editLoopCommands(runner).join(" ")).not.toMatch(/pnpm|npm|cargo|node|npx|yarn/);
     expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
   });
 
@@ -842,6 +857,18 @@ describe("issue-pr's local workspace", () => {
         openIssue(22, true).pipe(Effect.provide(sandboxed(fixture(), "win32"))),
       );
       expect(failure(windows)).toContain("check sandbox: fd local has no check sandbox on win32");
+
+      const noDocker = fixture(undefined, (call) =>
+        call.command === "docker"
+          ? { started: false, exitCode: null, stdout: "", stderr: "spawn docker ENOENT" }
+          : undefined,
+      );
+      const mac = await Effect.runPromiseExit(
+        openIssue(26, true).pipe(Effect.provide(sandboxed(noDocker, "darwin"))),
+      );
+      expect(failure(mac)).toContain(
+        "check sandbox: docker is not available: spawn docker ENOENT; pass --unsandboxed-checks",
+      );
     });
 
     it("[FD-IFC-118] runs a Linux check under bwrap in its own network namespace, reaching the registry proxy alone", async () => {
@@ -856,6 +883,8 @@ describe("issue-pr's local workspace", () => {
       expect(out.r.exitCode).toBe(0);
       expect(f.calls.some((c) => c.command === "sh")).toBe(false);
       const [probe, check] = f.calls.filter((c) => c.command === "bwrap");
+      // Whatever the check left running in its process group ends when it exits.
+      expect(check?.options.reapGroup).toBe(true);
       expect(probe?.args).toEqual([
         "--unshare-all",
         "--die-with-parent",
@@ -891,117 +920,210 @@ describe("issue-pr's local workspace", () => {
       expect(checkEnvSeen["COREPACK_HOME"]).toBeUndefined();
     });
 
-    /** A path outside every path the sandbox opens, holding a file and a listening Unix socket. */
-    const outside = async () => {
-      const dir = mkdtempSync(join(tmpdir(), "fd-outside-"));
-      writeFileSync(join(dir, "secret"), "s3cret\n");
-      const socket = join(dir, "agent.sock");
-      const server = createServer((c) => c.end());
-      await new Promise<void>((r) => server.listen(socket, r));
-      return { dir, socket, close: () => server.close() };
+    /** The fixture repository: one registry dependency, and a test that also prints where it runs. */
+    const registryFixture = (f: ReturnType<typeof fixture>) => {
+      writeFileSync(
+        join(f.checkout, "package.json"),
+        `${JSON.stringify({
+          name: "fixture",
+          private: true,
+          scripts: { test: 'node --test && uname -s && echo "HOME=$HOME"' },
+          dependencies: { "is-number": "7.0.0" },
+        })}\n`,
+      );
+      writeFileSync(join(f.checkout, "pnpm-lock.yaml"), FIXTURE_LOCK);
+      writeFileSync(
+        join(f.checkout, "number.test.mjs"),
+        'import { test } from "node:test";\nimport assert from "node:assert";\nimport isNumber from "is-number";\ntest("a number", () => assert.ok(isNumber(5)));\n',
+      );
+      git(f.checkout, "add", "-A");
+      git(f.checkout, "commit", "-q", "-m", "fixture");
+      git(f.checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
     };
 
-    const connectScript = (socket: string) =>
-      `node -e 'require("net").connect(process.argv[1]).on("connect",()=>process.exit(0)).on("error",(e)=>{console.log(e.code);process.exit(3)})' '${socket}'`;
+    /** The check containers and run resources `docker` still lists for the names the calls used. */
+    const leftovers = (calls: readonly ProcessCall[]) => {
+      const names = calls.flatMap((c) =>
+        c.command === "docker" && c.args[0] === "run"
+          ? [String(c.args[c.args.indexOf("--name") + 1])]
+          : [],
+      );
+      const run = /^fd-check-[0-9a-f]{8}/.exec(names[0] ?? "")?.[0] ?? "fd-check-none";
+      const list = (...args: string[]) =>
+        execFileSync("docker", args, { encoding: "utf8" })
+          .split("\n")
+          .filter((l) => l.startsWith(run));
+      return {
+        names,
+        containers: list("ps", "--all", "--format", "{{.Names}}"),
+        networks: list("network", "ls", "--format", "{{.Name}}"),
+        volumes: list("volume", "ls", "--format", "{{.Name}}"),
+      };
+    };
 
-    it.runIf(seatbelt)(
-      "[FD-IFC-118] denies a macOS check the operator's home, a file outside its paths, launchctl and an agent socket",
+    /** Whether `pid`'s environment holds `marker`, read as any process of the operator's can: `KERN_PROCARGS2`. */
+    const procargsShows = (pid: number, marker: string) =>
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          [
+            "import ctypes,sys",
+            "libc=ctypes.CDLL(None)",
+            "mib=(ctypes.c_int*3)(1,49,int(sys.argv[1]))",
+            "size=ctypes.c_size_t(0)",
+            "libc.sysctl(mib,3,None,ctypes.byref(size),None,0)",
+            "buf=ctypes.create_string_buffer(size.value)",
+            "libc.sysctl(mib,3,buf,ctypes.byref(size),None,0)",
+            'sys.stdout.write("visible" if sys.argv[2].encode() in buf.raw[:size.value] else "hidden")',
+          ].join("\n"),
+          String(pid),
+          marker,
+        ],
+        { encoding: "utf8" },
+      ) === "visible";
+
+    it.runIf(containers)(
+      "[FD-IFC-118] confines a macOS check to its container: no process or loopback service of this machine, no host but the registries, nothing left after it",
       async () => {
         const f = fixture();
-        const out = await outside();
-        const agent = execFileSync("launchctl", ["getenv", "SSH_AUTH_SOCK"], {
-          encoding: "utf8",
-        }).trim();
+        // A process of the operator's whose environment holds a marker, and a service on this machine's loopback.
+        const marker = `fd-probe-${randomBytes(6).toString("hex")}`;
+        const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], {
+          env: { ...process.env, FD_PROBE_MARKER: marker },
+          stdio: "ignore",
+        });
+        const service = createHttpServer((_req, res) => res.end("host-service"));
+        await new Promise<void>((r) => service.listen(0, "127.0.0.1", r));
+        const port = (service.address() as AddressInfo).port;
         try {
-          // The same reads and connection succeed outside the sandbox, so a denial below is the sandbox's.
-          expect(readFileSync(join(out.dir, "secret"), "utf8")).toBe("s3cret\n");
-          expect(
-            execFileSync("sh", ["-c", `${connectScript(out.socket)}; echo $?`])
-              .toString()
-              .trim(),
-          ).toBe("0");
+          // Outside the container the marker is readable, so its absence inside is the container's doing.
+          if (onPath("python3")) expect(procargsShows(holder.pid ?? 0, marker)).toBe(true);
           const script = [
-            `cat '${join(out.dir, "secret")}'; echo "secret=$?"`,
-            `ls '${homedir()}' >/dev/null; echo "home=$?"`,
-            `launchctl getenv SSH_AUTH_SOCK; echo "launchctl=$?"`,
-            `${connectScript(out.socket)}; echo "socket=$?"`,
-            ...(agent !== "" && existsSync(agent)
-              ? [`${connectScript(agent)}; echo "agent=$?"`]
-              : []),
-            `echo x > '${join(out.dir, "written")}'; echo "outside=$?"`,
-            `echo x > own.txt; echo "worktree=$?"`,
+            `echo "environ=$(grep -sl ${marker} /proc/[0-9]*/environ | wc -l)"`,
+            `echo "processes=$(ls -d /proc/[0-9]* | wc -l)"`,
+            `curl -fsS -m 5 -o /dev/null http://host.docker.internal:${port}/; echo "hostname=$?"`,
+            `curl -fsS -m 5 --noproxy '*' -o /dev/null http://host.docker.internal:${port}/; echo "hostdirect=$?"`,
+            `curl -sS -m 5 --noproxy '*' -o /dev/null https://1.1.1.1/; echo "direct=$?"`,
+            `curl -sS -m 10 -o /dev/null https://example.com/; echo "other=$?"`,
             `echo x >> .git; echo "dotgit=$?"`,
-            `git status --porcelain >/dev/null; echo "git=$?"`,
+            `echo x > /etc/planted; echo "root=$?"`,
+            `echo x > own.txt; echo "worktree=$?"`,
+            "sleep 300 & echo background=started",
           ].join("\n");
           const r = await Effect.runPromise(
             Effect.gen(function* () {
-              const ws = yield* openIssue(24, true);
-              return yield* ws.run(script, 120_000);
+              const ws = yield* openIssue(27, true);
+              const run = yield* ws.run(script, 120_000);
+              return { run, left: leftovers(f.calls) };
             }).pipe(Effect.provide(sandboxed(f, "darwin"))),
           );
           const status = Object.fromEntries(
-            [...r.stdout.matchAll(/^(\w+)=(\d+)$/gm)].map((m) => [m[1], Number(m[2])]),
+            [...r.run.stdout.matchAll(/^(\w+)=(\S+)$/gm)].map((m) => [m[1], m[2]]),
           );
-          expect(status["secret"]).not.toBe(0);
-          expect(status["home"]).not.toBe(0);
-          expect(status["launchctl"]).toBe(126);
-          expect(status["socket"]).toBe(3);
-          if (agent !== "" && existsSync(agent)) expect(status["agent"]).toBe(3);
-          expect(status["outside"]).not.toBe(0);
-          expect(status["worktree"]).toBe(0);
-          expect(status["dotgit"]).not.toBe(0);
-          expect(status["git"]).toBe(0);
-          expect(r.stdout).toContain("EPERM");
-          expect(r.stdout).not.toContain("s3cret");
-          expect(r.stderr).toContain("Operation not permitted");
-          expect(existsSync(join(out.dir, "written"))).toBe(false);
+          expect(status["environ"]).toBe("0");
+          expect(Number(status["processes"])).toBeLessThan(10);
+          expect(status["hostname"]).not.toBe("0");
+          expect(status["hostdirect"]).not.toBe("0");
+          expect(status["direct"]).not.toBe("0");
+          expect(status["other"]).not.toBe("0");
+          expect(status["dotgit"]).not.toBe("0");
+          expect(status["root"]).not.toBe("0");
+          expect(status["worktree"]).toBe("0");
+          expect(status["background"]).toBe("started");
+          expect(r.run.stdout).not.toContain("host-service");
+          expect(r.run.stderr).toMatch(
+            /The check sandbox refused a connection to http:\/\/host\.docker\.internal:\d+\/, example\.com:443; a check reaches only registry\.npmjs\.org:443\./,
+          );
+          // The check's container, its background process with it, is gone once the check returns.
+          expect(r.left.names.filter((n) => n.includes("-run-"))).toHaveLength(1);
+          expect(r.left.containers.filter((c) => c.includes("-run-"))).toEqual([]);
+          // The run's proxy, networks and HOME volume are gone once the execution ends.
+          const after = leftovers(f.calls);
+          expect(after).toMatchObject({ containers: [], networks: [], volumes: [] });
         } finally {
-          out.close();
+          holder.kill("SIGKILL");
+          service.close();
         }
       },
-      180_000,
+      300_000,
     );
 
-    it.runIf(seatbelt && onPath("pnpm"))(
-      "[FD-IFC-118] installs a fixture repository's dependency from the registry and passes its test on macOS, refusing any other host",
+    it.runIf(containers)(
+      "[FD-IFC-118] installs a fixture repository's dependency from the registry and passes its test in a macOS check's container",
       async () => {
         const f = fixture();
-        writeFileSync(
-          join(f.checkout, "package.json"),
-          `${JSON.stringify({
-            name: "fixture",
-            private: true,
-            scripts: { test: "node --test" },
-            dependencies: { "is-number": "7.0.0" },
-          })}\n`,
-        );
-        writeFileSync(join(f.checkout, "pnpm-lock.yaml"), FIXTURE_LOCK);
-        writeFileSync(
-          join(f.checkout, "number.test.mjs"),
-          'import { test } from "node:test";\nimport assert from "node:assert";\nimport isNumber from "is-number";\ntest("a number", () => assert.ok(isNumber(5)));\n',
-        );
-        git(f.checkout, "add", "-A");
-        git(f.checkout, "commit", "-q", "-m", "fixture");
-        git(f.checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
+        registryFixture(f);
         const out = await Effect.runPromise(
           Effect.gen(function* () {
-            const ws = yield* openIssue(25, true);
-            return {
-              install: yield* ws.run("pnpm install --frozen-lockfile", 300_000),
-              test: yield* ws.run("pnpm test", 120_000),
-              other: yield* ws.run("curl -sS -m 20 -o /dev/null https://example.com/", 60_000),
-            };
+            const ws = yield* openIssue(28, true);
+            return yield* ws.run("pnpm install --frozen-lockfile && pnpm test", 600_000);
           }).pipe(Effect.provide(sandboxed(f, "darwin"))),
         );
-        expect(out.install, out.install.stderr).toMatchObject({ exitCode: 0 });
-        expect(out.test.exitCode, out.test.stderr).toBe(0);
-        expect(out.test.stdout).toContain("# pass 1");
-        expect(out.other.exitCode).not.toBe(0);
-        expect(out.other.stderr).toContain(
-          "The check sandbox refused a connection to example.com:443; a check reaches only registry.npmjs.org:443.",
-        );
+        expect(out.exitCode, out.stderr).toBe(0);
+        expect(out.stdout).toMatch(/[#ℹ] pass 1/);
+        // pnpm's store is in the check's HOME, never beside the worktree.
+        expect(out.stdout).not.toContain(".pnpm-store");
+        expect(out.stdout).toContain("Linux");
+        expect(out.stdout).toContain("HOME=/home/node");
       },
-      400_000,
+      600_000,
+    );
+
+    it.runIf(containers)(
+      "[FD-AGT-116] runs a trusted edit loop's checks only through the runner, in the check's container",
+      async () => {
+        const runner = (root: string) => join(root, "exec", "bin", "fd-check");
+        const root = mkdtempSync(join(tmpdir(), "fd-runner-"));
+        const f = fixture({
+          exitCode: 0,
+          stdout: "",
+          script: [
+            `'${runner(root)}'; echo "all=$?"`,
+            `'${runner(root)}' curl; echo "usage=$?"`,
+            'echo "loop-home=$HOME"',
+          ].join("\n"),
+        });
+        // The runner's path is under the execution's directory, which the stand-in for the loop names in advance.
+        const layer = localIssueWorkspacesLayer({
+          checkout: f.checkout,
+          executionDir: join(root, "exec"),
+          editLoop: "claude",
+          editModel: "m",
+          env: process.env,
+          intents: intentLog(),
+          platform: "darwin",
+        }).pipe(
+          Layer.provide(
+            Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+          ),
+        );
+        registryFixture(f);
+        const out = await Effect.runPromise(
+          Effect.gen(function* () {
+            const ws = yield* openIssue(29, true);
+            return { runner: ws.checkRunner, loop: yield* ws.edit("fix it", { shell: true }) };
+          }).pipe(Effect.provide(layer)),
+        );
+        expect(out.runner).toBe(runner(root));
+        const output = out.loop.output ?? "";
+        expect(output).toContain("$ pnpm install --frozen-lockfile");
+        expect(output).toContain("$ pnpm test");
+        expect(output).toMatch(/[#ℹ] pass 1/);
+        expect(output).toContain("Linux");
+        expect(output).toContain("HOME=/home/node");
+        expect(output).toContain("all=0");
+        expect(output).toContain("usage: fd-check [install | test]");
+        expect(output).toContain("usage=2");
+        // The loop itself keeps this machine's HOME; only the runner reaches the container.
+        expect(output).toContain(`loop-home=${process.env["HOME"] ?? ""}`);
+        const loopArgs = f.calls.find((c) => c.command === "claude")?.args ?? [];
+        expect(loopArgs[loopArgs.indexOf("--allowedTools") + 1]).toBe(
+          `Bash(${runner(root)}) Bash(${runner(root)} *) Bash(git diff*) Bash(git status*) Bash(git log*)`,
+        );
+        expect(existsSync(runner(root))).toBe(true);
+      },
+      600_000,
     );
   });
 });

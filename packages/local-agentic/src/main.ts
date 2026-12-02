@@ -39,12 +39,13 @@ export const EXIT = {
 export const USAGE = `usage:
   fd local run <recipe> --repo <owner/name> [--input <json>] [--apply] [--json]
                [--context <dir>] [--checkout <dir>] [--edit-loop claude|codex] [--state-dir <dir>]
-               [--allow-untrusted-author] [--claude-api-key-helper <command>] [--unsandboxed-checks]
+               [--allow-untrusted-author] [--claude-api-key-helper <command>]
+               [--check-image <image>] [--unsandboxed-checks]
   fd local apply <execution id> [--json] [--state-dir <dir>]
 
 recipes: ${LOCAL_RECIPES.join(", ")}
 env: GH_TOKEN (else \`gh auth token\`), ANTHROPIC_API_KEY (else \`claude -p\`), FD_CONTEXTFUL_DIR, FD_CHECKOUT,
-     FD_STATE_DIR, FD_EDIT_LOOP, FD_CLAUDE_API_KEY_HELPER, FD_MODEL_TRANSFORM, FD_MODEL_JUDGMENT`;
+     FD_STATE_DIR, FD_EDIT_LOOP, FD_CLAUDE_API_KEY_HELPER, FD_CHECK_IMAGE, FD_MODEL_TRANSFORM, FD_MODEL_JUDGMENT`;
 
 export interface ParsedRun {
   readonly _tag: "run";
@@ -60,6 +61,8 @@ export interface ParsedRun {
   readonly claudeApiKeyHelper: string | undefined;
   /** `--unsandboxed-checks`: a trusted author's checks run outside the check sandbox (FD-IFC-118). */
   readonly unsandboxedChecks: boolean;
+  /** `--check-image`, else `FD_CHECK_IMAGE`: the image a check runs in on macOS (FD-IFC-118). */
+  readonly checkImage: string | undefined;
   readonly stateDir: string;
 }
 
@@ -92,6 +95,7 @@ export const parseCommand = (
         "allow-untrusted-author": { type: "boolean", default: false },
         "claude-api-key-helper": { type: "string" },
         "unsandboxed-checks": { type: "boolean", default: false },
+        "check-image": { type: "string" },
       },
     });
   } catch (e) {
@@ -138,6 +142,7 @@ export const parseCommand = (
     editLoop,
     claudeApiKeyHelper: values["claude-api-key-helper"] ?? env["FD_CLAUDE_API_KEY_HELPER"],
     unsandboxedChecks: values["unsandboxed-checks"] ?? false,
+    checkImage: values["check-image"] ?? env["FD_CHECK_IMAGE"],
     stateDir,
   };
 };
@@ -268,6 +273,7 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
             editLoop: parsed.editLoop,
             claudeApiKeyHelper: parsed.claudeApiKeyHelper,
             unsandboxedChecks: parsed.unsandboxedChecks,
+            checkImage: parsed.checkImage,
             env,
             fetch: globalThis.fetch,
           })

@@ -65,6 +65,8 @@ export interface LocalRunConfig {
   readonly claudeApiKeyHelper?: string | undefined;
   /** `--unsandboxed-checks`: `issue-pr`'s checks run outside the check sandbox (FD-IFC-118). */
   readonly unsandboxedChecks?: boolean | undefined;
+  /** The image `issue-pr`'s checks run in on macOS (FD-IFC-118). */
+  readonly checkImage?: string | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly fetch: typeof globalThis.fetch;
 }
@@ -316,6 +318,7 @@ const runWithToken = (config: LocalRunConfig, token: string) =>
               editModel: models.judgment,
               claudeApiKeyHelper: config.claudeApiKeyHelper,
               unsandboxedChecks: config.unsandboxedChecks,
+              checkImage: config.checkImage,
               env: config.env,
               intents: log,
             });

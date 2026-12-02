@@ -1,12 +1,15 @@
 // `issue-pr`'s workspace on this machine: a worktree of the repository's canonical checkout made by `wt add`, the edit
 // loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
 // that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import {
+  CHECK_TIMEOUT_MS,
+  checkCommands,
   IssueWorkspaces,
   LOCAL_AGENTIC_CATALOG,
   refusalReason,
@@ -22,13 +25,26 @@ import { gitEnv, GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
 import { appendIntent, type IntentLog } from "./intents.ts";
 import { LocalProcess, processDetail } from "./process.ts";
 import {
+  checkRunNames,
+  containerEnv,
+  DEFAULT_CHECK_IMAGE,
+  dockerCli,
+  probeDocker,
+  runCheckContainer,
+  startCheckRun,
+  stopCheckRun,
+  type CheckRunNames,
+} from "./check-container.ts";
+import { checkRunner } from "./check-runner.ts";
+import {
   BWRAP_PROXY_PORT,
-  probeSandbox,
+  bubblewrapCommand,
+  probeBubblewrap,
+  refusedNote,
   registryHosts,
   registryProxy,
   SandboxUnavailable,
   sandboxEnv,
-  sandboxedCommand,
   sandboxKind,
   sandboxPolicy,
   type SandboxKind,
@@ -49,29 +65,24 @@ export const EDIT_LOOP_TIMEOUT_MS = 2_700_000;
 /** File tools: what the edit loop always has. */
 export const EDIT_LOOP_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] as const;
 
-/** The commands the edit loop may run where the issue's author is trusted: the repository's checks and read-only git. */
-export const EDIT_LOOP_COMMANDS = [
-  "Bash(pnpm lint*)",
-  "Bash(pnpm typecheck*)",
-  "Bash(pnpm test*)",
-  "Bash(pnpm vitest*)",
-  "Bash(pnpm spec:renumber*)",
-  "Bash(pnpm rust:check*)",
-  "Bash(cargo fmt*)",
-  "Bash(cargo check*)",
-  "Bash(cargo clippy*)",
-  "Bash(cargo test*)",
+/**
+ * The commands the edit loop may run where the issue's author is trusted: the check runner at `runner`, which runs the
+ * repository's checks in the check sandbox, and read-only git. No repository script runs in the loop's own shell.
+ */
+export const editLoopCommands = (runner: string) => [
+  `Bash(${runner})`,
+  `Bash(${runner} *)`,
   "Bash(git diff*)",
   "Bash(git status*)",
   "Bash(git log*)",
-] as const;
+];
 
 /**
  * The edit loop's command. Claude Code runs in print mode, restricted: it reads no user, project or local settings file,
  * so no operator `additionalDirectories`, plugin or hook and no `.claude/` file in the worktree applies; its file tools
  * reach the worktree alone; and it needs a person to approve a write to git or tool configuration, which print mode
  * denies (FD-AGT-116). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
- * `Bash` is added only with `shell`, held to the commands above. `settings` names the file of `editLoopSettings`, read
+ * `Bash` is added only with `shell`, held to `editLoopCommands(runner)`. `settings` names the file of `editLoopSettings`, read
  * under restricted mode as the only settings. It loads no MCP server and has no web tool. Codex runs
  * `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the loop
  * does not start. Both read the prompt on stdin.
@@ -81,6 +92,7 @@ export const editLoopCommand = (
   model: string,
   shell: boolean,
   settings?: string,
+  runner = "fd-check",
 ): readonly [string, ...string[]] | null =>
   kind === "claude"
     ? [
@@ -97,7 +109,7 @@ export const editLoopCommand = (
         "acceptEdits",
         "--permission-prompts",
         "none",
-        ...(shell ? ["--allowedTools", EDIT_LOOP_COMMANDS.join(" ")] : []),
+        ...(shell ? ["--allowedTools", editLoopCommands(runner).join(" ")] : []),
         "--disallowedTools",
         "WebFetch WebSearch",
         "--no-session-persistence",
@@ -201,6 +213,8 @@ export interface LocalWorkspaceConfig {
   readonly unsandboxedChecks?: boolean | undefined;
   /** The platform whose sandbox the checks run in; this process's by default. */
   readonly platform?: NodeJS.Platform;
+  /** `--check-image`: the image a macOS check runs in; `DEFAULT_CHECK_IMAGE` when absent. */
+  readonly checkImage?: string | undefined;
   /** The execution's directory under the state directory; the staged write's blobs go under it. */
   readonly executionDir: string;
   readonly editLoop: EditLoopKind;
@@ -237,8 +251,12 @@ export const localIssueWorkspacesLayer = (
       // Every git and wt in the worktree runs with no hook and no fsmonitor (FD-IFC-116).
       const gitWork = gitEnv(work);
       const checkHome = join(config.executionDir, "check-home");
+      /** The check runner a trusted author's edit loop runs the checks through (FD-AGT-116). */
+      const runnerPath = join(config.executionDir, "bin", "fd-check");
       const platform = config.platform ?? process.platform;
       const sandbox = config.unsandboxedChecks === true ? null : sandboxKind(platform);
+      const docker = dockerCli(processes, work);
+      const checkImage = config.checkImage ?? DEFAULT_CHECK_IMAGE;
       /**
        * Whether the check sandbox starts on this machine, probed once: a missing tool fails the run naming it, never
        * runs a check unsandboxed; it always holds where the operator passed `--unsandboxed-checks` (FD-IFC-118).
@@ -250,22 +268,35 @@ export const localIssueWorkspacesLayer = (
             ? Effect.fail(
                 new SandboxUnavailable({ detail: `fd local has no check sandbox on ${platform}` }),
               )
-            : probeSandbox(sandbox, processes, config.env)
+            : sandbox === "docker"
+              ? probeDocker(docker)
+              : probeBubblewrap(processes, config.env)
         ).pipe(Effect.mapError(sandboxFailed)),
       );
-      /** macOS's active developer directory, whose `git` a sandboxed check runs without `xcrun`. */
-      const developerDir: Effect.Effect<string | null> = yield* Effect.cached(
-        platform !== "darwin" || sandbox === null
-          ? Effect.succeed(null)
-          : Effect.map(
-              processes.run("/usr/bin/xcode-select", ["-p"], {
-                cwd: "/",
-                timeoutMs: 30_000,
-                env: {},
-              }),
-              (r) => (r.exitCode === 0 && r.stdout.trim() !== "" ? r.stdout.trim() : null),
-            ),
+      // The macOS check runs, one per set of registries, end with this layer, so no network, container or volume of
+      // theirs outlives the execution.
+      const started: CheckRunNames[] = [];
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(started, (names) => stopCheckRun(docker, names), { discard: true }),
       );
+      const runs = new Map<string, Effect.Effect<CheckRunNames, SandboxUnavailable>>();
+      let checks = 0;
+      const checkRun = (registries: readonly string[]) =>
+        Effect.gen(function* () {
+          const key = registries.join(" ");
+          let run = runs.get(key);
+          if (run === undefined) {
+            run = yield* Effect.cached(
+              Effect.suspend(() => {
+                const names = checkRunNames(randomBytes(4).toString("hex"));
+                started.push(names);
+                return Effect.as(startCheckRun(docker, names, checkImage, registries), names);
+              }),
+            );
+            runs.set(key, run);
+          }
+          return yield* run;
+        });
       /**
        * The `--settings` file of a Claude Code loop the operator gave an API key helper: written once, holding that
        * helper alone; undefined without one, null when it cannot be written (FD-AGT-116).
@@ -325,7 +356,7 @@ export const localIssueWorkspacesLayer = (
           return mine !== null && mine === theirs ? path : null;
         });
 
-      /** One check in the sandbox `kind`, with a registry proxy that lives as long as the check (FD-IFC-118). */
+      /** One check in the sandbox `kind` (FD-IFC-118). */
       const sandboxedRun = (
         kind: SandboxKind,
         dir: string,
@@ -339,6 +370,21 @@ export const localIssueWorkspacesLayer = (
         Effect.scoped(
           Effect.gen(function* () {
             const registries = yield* context.registries;
+            const env = checkEnv(config.env, checkHome);
+            if (kind === "docker") {
+              const names = yield* checkRun(registries);
+              checks += 1;
+              return yield* runCheckContainer(docker, {
+                names,
+                name: `${names.check}${checks}`,
+                image: checkImage,
+                worktree: dir,
+                env: containerEnv(env, names.proxy),
+                command,
+                timeoutMs,
+                registries,
+              });
+            }
             const scratch = (prefix: string) =>
               Effect.acquireRelease(
                 Effect.promise(() => mkdtemp(join(tmpdir(), prefix))),
@@ -347,54 +393,39 @@ export const localIssueWorkspacesLayer = (
             // The check's own temporary directory: under this machine's, so a Unix socket's path in it stays short.
             const tmp = yield* scratch("fd-check-");
             // A Linux check reaches the proxy through a Unix socket, the only way out of its network namespace.
-            const proxyDir = kind === "bwrap" ? yield* scratch("fd-proxy-") : undefined;
-            const proxy = yield* registryProxy(
-              registries,
-              proxyDir === undefined ? "loopback" : { path: join(proxyDir, "s") },
-            );
-            const devDir = yield* developerDir;
+            const proxyDir = yield* scratch("fd-proxy-");
+            const socket = join(proxyDir, "s");
+            const proxy = yield* registryProxy(registries, socket, process.execPath);
             const policy = sandboxPolicy({
-              platform,
               worktree: dir,
               home: checkHome,
               tmp,
               gitDirs: yield* context.gitDirs,
               env: config.env,
               execPath: process.execPath,
-              developerDir: devDir,
-              ...(proxyDir === undefined ? {} : { proxyDir }),
+              proxyDir,
             });
-            const port = "port" in proxy.address ? proxy.address.port : BWRAP_PROXY_PORT;
-            const [sandboxCommand, ...args] = sandboxedCommand(
-              kind,
+            const [bwrap, ...args] = bubblewrapCommand(
               policy,
               dir,
               command,
-              proxy.address,
+              socket,
               process.execPath,
             );
-            const r = yield* processes.run(sandboxCommand, args, {
+            const r = yield* processes.run(bwrap, args, {
               cwd: dir,
               timeoutMs,
-              env: sandboxEnv(
-                checkEnv(config.env, checkHome),
-                tmp,
-                `http://127.0.0.1:${port}`,
-                devDir,
-              ),
+              env: sandboxEnv(env, tmp, `http://127.0.0.1:${BWRAP_PROXY_PORT}`),
+              reapGroup: true,
             });
             if (!r.started)
               return yield* new SandboxUnavailable({
-                detail: `${kind} did not start: ${processDetail(r)}`,
+                detail: `bwrap did not start: ${processDetail(r)}`,
               });
-            const refused = proxy.refused();
             return {
               exitCode: r.exitCode,
               stdout: r.stdout,
-              stderr:
-                refused.length === 0
-                  ? r.stderr
-                  : `${r.stderr}\nThe check sandbox refused a connection to ${refused.join(", ")}; a check reaches only ${registries.join(", ")}.`,
+              stderr: `${r.stderr}${refusedNote(proxy.refused(), registries)}`,
             };
           }),
         ).pipe(Effect.mapError(sandboxFailed));
@@ -543,11 +574,45 @@ export const localIssueWorkspacesLayer = (
               ),
             };
 
+            const runCheck = (command: string, timeoutMs: number) =>
+              Effect.gen(function* () {
+                yield* sandboxReady;
+                // A failed mkdir leaves HOME unwritable, which fails the check, never widens its environment.
+                yield* Effect.promise(() =>
+                  mkdir(checkHome, { recursive: true }).then(
+                    () => undefined,
+                    () => undefined,
+                  ),
+                );
+                if (sandbox !== null)
+                  return yield* sandboxedRun(sandbox, dir, command, timeoutMs, checkContext);
+                // Only `--unsandboxed-checks` reaches here: `sandboxReady` fails every other run without a sandbox.
+                const r = yield* processes.run("sh", ["-c", command], {
+                  cwd: dir,
+                  timeoutMs,
+                  env: checkEnv(config.env, checkHome),
+                });
+                return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+              });
+            /** The checks the edit loop's runner serves: the base commit's, `rust:check` included where it is defined. */
+            const loopChecks = Effect.gen(function* () {
+              const show = (path: string) =>
+                Effect.map(git(dir, ["show", `${baseCommit}:${path}`]), (r) =>
+                  r.exitCode === 0 ? r.stdout : null,
+                );
+              return checkCommands(
+                yield* show("package.json"),
+                (yield* show("pnpm-lock.yaml")) !== null,
+                ["crates/"],
+              );
+            });
+
             const workspace: IssueWorkspace = {
               dir,
               baseCommit,
               reused: earlier !== null,
               mergeBase,
+              checkRunner: runnerPath,
               edit: (prompt, options) =>
                 Effect.gen(function* () {
                   const settings = yield* editSettings;
@@ -557,6 +622,7 @@ export const localIssueWorkspacesLayer = (
                     config.editModel,
                     options.shell,
                     settings,
+                    runnerPath,
                   );
                   if (argv === null) {
                     yield* Effect.logWarning(
@@ -565,13 +631,27 @@ export const localIssueWorkspacesLayer = (
                     return { started: false, exitCode: null };
                   }
                   const [command, ...args] = argv;
-                  const r = yield* processes.run(command, args, {
+                  const loop = processes.run(command, args, {
                     cwd: dir,
                     timeoutMs: EDIT_LOOP_TIMEOUT_MS,
                     stdin: prompt,
                     // The loop's own git commands carry the same guard.
                     env: gitWork,
                   });
+                  // With a shell, the loop runs the checks only through the runner, served while the loop runs.
+                  const r = options.shell
+                    ? yield* Effect.scoped(
+                        Effect.flatMap(
+                          checkRunner({
+                            path: runnerPath,
+                            execPath: process.execPath,
+                            checks: yield* loopChecks,
+                            run: (c) => runCheck(c, CHECK_TIMEOUT_MS),
+                          }),
+                          () => loop,
+                        ),
+                      )
+                    : yield* loop;
                   return {
                     started: r.started,
                     exitCode: r.exitCode,
@@ -579,26 +659,7 @@ export const localIssueWorkspacesLayer = (
                     ...(r.started && loopFailed(r) ? { unavailable: true } : {}),
                   };
                 }),
-              run: (command, timeoutMs) =>
-                Effect.gen(function* () {
-                  yield* sandboxReady;
-                  // A failed mkdir leaves HOME unwritable, which fails the check, never widens its environment.
-                  yield* Effect.promise(() =>
-                    mkdir(checkHome, { recursive: true }).then(
-                      () => undefined,
-                      () => undefined,
-                    ),
-                  );
-                  if (sandbox !== null)
-                    return yield* sandboxedRun(sandbox, dir, command, timeoutMs, checkContext);
-                  // Only `--unsandboxed-checks` reaches here: `sandboxReady` fails every other run without a sandbox.
-                  const r = yield* processes.run("sh", ["-c", command], {
-                    cwd: dir,
-                    timeoutMs,
-                    env: checkEnv(config.env, checkHome),
-                  });
-                  return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
-                }),
+              run: runCheck,
               diff: (from = baseCommit) =>
                 Effect.gen(function* () {
                   // Untracked files enter the diff as intent-to-add; the staged write's commit adds them in full.
