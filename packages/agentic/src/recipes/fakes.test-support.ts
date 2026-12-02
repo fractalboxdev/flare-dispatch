@@ -10,6 +10,7 @@ import {
   ModelCallError,
   ModelClient,
   RecipeIntents,
+  type ReviewLintFailed,
   Shell,
   StagedWrites,
   SuppressionLedger,
@@ -35,8 +36,8 @@ export interface Recorder {
 
 export interface FakeOptions {
   readonly shell?: (command: string) => CommandResult;
-  /** The executor's review lint over the given paths; absent, the shell provides none. */
-  readonly lint?: (paths: readonly string[]) => CommandResult;
+  /** The executor's review lint over the given paths: its findings, or why it did not run; absent, the shell has none. */
+  readonly lint?: (paths: readonly string[]) => string | ReviewLintFailed;
   /** The model's answer per call; a thrown `ModelCallError` kind fails the call. */
   readonly model?: (request: ModelRequest, call: number) => string | ModelCallError;
   readonly files?: Record<string, string>;
@@ -61,7 +62,13 @@ export const recorder = (files: Record<string, string> = {}): Recorder => ({
 const lintOf = (lint: FakeOptions["lint"]) =>
   lint === undefined
     ? {}
-    : { lint: (paths: readonly string[]) => Effect.sync(() => lint(paths)) };
+    : {
+        lint: (paths: readonly string[]) =>
+          Effect.suspend(() => {
+            const out = lint(paths);
+            return typeof out === "string" ? Effect.succeed(out) : Effect.fail(out);
+          }),
+      };
 
 export const fakeServices = (rec: Recorder, options: FakeOptions = {}) =>
   Layer.mergeAll(

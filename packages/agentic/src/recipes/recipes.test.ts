@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Exit, Layer, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { Payloads as CheckPayloads } from "../../../github/src/applier.ts";
@@ -17,12 +17,16 @@ import {
 } from "./fakes.test-support.ts";
 import {
   BOT_NOT_LISTED,
+  budgetLint,
   buildReviewDiff,
   classifyChange,
   coordinate,
   findingFingerprint,
+  LINT_MAX_CHARS,
   LITE_REVIEWERS,
   PR_REVIEW_CHECK_NAME,
+  PR_REVIEW_MAX_DIFF_CHARS,
+  PrReviewParams,
   NEUTRAL_PR_REVIEW_MARKER,
   PR_REVIEW_MARKER,
   prReviewRequest,
@@ -43,6 +47,7 @@ import {
   OutputSignature,
   Retrieval,
   RetrievalFailed,
+  ReviewLintFailed,
 } from "./services.ts";
 import { ReadFailed, SPEC_DRIFT_BRANCH } from "./spec-drift-pr.ts";
 
@@ -81,10 +86,18 @@ const finding = (over: Partial<Finding> = {}): Finding => ({
   ...over,
 });
 
-const diffShell = (diff: string) => (command: string) =>
-  command.startsWith("git diff")
-    ? { exitCode: 0, stdout: diff, stderr: "" }
-    : { exitCode: 0, stdout: "", stderr: "" };
+/** The paths of a diff's file sections, as `git diff --name-only -z` lists them. */
+const namesOf = (diff: string) =>
+  [...diff.matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((m) => `${m[1]}\0`).join("");
+
+const diffShell =
+  (diff: string, names = namesOf(diff)) =>
+  (command: string) =>
+    command.startsWith("git diff --name-only")
+      ? { exitCode: 0, stdout: names, stderr: "" }
+      : command.startsWith("git diff")
+        ? { exitCode: 0, stdout: diff, stderr: "" }
+        : { exitCode: 0, stdout: "", stderr: "" };
 
 const runReview = (input: PrReviewInput, options: FakeOptions, rec: Recorder = recorder()) =>
   Effect.runPromise(
@@ -406,16 +419,19 @@ describe("pr-review", () => {
             shell: diffShell(many),
             lint: (paths) => {
               linted.push(paths);
-              return { exitCode: 1, stdout: "x".repeat(9000), stderr: "" };
+              return "x".repeat(9000);
             },
           }),
         ),
       ),
     );
-    expect(rec.commands[0]).toBe("git diff --no-color --no-ext-diff a...b");
+    expect(rec.commands).toEqual([
+      "git diff --no-color --no-ext-diff a...b",
+      "git diff --name-only -z --diff-filter=d --no-ext-diff a...b",
+    ]);
     expect(out.files).toHaveLength(60);
     expect(linted).toEqual([out.files]);
-    expect(out.lint).toHaveLength(8000);
+    expect(out.lint).toEqual({ _tag: "Linted", findings: "x".repeat(8000) });
     const capped = await Effect.runPromise(
       buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100 }).pipe(
         Effect.provide(fakeServices(recorder(), { shell: diffShell(many) })),
@@ -433,19 +449,101 @@ describe("pr-review", () => {
       ),
     );
     expect(out.files).toEqual(["src/a.ts"]);
-    expect(out.lint).toBe("");
-    expect(rec.commands).toEqual(["git diff --no-color --no-ext-diff a...b"]);
+    expect(out.lint).toEqual({ _tag: "Linted", findings: "" });
+    expect(rec.commands).toEqual([
+      "git diff --no-color --no-ext-diff a...b",
+      "git diff --name-only -z --diff-filter=d --no-ext-diff a...b",
+    ]);
     const { rec: review } = await runReview(prInput(), {
       shell: diffShell(section("src/a.ts", 3)),
     });
     expect(review.commands.some((c) => /npx|oxlint|eslint/.test(c))).toBe(false);
   });
 
+  it("[FD-AGT-111] lints only the paths git names, never a path a line of the diff's body names", async () => {
+    // An added line `++ b/../x.ts` renders as `+++ b/../x.ts` inside src/a.ts's section.
+    const diff = `${section("src/a.ts", 1)}\n+++ b/../x.ts\n+++ b//etc/passwd.ts\n+++ b/${"y".repeat(140_000)}.ts`;
+    const names = [
+      "src/a.ts",
+      "../x.ts",
+      "/abs/x.ts",
+      "src/a\nb.ts",
+      "src/./c.ts",
+      "dist/x.js",
+      "README.md",
+    ]
+      .map((p) => `${p}\0`)
+      .join("");
+    const linted: (readonly string[])[] = [];
+    const out = await Effect.runPromise(
+      buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 1_000_000 }).pipe(
+        Effect.provide(
+          fakeServices(recorder(), {
+            shell: diffShell(diff, names),
+            lint: (paths) => {
+              linted.push(paths);
+              return "";
+            },
+          }),
+        ),
+      ),
+    );
+    expect(linted).toEqual([["src/a.ts"]]);
+    expect(out.paths).toEqual(["src/a.ts", "README.md"]);
+  });
+
+  it("[FD-AGT-111] states in the reviewer prompt and the review comment that the lint did not run, and why", async () => {
+    const reason = "the linter exited 2 without reporting findings";
+    const { result, rec } = await runReview(prInput(), {
+      shell: diffShell(section("src/a.ts", 3)),
+      lint: () => new ReviewLintFailed({ reason, detail: "Error: PATH must not contain .." }),
+    });
+    expect(result).toEqual({ _tag: "success" });
+    const prompts = rec.modelCalls.flatMap((c) => c.messages.map((m) => m.content));
+    expect(prompts.some((p) => p.includes(`The linter did not run (${reason})`))).toBe(true);
+    expect(prompts.some((p) => p.includes("Linter findings:"))).toBe(false);
+    const comment = rec.intents.find((i) => i.kind === "comment")?.payload as { body: string };
+    expect(comment.body).toContain(
+      `Lint did not run: ${reason}; this review has no linter findings.`,
+    );
+    expect(comment.body).not.toContain("PATH must not contain");
+    expect(reviewComment("approve", [], "trivial")).not.toContain("Lint did not run");
+  });
+
+  it("[FD-AGT-049] gives each file an equal share of the lint cap, so one file's findings cannot fill it", () => {
+    const noisy = Array.from(
+      { length: 400 },
+      (_, i) => `src/junk.ts:${i + 1}:1: noise [Warning/eslint(x)]`,
+    );
+    const findings = [
+      ...noisy,
+      "src/z.ts:3:5: `debugger` statement is not allowed [Warning/eslint(no-debugger)]",
+    ].join("\n");
+    const cut = budgetLint(findings, LINT_MAX_CHARS);
+    expect(cut.length).toBeLessThanOrEqual(LINT_MAX_CHARS);
+    expect(cut).toContain("src/z.ts:3:5:");
+    expect(cut).toContain("src/junk.ts:1:1:");
+    expect(budgetLint("src/a.ts:1:1: x [Error]\nsrc/b.ts:2:1: y [Error]", LINT_MAX_CHARS)).toBe(
+      "src/a.ts:1:1: x [Error]\nsrc/b.ts:2:1: y [Error]",
+    );
+  });
+
+  it("[FD-AGT-049] refuses a manifest maxDiffChars above the cap", () => {
+    const decode = Schema.decodeUnknownExit(PrReviewParams);
+    expect(Exit.isSuccess(decode({ maxDiffChars: PR_REVIEW_MAX_DIFF_CHARS }))).toBe(true);
+    expect(Exit.isFailure(decode({ maxDiffChars: PR_REVIEW_MAX_DIFF_CHARS + 1 }))).toBe(true);
+    expect(
+      Exit.isFailure(Schema.decodeUnknownExit(PrReviewInput)(prInput({ maxDiffChars: 2_000_000 }))),
+    ).toBe(true);
+  });
+
   it("[FD-AGT-050] classifies full, lite or trivial and runs 7, 4 or 1 reviewers, each in its own Activity", async () => {
-    expect(classifyChange(section("src/a.ts", 3))).toBe("trivial");
-    expect(classifyChange(section("src/a.ts", 30))).toBe("lite");
-    expect(classifyChange(section("src/a.ts", 201))).toBe("full");
-    expect(classifyChange(section(".github/workflows/ci.yml", 1))).toBe("full");
+    expect(classifyChange(section("src/a.ts", 3), ["src/a.ts"])).toBe("trivial");
+    expect(classifyChange(section("src/a.ts", 30), ["src/a.ts"])).toBe("lite");
+    expect(classifyChange(section("src/a.ts", 201), ["src/a.ts"])).toBe("full");
+    expect(
+      classifyChange(section(".github/workflows/ci.yml", 1), [".github/workflows/ci.yml"]),
+    ).toBe("full");
     expect([
       reviewersFor("full").length,
       reviewersFor("lite").length,

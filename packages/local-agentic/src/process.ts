@@ -1,6 +1,6 @@
 // The processes local mode starts: `git`, `gh`, `wt`, `claude`, `contextful` and the repository's checks. One service,
 // so every Layer that starts a process is tested over a fake.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
 
@@ -46,11 +46,18 @@ export const LocalProcessLive = Layer.succeed(LocalProcess, {
       const completion = new Promise<void>((resolve) => {
         closed = resolve;
       });
-      const child = spawn(command, [...args], {
-        cwd: options.cwd,
-        env: options.env ?? process.env,
-        detached: process.platform !== "win32",
-      });
+      let child: ChildProcessWithoutNullStreams;
+      try {
+        child = spawn(command, [...args], {
+          cwd: options.cwd,
+          env: options.env ?? process.env,
+          detached: process.platform !== "win32",
+        });
+      } catch (e) {
+        // A spawn that throws, such as an argument list past the system's limit (`E2BIG`), started nothing.
+        resume(Effect.succeed({ started: false, exitCode: null, stdout, stderr: String(e) }));
+        return;
+      }
       const terminate = () => {
         if (finished || child.pid === undefined) return;
         if (process.platform === "win32") {

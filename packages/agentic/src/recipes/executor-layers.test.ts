@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { intentList } from "@fractalboxdev/mameko-run";
@@ -21,8 +21,11 @@ import {
   installedReviewLint,
   issuesFileReadLayer,
   prefetchIssues,
+  REVIEW_LINT_ARGV_BYTES,
+  reviewLint,
   shellLayer,
   type CloudAgenticConfig,
+  type ProcessResult,
 } from "./executor-layers.ts";
 import { executionsApiReadLayer, executionsReadLayer, type LogObjects } from "./executions-read.ts";
 import { payload } from "./fakes.test-support.ts";
@@ -75,6 +78,16 @@ describe("executor layers", () => {
     );
     expect(result.exitCode).toBe(0);
     expect(await readFile(join(dir, "prompt.txt"), "utf8")).toBe(prompt);
+  });
+
+  it("answers started: false for an argument list past the system's limit, never a defect", async () => {
+    const dir = await tempDir("fd-e2big-");
+    const result = await Effect.runPromise(
+      EditLoop.use((loop) => loop.run("prompt")).pipe(
+        Effect.provide(editLoopLayer(dir, ["sh", "-c", `: ${"x".repeat(4 * 1024 * 1024)}`])),
+      ),
+    );
+    expect(result).toEqual({ started: false, exitCode: null });
   });
 
   it("runs a command in the checkout and answers null for one that cannot start", async () => {
@@ -304,6 +317,18 @@ const cloud = (config: CloudAgenticConfig) => {
   };
 };
 
+/** The cloud executor's `Shell.lint` over `paths` in the checkout `dir`, as a result: its findings or its failure. */
+const cloudLint = (dir: string, paths: readonly string[], over: Partial<CloudAgenticConfig> = {}) =>
+  Effect.runPromise(
+    Effect.result(
+      Effect.flatMap(Shell, (shell) => shell.lint?.(paths) ?? Effect.succeed(null)),
+    ).pipe(
+      Effect.provide(
+        cloud(cloudConfig({ checkout: dir, baseCommit: "HEAD", ...over }).config).layer,
+      ),
+    ),
+  );
+
 describe("the cloud executor's agentic layers", () => {
   it("[FD-AGT-010] starts the edit loop and the shell without the runner's credentials, and sends models none", async () => {
     const { dir, base } = await repository();
@@ -393,26 +418,16 @@ describe("the cloud executor's agentic layers", () => {
         FD_LEASE_TOKEN: LEASE_TOKEN,
       });
       const lint = (checkout: { dir: string; base: string }) =>
-        Effect.runPromise(
-          Effect.gen(function* () {
-            const shell = yield* Shell;
-            return shell.lint === undefined ? null : yield* shell.lint(["src/bad.ts"]);
-          }).pipe(
-            Effect.provide(
-              cloud(
-                cloudConfig({
-                  checkout: checkout.dir,
-                  baseCommit: checkout.base,
-                  env: runnerEnv(checkout.dir),
-                }).config,
-              ).layer,
-            ),
-          ),
-        );
+        cloudLint(checkout.dir, ["src/bad.ts"], {
+          baseCommit: checkout.base,
+          env: runnerEnv(checkout.dir),
+        });
 
       const cleanLint = await lint(clean);
-      expect(cleanLint?.stdout).toContain("src/bad.ts:2:3:");
-      expect(cleanLint?.stdout).toContain("no-debugger");
+      expect(cleanLint).toMatchObject({ _tag: "Success" });
+      expect(String(cleanLint._tag === "Success" && cleanLint.success)).toMatch(
+        /^src\/bad\.ts:2:3: .*no-debugger/,
+      );
       expect(await lint(hostile)).toEqual(cleanLint);
       expect(existsSync(marker)).toBe(false);
 
@@ -460,6 +475,118 @@ describe("the cloud executor's agentic layers", () => {
       expect(existsSync(marker)).toBe(true);
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "[FD-AGT-111] lints only regular files inside the checkout: no parent, absolute, missing or symbolic-link path reaches oxlint",
+    async () => {
+      const root = await tempDir("fd-cloud-lint-paths-");
+      const dir = join(root, "checkout");
+      const outside = join(root, "outside");
+      await mkdir(join(dir, "src"), { recursive: true });
+      await mkdir(outside);
+      await writeFile(join(outside, "secret.ts"), "debugger;\n");
+      await writeFile(join(dir, "src", "bad.ts"), LINTED);
+      await symlink(join(outside, "secret.ts"), join(dir, "link.ts"));
+      await symlink("/", join(dir, "root.ts"));
+      await symlink(outside, join(dir, "linked"));
+      const started = Date.now();
+      const out = await cloudLint(dir, [
+        "../outside/secret.ts",
+        join(outside, "secret.ts"),
+        "link.ts",
+        "root.ts",
+        "linked/secret.ts",
+        "src/missing.ts",
+        "src/bad.ts",
+      ]);
+      expect(Date.now() - started).toBeLessThan(30_000);
+      expect(out).toMatchObject({ _tag: "Success" });
+      const findings = String(out._tag === "Success" && out.success);
+      expect(findings).toMatch(/^src\/bad\.ts:2:3: .*no-debugger/);
+      expect(findings).not.toContain("secret");
+      expect(await cloudLint(dir, ["root.ts", "../outside/secret.ts"])).toMatchObject({
+        _tag: "Success",
+        success: "",
+      });
+    },
+  );
+
+  it("[FD-AGT-111] a lint that does not start, is stopped or exits without its findings summary fails, never answering no findings", async () => {
+    const dir = await tempDir("fd-lint-run-");
+    await writeFile(join(dir, "a.ts"), "export const a = 1;\n");
+    const tool = installedReviewLint();
+    const lintWith = (answer: ProcessResult) =>
+      Effect.runPromise(
+        Effect.result(reviewLint(tool, dir, {}, () => Effect.succeed(answer))(["a.ts"])),
+      );
+    const reason = async (answer: ProcessResult) => {
+      const r = await lintWith(answer);
+      return r._tag === "Failure" ? r.failure.reason : null;
+    };
+    const ran = { started: true, stderr: "" };
+    expect(
+      await reason({ started: false, exitCode: null, stdout: "", stderr: "spawn E2BIG" }),
+    ).toBe("the linter did not start");
+    expect(await reason({ ...ran, exitCode: null, stdout: "" })).toMatch(/was stopped/);
+    expect(
+      await reason({
+        ...ran,
+        exitCode: 1,
+        stdout: "",
+        stderr: 'Error: `../x.ts`: PATH must not contain ".."',
+      }),
+    ).toBe("the linter exited 1 without reporting findings");
+    expect(
+      await reason({
+        ...ran,
+        exitCode: 1,
+        stdout: "No files found to lint. Please check your paths.\n",
+      }),
+    ).toBe("the linter exited 1 without reporting findings");
+    expect(
+      await reason({ ...ran, exitCode: 2, stdout: "a.ts:1:1: x [Error]\n\n1 problem\n" }),
+    ).toBe("the linter exited 2 without reporting findings");
+    expect(await lintWith({ ...ran, exitCode: 0, stdout: "" })).toMatchObject({
+      _tag: "Success",
+      success: "",
+    });
+    expect(
+      await lintWith({ ...ran, exitCode: 1, stdout: "a.ts:1:1: x [Error]\n\n1 problem\n" }),
+    ).toMatchObject({ _tag: "Success", success: "a.ts:1:1: x [Error]" });
+
+    const missing = await cloudLint(dir, ["a.ts"], {
+      reviewLint: { executable: join(dir, "no-such-oxlint"), config: tool.config },
+    });
+    expect(missing._tag === "Failure" && missing.failure.reason).toBe(
+      "the linter exited 1 without reporting findings",
+    );
+  });
+
+  it("[FD-AGT-111] passes oxlint at most REVIEW_LINT_ARGV_BYTES of paths", async () => {
+    const dir = await tempDir("fd-lint-argv-");
+    const deep = Array.from({ length: 4 }, (_, i) => `${i}`.padEnd(200, "d")).join("/");
+    await mkdir(join(dir, deep), { recursive: true });
+    const paths: string[] = [];
+    for (let i = 0; i < 120; i++) {
+      const path = `${deep}/${`${i}`.padStart(40, "f")}.ts`;
+      await writeFile(join(dir, path), "export {};\n");
+      paths.push(path);
+    }
+    const argv: (readonly string[])[] = [];
+    await Effect.runPromise(
+      reviewLint(installedReviewLint(), dir, {}, (_command, args) => {
+        argv.push(args);
+        return Effect.succeed({ started: true, exitCode: 0, stdout: "", stderr: "" });
+      })(paths),
+    );
+    const passed = argv[0]?.slice(argv[0].indexOf("--") + 1) ?? [];
+    expect(passed.length).toBeGreaterThan(0);
+    expect(passed.length).toBeLessThan(paths.length);
+    expect(passed).toEqual(paths.slice(0, passed.length));
+    expect(passed.reduce((n, p) => n + Buffer.byteLength(p) + 1, 0)).toBeLessThanOrEqual(
+      REVIEW_LINT_ARGV_BYTES,
+    );
+  });
 
   it("[FD-AGT-064] [FD-AGT-065] [FD-AGT-066] self-heal-pr's repro runs on the checkout its edit loop edited, and only a green repro stages the edit", async () => {
     const repro = "grep -qx fixed src/status.txt";

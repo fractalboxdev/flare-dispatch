@@ -6,6 +6,7 @@ import { Effect, Exit, Match, Option, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import { promptMessages, sanitizeModelText } from "../boundary.ts";
 import { TRUSTED_ASSOCIATIONS } from "../declaration.ts";
+import { pathInvalid } from "../staged-write/gate.ts";
 import {
   Artifacts,
   ModelClient,
@@ -32,6 +33,13 @@ export const MAX_REPORTED_FINDINGS = 200;
 export const PR_REVIEW_CHECK_NAME = "flare-dispatch/pr-review";
 export const LINT_MAX_FILES = 60;
 export const LINT_MAX_CHARS = 8000;
+/** The largest `maxDiffChars` a repo manifest may set (FD-AGT-049). */
+export const PR_REVIEW_MAX_DIFF_CHARS = 1_000_000;
+const MaxDiffChars = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(PR_REVIEW_MAX_DIFF_CHARS),
+);
 /** The run ceiling the repo manifest sets for `pr-review` (FD-AGT-047). */
 export const PR_REVIEW_MAX_DURATION_SEC = 1500;
 
@@ -86,7 +94,7 @@ export const PrReviewInput = Schema.Struct({
   forkHead: Schema.Boolean,
   /** The repo manifest's `pr-review` mode, `advisory` by default (FD-AGT-055, FD-AGT-056). */
   mode: Schema.optionalKey(Schema.Literals(["advisory", "gating"])),
-  maxDiffChars: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  maxDiffChars: MaxDiffChars,
   /** The repo manifest's `prReview.reviewBots`: the `[bot]` authors `pr-review` reviews (FD-AGT-091, FD-AGT-093). */
   reviewBots: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
@@ -130,7 +138,7 @@ export const prReviewTrigger = (event: PrReviewEvent) =>
  */
 export const PrReviewParams = Schema.Struct({
   mode: Schema.optionalKey(Schema.Literals(["advisory", "gating"])),
-  maxDiffChars: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  maxDiffChars: MaxDiffChars,
   reviewBots: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type PrReviewParams = typeof PrReviewParams.Type;
@@ -260,41 +268,114 @@ export const capDiff = (diff: string, maxChars: number): string =>
 
 const LINTABLE = /\.(m?[jt]sx?|cjs|cts|vue|svelte|astro)$/i;
 
-export const changedPaths = (diff: string): readonly string[] => [
+/**
+ * A path the review never reads or lints: one `pathInvalid` refuses (absolute, over 1024 bytes, a `..`, `.`, empty or
+ * `.git` segment, a backslash or a NUL) or one holding a control character.
+ */
+export const reviewPathInvalid = (path: string): boolean =>
+  pathInvalid(path) || [...path].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+
+/**
+ * The paths `git diff --name-only -z` lists, in its order: each that `reviewPathInvalid` accepts and that is no
+ * lockfile, generated or vendored path. Git names them, so no line of the diff's body can add one.
+ */
+export const changedPaths = (nameOnly: string): readonly string[] => [
   ...new Set(
-    diff
-      .split("\n")
-      .filter((l) => l.startsWith("+++ b/"))
-      .map((l) => l.slice(6).trim()),
+    nameOnly
+      .split("\0")
+      .filter((p) => p !== "" && !reviewPathInvalid(p) && !NOISE.some((re) => re.test(p))),
   ),
 ];
 
 /**
- * The review diff and its lint grounding: at most 60 lintable changed files and 8000 characters of findings. The
- * grounding comes only from the executor's `Shell.lint`, an installed linter with configuration the executor ships; the
- * checkout and a package registry never choose what runs, so an executor without one reviews ungrounded (FD-AGT-111).
+ * The lint findings cut to `maxChars`, each file's findings given an equal share of what the files before it in size
+ * left, so one file's findings cannot fill the cap. A finding line is `<path>:<line>:<column>: …`.
+ */
+export const budgetLint = (findings: string, maxChars: number): string => {
+  const byFile = new Map<string, string[]>();
+  for (const line of findings.split("\n")) {
+    if (line.trim() === "") continue;
+    const file = /^(.*?):\d+:\d+: /.exec(line)?.[1] ?? "";
+    byFile.set(file, [...(byFile.get(file) ?? []), line]);
+  }
+  const texts = [...byFile.values()].map((lines) => lines.join("\n"));
+  const kept: string[] = Array.from(texts, () => "");
+  let left = maxChars - Math.max(0, texts.length - 1);
+  const bySize = texts.map((_, i) => i).sort((a, b) => texts[a]!.length - texts[b]!.length);
+  bySize.forEach((i, n) => {
+    kept[i] = texts[i]!.slice(0, Math.max(0, Math.floor(left / (bySize.length - n))));
+    left -= kept[i]!.length;
+  });
+  return kept
+    .filter((t) => t !== "")
+    .join("\n")
+    .slice(0, maxChars);
+};
+
+/**
+ * The review's lint grounding (FD-AGT-111): the findings, at most `LINT_MAX_CHARS`, `""` where the lint found nothing
+ * or the executor provides no review lint, or why the lint did not run.
+ */
+export type LintGrounding =
+  | { readonly _tag: "Linted"; readonly findings: string }
+  | { readonly _tag: "NotRun"; readonly reason: string };
+
+/** The reviewer prompt's lint line: the findings, or that the lint did not run and why, so silence never reads as clean. */
+export const lintSection = (lint: LintGrounding): string =>
+  Match.value(lint).pipe(
+    Match.tagsExhaustive({
+      Linted: ({ findings }) => (findings === "" ? "" : `Linter findings:\n${findings}`),
+      NotRun: ({ reason }) =>
+        `The linter did not run (${reason}), so no linter findings are available.`,
+    }),
+  );
+
+/**
+ * The review diff and its lint grounding. The diff comes from `git diff` in the checkout; the changed paths from
+ * `git diff --name-only -z` over the same range, never from the diff's body. The lint grounding covers at most 60
+ * lintable changed paths, cut to 8000 characters with a share per file, and comes only from the executor's
+ * `Shell.lint`, an installed linter with configuration the executor ships: the checkout and a package registry never
+ * choose what runs, an executor without one reviews ungrounded, and a lint that does not run says so (FD-AGT-049,
+ * FD-AGT-111).
  */
 export const buildReviewDiff = (
   input: Pick<PrReviewInput, "baseSha" | "headSha" | "maxDiffChars">,
 ) =>
   Effect.gen(function* () {
     const shell = yield* Shell;
-    const raw = yield* shell.run(
-      `git diff --no-color --no-ext-diff ${input.baseSha}...${input.headSha}`,
-    );
+    const range = `${input.baseSha}...${input.headSha}`;
+    const raw = yield* shell.run(`git diff --no-color --no-ext-diff ${range}`);
     if (raw.exitCode !== 0)
       return yield* new ReviewDiffFailed({ detail: raw.stderr.slice(0, 300) });
+    const names = yield* shell.run(
+      `git diff --name-only -z --diff-filter=d --no-ext-diff ${range}`,
+    );
+    if (names.exitCode !== 0)
+      return yield* new ReviewDiffFailed({ detail: names.stderr.slice(0, 300) });
     const diff = capDiff(stripDiffNoise(raw.stdout), input.maxDiffChars);
-    const files = changedPaths(diff)
-      .filter((p) => LINTABLE.test(p))
-      .slice(0, LINT_MAX_FILES);
+    const paths = changedPaths(names.stdout);
+    const files = paths.filter((p) => LINTABLE.test(p)).slice(0, LINT_MAX_FILES);
     if (files.length > 0 && shell.lint === undefined)
       yield* Effect.logInfo("pr-review: no lint grounding: the executor provides no review lint");
-    const lint =
+    const lint: LintGrounding =
       files.length === 0 || shell.lint === undefined
-        ? ""
-        : (yield* shell.lint(files)).stdout.slice(0, LINT_MAX_CHARS);
-    return { diff, lint, files };
+        ? { _tag: "Linted", findings: "" }
+        : yield* shell.lint(files).pipe(
+            Effect.map((findings): LintGrounding => ({
+              _tag: "Linted",
+              findings: budgetLint(findings, LINT_MAX_CHARS),
+            })),
+            Effect.catchTag("ReviewLintFailed", (e) =>
+              Effect.as(
+                Effect.logWarning("pr-review: the review lint did not run", {
+                  reason: e.reason,
+                  detail: e.detail,
+                }),
+                { _tag: "NotRun", reason: e.reason } satisfies LintGrounding,
+              ),
+            ),
+          );
+    return { diff, lint, files, paths };
   });
 
 export class ReviewDiffFailed extends Schema.TaggedError<ReviewDiffFailed>()("ReviewDiffFailed", {
@@ -331,14 +412,16 @@ const SENSITIVE = [
   "infra/",
 ];
 
-/** Any sensitive path or more than 200 changed lines is `full`; more than 25 is `lite`; else `trivial`. */
-export const classifyChange = (diff: string): ChangeClass => {
+/**
+ * Any sensitive changed path, as `changedPaths` names them, or more than 200 changed lines is `full`; more than 25 is
+ * `lite`; else `trivial`.
+ */
+export const classifyChange = (diff: string, paths: readonly string[]): ChangeClass => {
   const lines = diff.split("\n");
   const changed = lines.filter(
     (l) => (l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---"),
   ).length;
-  if (changedPaths(diff).some((p) => SENSITIVE.some((s) => p.toLowerCase().includes(s))))
-    return "full";
+  if (paths.some((p) => SENSITIVE.some((s) => p.toLowerCase().includes(s)))) return "full";
   if (changed > 200) return "full";
   if (changed > 25) return "lite";
   return "trivial";
@@ -394,14 +477,15 @@ const reviewOnce = (
   input: PrReviewInput,
   reviewer: string,
   diff: string,
-  lint: string,
+  lint: LintGrounding,
   context: string,
 ) =>
   Effect.gen(function* () {
     const model = yield* ModelClient;
     const trusted = TRUSTED_ASSOCIATIONS.has(input.authorAssociation) && !input.forkHead;
+    const section = lintSection(lint);
     const instruction = [
-      lint === "" ? "Review the diff below." : `Review the diff below. Linter findings:\n${lint}`,
+      section === "" ? "Review the diff below." : `Review the diff below. ${section}`,
       ...(context === "" ? [] : [context]),
     ].join("\n\n");
     const messages = promptMessages({
@@ -435,7 +519,7 @@ export const reviewerActivity = (
   input: PrReviewInput,
   reviewer: string,
   diff: string,
-  lint: string,
+  lint: LintGrounding,
   context = "",
 ) =>
   Activity.make({
@@ -487,18 +571,25 @@ export const coordinate = (all: readonly Finding[]) => {
   return { outcome, findings };
 };
 
-/** The one review comment, marked so the applier updates it in place, holding at most 25 findings (FD-AGT-053). */
+/**
+ * The one review comment, marked so the applier updates it in place, holding at most 25 findings (FD-AGT-053), and
+ * stating why the lint did not run where it did not (FD-AGT-111).
+ */
 export const reviewComment = (
   outcome: ReviewOutcome,
   findings: readonly Finding[],
   changeClass: ChangeClass,
   signed = true,
+  lint: LintGrounding = { _tag: "Linted", findings: "" },
 ): string => {
   const shown = findings.slice(0, MAX_COMMENT_FINDINGS);
   const lines = [
     `## ${signed ? "FlareDispatch review" : "Review"}: ${outcome}`,
     "",
     `Change class \`${changeClass}\`; ${findings.length} finding${findings.length === 1 ? "" : "s"}.`,
+    ...(lint._tag === "NotRun"
+      ? ["", `Lint did not run: ${lint.reason}; this review has no linter findings.`]
+      : []),
     "",
     ...shown.map(
       (f) =>
@@ -604,12 +695,12 @@ export const runPrReview = (input: PrReviewInput) =>
     const skip = prReviewSkip(input);
     if (skip !== null) return skip;
 
-    const { diff, lint } = yield* buildReviewDiff(input);
+    const { diff, lint, paths } = yield* buildReviewDiff(input);
     const artifacts = yield* Artifacts;
     yield* artifacts.put("pr-review.diff", new TextEncoder().encode(diff), "dashboard");
 
-    const changeClass = classifyChange(diff);
-    const context = yield* reviewContext(changedPaths(diff));
+    const changeClass = classifyChange(diff, paths);
+    const context = yield* reviewContext(paths);
     const results = yield* Effect.all(
       reviewersFor(changeClass).map((reviewer) =>
         Effect.result(
@@ -631,7 +722,7 @@ export const runPrReview = (input: PrReviewInput) =>
       repo: input.repo,
       issue_number: input.number,
       marker: prReviewMarker(signed),
-      body: reviewComment(outcome, merged, changeClass, signed),
+      body: reviewComment(outcome, merged, changeClass, signed, lint),
     });
     // Every finding reaches the run's report, one with no path or line included, though only located ones annotate.
     if (merged.length > 0)

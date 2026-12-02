@@ -114,6 +114,16 @@ export interface CommandResult {
   readonly stderr: string;
 }
 
+/**
+ * The review lint did not run to completion: it could not start, a signal or its timeout ended it, or it exited without
+ * reporting its findings. `reason` is a fixed phrase the review states; `detail` is the process's output tail, for the
+ * run's log only.
+ */
+export class ReviewLintFailed extends Schema.TaggedError<ReviewLintFailed>()("ReviewLintFailed", {
+  reason: Schema.String,
+  detail: Schema.String,
+}) {}
+
 /** A command in the checkout. A command that cannot start answers exit code null. */
 export class Shell extends Context.Service<
   Shell,
@@ -122,8 +132,11 @@ export class Shell extends Context.Service<
       command: string,
       options?: { readonly timeoutMs?: number; readonly cwd?: string },
     ) => Effect.Effect<CommandResult>;
-    /** Review-only lint over installed tools when the checkout is untrusted. */
-    readonly lint?: (paths: readonly string[]) => Effect.Effect<CommandResult>;
+    /**
+     * The review lint over checkout-relative `paths`, with installed tools and configuration the executor ships: the
+     * findings, one per line, or `ReviewLintFailed` when the lint did not run to completion (FD-AGT-111).
+     */
+    readonly lint?: (paths: readonly string[]) => Effect.Effect<string, ReviewLintFailed>;
   }
 >()("@fractalboxdev/flare-dispatch-agentic/Shell") {}
 

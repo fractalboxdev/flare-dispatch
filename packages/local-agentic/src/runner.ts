@@ -11,7 +11,7 @@ import {
   issuePrRun,
   nextStepsRun,
   prReviewRun,
-  reviewLintCommand,
+  reviewLint,
   shellLayer,
   triageIssuesRun,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
@@ -188,17 +188,9 @@ const reviewShellLayer = (
     Effect.gen(function* () {
       const shell = yield* Shell;
       const processes = yield* LocalProcess;
-      const tool = installedReviewLint();
       return {
         ...shell,
-        lint: (paths: readonly string[]) => {
-          const lint = reviewLintCommand(tool, paths, env);
-          return processes.run(lint.command, lint.args, {
-            cwd: checkout,
-            timeoutMs: lint.timeoutMs,
-            env: lint.env,
-          });
-        },
+        lint: reviewLint(installedReviewLint(), checkout, env, processes.run),
       };
     }),
   ).pipe(Layer.provide(shellLayer(checkout, gitEnv(workEnv(env)))));
