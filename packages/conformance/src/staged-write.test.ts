@@ -75,6 +75,7 @@ const fakeGithub = (base: string) => {
     defaultBranch: () => ok("main"),
     branchProtected: (_r, branch) => ok(branch === "main"),
     refSha: (_r, branch) => ok(refs.get(branch) ?? null),
+    compareStatus: (_r, head, commit) => ok(head === commit ? "identical" : "diverged"),
     commitsSince: () => ok([]),
     commit: (_r, sha) => ok({ sha, message: "base", authorLogin: "dev", tree: `tree-${sha}` }),
     fileAt: () => ok(null),
@@ -119,6 +120,7 @@ const applier = applyPrPropose({
       allowWorkflows: false,
     },
     declaresModel: true,
+    labels: [],
   }),
   appLogin: "flare-dispatch[bot]",
 });

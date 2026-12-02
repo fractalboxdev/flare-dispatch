@@ -94,6 +94,7 @@ const worker = async (manifestText = DEFAULT_MANIFEST, required: readonly string
           confidentialCompute: () => false,
         }),
         Layer.succeed(SideOutputConfig, {
+          runOf: () => Effect.succeed(null),
           appBot: { login: "app[bot]", name: "app[bot]", email: "app@example.com" },
           slack: undefined,
           fetch,
