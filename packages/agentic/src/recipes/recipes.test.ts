@@ -426,7 +426,7 @@ describe("pr-review", () => {
       ),
     );
     expect(rec.commands).toEqual([
-      "git diff --no-color --no-ext-diff a...b",
+      "git diff --no-color --no-ext-diff --no-textconv --text a...b",
       "git diff --name-only -z --diff-filter=d --no-ext-diff a...b",
     ]);
     expect(out.files).toHaveLength(60);
@@ -451,7 +451,7 @@ describe("pr-review", () => {
     expect(out.files).toEqual(["src/a.ts"]);
     expect(out.lint).toEqual({ _tag: "Linted", findings: "" });
     expect(rec.commands).toEqual([
-      "git diff --no-color --no-ext-diff a...b",
+      "git diff --no-color --no-ext-diff --no-textconv --text a...b",
       "git diff --name-only -z --diff-filter=d --no-ext-diff a...b",
     ]);
     const { rec: review } = await runReview(prInput(), {

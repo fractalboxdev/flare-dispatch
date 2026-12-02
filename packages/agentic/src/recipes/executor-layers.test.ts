@@ -29,6 +29,7 @@ import {
 } from "./executor-layers.ts";
 import { executionsApiReadLayer, executionsReadLayer, type LogObjects } from "./executions-read.ts";
 import { payload } from "./fakes.test-support.ts";
+import { buildReviewDiff } from "./pr-review.ts";
 import { ciTriageRun, prReviewRun, selfHealPrRun } from "./runs.ts";
 import { selfHealBranch } from "./self-heal-pr.ts";
 import { Artifacts, Checkout, EditLoop, ModelClient, Shell } from "./services.ts";
@@ -560,6 +561,32 @@ describe("the cloud executor's agentic layers", () => {
     expect(missing._tag === "Failure" && missing.failure.reason).toBe(
       "the linter exited 1 without reporting findings",
     );
+  });
+
+  it("[FD-AGT-049] builds the review diff as text where a committed .gitattributes marks every file -diff", async () => {
+    const dir = await tempDir("fd-cloud-attrs-");
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "user.name", "t");
+    await mkdir(join(dir, "src"));
+    await writeFile(join(dir, "src", "a.ts"), "export const a = 1;\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "base");
+    const base = git(dir, "rev-parse", "HEAD");
+    await writeFile(join(dir, ".gitattributes"), "* -diff\n");
+    await writeFile(join(dir, "src", "a.ts"), "export const a = 1;\nexport const hidden = eval;\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "head");
+    const head = git(dir, "rev-parse", "HEAD");
+    expect(git(dir, "diff", `${base}...${head}`)).toContain("Binary files");
+    const out = await Effect.runPromise(
+      buildReviewDiff({ baseSha: base, headSha: head, maxDiffChars: 100_000 }).pipe(
+        Effect.provide(cloud(cloudConfig({ checkout: dir, baseCommit: base }).config).layer),
+      ),
+    );
+    expect(out.diff).not.toContain("Binary files");
+    expect(out.diff).toContain("+export const hidden = eval;");
+    expect(out.diff).toContain("+* -diff");
   });
 
   it("[FD-AGT-111] passes oxlint at most REVIEW_LINT_ARGV_BYTES of paths", async () => {

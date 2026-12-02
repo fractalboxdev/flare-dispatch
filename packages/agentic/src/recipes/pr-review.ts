@@ -331,8 +331,9 @@ export const lintSection = (lint: LintGrounding): string =>
   );
 
 /**
- * The review diff and its lint grounding. The diff comes from `git diff` in the checkout; the changed paths from
- * `git diff --name-only -z` over the same range, never from the diff's body. The lint grounding covers at most 60
+ * The review diff and its lint grounding. The diff comes from `git diff --no-ext-diff --no-textconv --text` in the
+ * checkout, so no `.gitattributes` of the checkout turns a file into "Binary files … differ" or runs a filter over it;
+ * the changed paths from `git diff --name-only -z` over the same range, never from the diff's body. The lint grounding covers at most 60
  * lintable changed paths, cut to 8000 characters with a share per file, and comes only from the executor's
  * `Shell.lint`, an installed linter with configuration the executor ships: the checkout and a package registry never
  * choose what runs, an executor without one reviews ungrounded, and a lint that does not run says so (FD-AGT-049,
@@ -344,7 +345,7 @@ export const buildReviewDiff = (
   Effect.gen(function* () {
     const shell = yield* Shell;
     const range = `${input.baseSha}...${input.headSha}`;
-    const raw = yield* shell.run(`git diff --no-color --no-ext-diff ${range}`);
+    const raw = yield* shell.run(`git diff --no-color --no-ext-diff --no-textconv --text ${range}`);
     if (raw.exitCode !== 0)
       return yield* new ReviewDiffFailed({ detail: raw.stderr.slice(0, 300) });
     const names = yield* shell.run(
