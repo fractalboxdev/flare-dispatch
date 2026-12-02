@@ -206,3 +206,37 @@ export const agenticWriteback = (run: string) => {
         declaresModel: entry.declaration.callSites.length > 0,
       };
 };
+
+/**
+ * The local recipes: served only by `fd local run` on the operator's machine, whose services read the repository's
+ * context store and its canonical checkout (specs/runs/agentic.md § Local recipes). They hold no entry in the run
+ * registry, so no executor of the composed control plane is offered them.
+ */
+export const LOCAL_AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
+  "next-steps": {
+    spec: spec("next-steps", "batch", 1800, ["issue"]),
+    declaration: {
+      callSites: [{ name: "propose", tier: "judgment" }],
+      needsModel: true,
+      dataClasses: classes(true, true, false),
+      intentKinds: ["issue"],
+    },
+    triggers: ["dispatch"],
+  },
+  "issue-pr": {
+    spec: spec("issue-pr", "batch", 7200, ["pr.propose"]),
+    declaration: {
+      callSites: [
+        { name: "edit-loop", tier: "judgment" },
+        { name: "describe", tier: "transform" },
+        { name: "acceptance", tier: "judgment" },
+        { name: "revision", tier: "judgment" },
+      ],
+      needsModel: true,
+      dataClasses: classes(true, true, false),
+      intentKinds: ["pr.propose"],
+      writeback: { ...writeback("issue-", ["**"]), branchPrefix: "issue-" },
+    },
+    triggers: ["dispatch"],
+  },
+};
