@@ -35,6 +35,15 @@ const planned = async (recipe: string, intents: readonly LocalIntent[], input?: 
   return exit.value;
 };
 
+/** The configuration a process's `GIT_CONFIG_*` variables set. */
+const gitConfigOf = (env: NodeJS.ProcessEnv) =>
+  Object.fromEntries(
+    Array.from({ length: Number(env["GIT_CONFIG_COUNT"] ?? 0) }, (_, i) => [
+      env[`GIT_CONFIG_KEY_${i}`],
+      env[`GIT_CONFIG_VALUE_${i}`],
+    ]),
+  );
+
 const apply = (writes: readonly Write[], github: ReturnType<typeof fakeGithub>, push = ok()) => {
   const processes = fakeProcesses(() => push);
   return Effect.runPromiseExit(
@@ -291,9 +300,121 @@ describe("the local applier's plan", () => {
       await planned("issue-pr", [intent("fix/issue-7")], { ...input, branchPrefix: "fix/issue-" }),
     ).toHaveLength(1);
   });
+
+  it("[FD-IFC-115] makes no write for an execution that keeps its branch local, and refuses any other intent of it", async () => {
+    const payload = {
+      repo,
+      worktree: "/w/issue-7",
+      branch: "issue-7",
+      base: "main",
+      from: "b".repeat(40),
+      head: "c".repeat(40),
+      paths: ["src/a.ts"],
+      title: "t",
+      body: "b",
+    };
+    const kept: LocalIntent = { key: "run:keep:0", kind: "branch.local", payload };
+    const input = { repo, issue: 7, allowUntrustedAuthor: true };
+    expect(await planned("issue-pr", [kept], input)).toEqual([]);
+    const propose: LocalIntent = {
+      key: "run:propose:0",
+      kind: "pr.propose",
+      payload: { ...payload, draft: true, labels: [] },
+    };
+    const refused = await plan("issue-pr", [kept, propose], input);
+    expect(Exit.isFailure(refused)).toBe(true);
+    expect(JSON.stringify(refused)).toContain("keeps its branch local");
+    const comment: LocalIntent = {
+      key: "run:revision:0",
+      kind: "comment",
+      payload: { repo, issue_number: 12, body: "b", marker: "<!-- revision: issue-pr -->" },
+    };
+    expect(Exit.isFailure(await plan("issue-pr", [comment, kept], input))).toBe(true);
+    expect(
+      Exit.isFailure(await plan("issue-pr", [{ ...kept, payload: { branch: "issue-7" } }], input)),
+    ).toBe(true);
+    for (const over of [{ head: "HEAD" }, { from: "c".repeat(39) }, { branch: "-x" }])
+      expect(
+        Exit.isFailure(
+          await plan("issue-pr", [{ ...kept, payload: { ...payload, ...over } }], input),
+        ),
+      ).toBe(true);
+  });
 });
 
 describe("the local applier", () => {
+  it("[FD-IFC-117] re-reads an issue-pr execution's issue and pushes or posts nothing for an untrusted author, whatever its intents hold", async () => {
+    const input = { repo, issue: 7 };
+    const writes = await planned(
+      "issue-pr",
+      [
+        {
+          key: "run:propose:0",
+          kind: "pr.propose",
+          payload: {
+            repo,
+            worktree: "/w/issue-7",
+            branch: "issue-7",
+            base: "main",
+            head: "a".repeat(40),
+            title: "t",
+            body: "b",
+            draft: true,
+            labels: [],
+          },
+        },
+      ],
+      input,
+    );
+    expect(writes).toMatchObject([
+      { _tag: "ProposePr", authorOf: { repository: "o/r", issue: 7 } },
+    ]);
+    const answering = (association: string) =>
+      fakeGithub((c) =>
+        c.method === "GET" && c.path === "/repos/o/r/issues/7"
+          ? { status: 200, body: { number: 7, author_association: association } }
+          : c.path.includes("/branches/")
+            ? 404
+            : c.method === "GET"
+              ? { status: 200, body: [] }
+              : { status: 201, body: { number: 11, html_url: "https://h/pull/11" } },
+      );
+    const untrusted = answering("NONE");
+    const refused = await apply(writes, untrusted);
+    expect(Exit.isFailure(refused.exit) && JSON.stringify(refused.exit.cause)).toContain(
+      "the author of o/r#7 is NONE",
+    );
+    expect(refused.processes.calls).toHaveLength(0);
+    expect(untrusted.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /repos/o/r/issues/7",
+    ]);
+    const trusted = await apply(writes, answering("MEMBER"));
+    expect(Exit.isSuccess(trusted.exit)).toBe(true);
+    expect(trusted.processes.calls.map((c) => c.args[0])).toEqual(["push"]);
+
+    const comment = await planned(
+      "issue-pr",
+      [
+        {
+          key: "run:revision:0",
+          kind: "comment",
+          payload: { repo, issue_number: 12, body: "b", marker: "<!-- revision: issue-pr -->" },
+        },
+      ],
+      { ...input, revise: 12 },
+    );
+    const outsider = answering("CONTRIBUTOR");
+    expect(Exit.isFailure((await apply(comment, outsider)).exit)).toBe(true);
+    expect(outsider.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(
+      Exit.isFailure(
+        await plan("issue-pr", [
+          { key: "run:revision:0", kind: "comment", payload: { issue_number: 12, body: "b" } },
+        ]),
+      ),
+    ).toBe(true);
+  });
+
   it("[FD-IFC-109] updates the token user's comment carrying the marker in place, and creates one otherwise", async () => {
     const write: Write = {
       _tag: "Comment",
@@ -392,7 +513,7 @@ describe("the local applier", () => {
     });
   });
 
-  it("[FD-IFC-109] [FD-IFC-112] pushes the branch with the token in git's environment, never its arguments, then opens a draft pull request", async () => {
+  it("[FD-IFC-109] [FD-IFC-112] [FD-IFC-116] pushes the branch with the token in git's environment, never its arguments, with no hook, then opens a draft pull request", async () => {
     const write: Write = {
       _tag: "ProposePr",
       repository: "o/r",
@@ -426,6 +547,10 @@ describe("the local applier", () => {
     ]);
     expect(push?.args.join(" ")).not.toContain("ghp_");
     expect(push?.options.env?.["GIT_CONFIG_VALUE_0"]).toMatch(/^AUTHORIZATION: basic /);
+    expect(gitConfigOf(push?.options.env ?? {})).toMatchObject({
+      "core.hooksPath": "/dev/null",
+      "core.fsmonitor": "false",
+    });
     expect(github.calls.at(-1)).toMatchObject({
       method: "POST",
       path: "/repos/o/r/pulls",
@@ -588,9 +713,11 @@ describe("the local applier", () => {
       fakeGithub((c) =>
         c.path === "/repos/o/r/pulls/245" && c.method === "GET"
           ? { status: 200, body: { state: "open", head: { ref, repo: { full_name: "o/r" } } } }
-          : c.path.includes("/branches/")
-            ? 404
-            : { status: 200, body: { html_url: "https://h/pull/245" } },
+          : c.path === "/repos/o/r/issues/7"
+            ? { status: 200, body: { author_association: "MEMBER" } }
+            : c.path.includes("/branches/")
+              ? 404
+              : { status: 200, body: { html_url: "https://h/pull/245" } },
       );
     const ok = pullAt("flare-dispatch/issue-7");
     const applied = await apply(writes, ok);

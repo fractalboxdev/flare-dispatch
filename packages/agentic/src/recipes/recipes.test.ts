@@ -81,14 +81,10 @@ const finding = (over: Partial<Finding> = {}): Finding => ({
   ...over,
 });
 
-const diffShell =
-  (diff: string, lint = "") =>
-  (command: string) =>
-    command.startsWith("git diff")
-      ? { exitCode: 0, stdout: diff, stderr: "" }
-      : command.startsWith("npx --yes oxlint")
-        ? { exitCode: 1, stdout: lint, stderr: "" }
-        : { exitCode: 0, stdout: "", stderr: "" };
+const diffShell = (diff: string) => (command: string) =>
+  command.startsWith("git diff")
+    ? { exitCode: 0, stdout: diff, stderr: "" }
+    : { exitCode: 0, stdout: "", stderr: "" };
 
 const runReview = (input: PrReviewInput, options: FakeOptions, rec: Recorder = recorder()) =>
   Effect.runPromise(
@@ -402,13 +398,23 @@ describe("pr-review", () => {
     expect(stripDiffNoise(diff)).toBe(section("src/a.ts", 2));
     const rec = recorder();
     const many = Array.from({ length: 70 }, (_, i) => section(`src/f${i}.ts`, 1)).join("\n");
+    const linted: (readonly string[])[] = [];
     const out = await Effect.runPromise(
       buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100_000 }).pipe(
-        Effect.provide(fakeServices(rec, { shell: diffShell(many, "x".repeat(9000)) })),
+        Effect.provide(
+          fakeServices(rec, {
+            shell: diffShell(many),
+            lint: (paths) => {
+              linted.push(paths);
+              return { exitCode: 1, stdout: "x".repeat(9000), stderr: "" };
+            },
+          }),
+        ),
       ),
     );
     expect(rec.commands[0]).toBe("git diff --no-color --no-ext-diff a...b");
     expect(out.files).toHaveLength(60);
+    expect(linted).toEqual([out.files]);
     expect(out.lint).toHaveLength(8000);
     const capped = await Effect.runPromise(
       buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100 }).pipe(
@@ -417,6 +423,22 @@ describe("pr-review", () => {
     );
     expect(capped.diff.startsWith(many.slice(0, 100))).toBe(true);
     expect(capped.diff).toContain("diff cut at 100 characters");
+  });
+
+  it("[FD-AGT-111] runs no linter the checkout or a registry resolves, and reviews ungrounded where the executor has no review lint", async () => {
+    const rec = recorder();
+    const out = await Effect.runPromise(
+      buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100_000 }).pipe(
+        Effect.provide(fakeServices(rec, { shell: diffShell(section("src/a.ts", 3)) })),
+      ),
+    );
+    expect(out.files).toEqual(["src/a.ts"]);
+    expect(out.lint).toBe("");
+    expect(rec.commands).toEqual(["git diff --no-color --no-ext-diff a...b"]);
+    const { rec: review } = await runReview(prInput(), {
+      shell: diffShell(section("src/a.ts", 3)),
+    });
+    expect(review.commands.some((c) => /npx|oxlint|eslint/.test(c))).toBe(false);
   });
 
   it("[FD-AGT-050] classifies full, lite or trivial and runs 7, 4 or 1 reviewers, each in its own Activity", async () => {

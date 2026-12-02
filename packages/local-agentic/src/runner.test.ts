@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import { fakeProcesses, ok, type ProcessCall } from "./fakes.test-support.ts";
-import { command, exitOf, parseCommand } from "./main.ts";
+import { command, exitOf, keptBranchLines, parseCommand, report } from "./main.ts";
 import { localExecutionId, runLocal, stateDirOf, type LocalRunConfig } from "./runner.ts";
 import { LocalProcess, LocalProcessLive } from "./process.ts";
 
@@ -280,7 +280,7 @@ describe("fd local run", () => {
 });
 
 describe("the fd local command line", () => {
-  it("[FD-IFC-108] parses run with --repo, --input and --apply, and apply with an execution id", () => {
+  it("[FD-IFC-108] [FD-AGT-116] parses run with --repo, --input, --apply and the edit loop's API key helper, and apply with an execution id", () => {
     expect(
       parseCommand(["run", "issue-pr", "--repo", "o/r", "--input", '{"issue":3}', "--apply"], {
         FD_CHECKOUT: "/c",
@@ -297,6 +297,17 @@ describe("the fd local command line", () => {
     expect(parseCommand(["apply", "local-x-1"], {})).toMatchObject({
       _tag: "apply",
       executionId: "local-x-1",
+    });
+    expect(
+      parseCommand(["run", "issue-pr", "--repo", "o/r", "--claude-api-key-helper", "op read k"], {
+        FD_CLAUDE_API_KEY_HELPER: "ignored",
+      }),
+    ).toMatchObject({ claudeApiKeyHelper: "op read k" });
+    expect(
+      parseCommand(["run", "issue-pr", "--repo", "o/r"], { FD_CLAUDE_API_KEY_HELPER: "pass k" }),
+    ).toMatchObject({ claudeApiKeyHelper: "pass k" });
+    expect(parseCommand(["run", "issue-pr", "--repo", "o/r"], {})).toMatchObject({
+      claudeApiKeyHelper: undefined,
     });
     expect(parseCommand(["run", "nope", "--repo", "o/r"], {})._tag).toBe("usage");
     expect(parseCommand(["run", "triage-issues", "--repo", "bad"], {})._tag).toBe("usage");
@@ -362,5 +373,52 @@ describe("the fd local command line", () => {
     expect(exitOf({ _tag: "failure", reason: "x" })).toBe(1);
     expect(exitOf({ _tag: "cancelled", cause: "x" })).toBe(3);
     expect(exitOf({ _tag: "skipped", detail: "x" })).toBe(4);
+  });
+
+  it("[FD-IFC-115] prints where a kept branch is and how to review and push it, with no write", () => {
+    const kept = (pull?: number) => ({
+      key: "run:keep:0",
+      kind: "branch.local",
+      payload: {
+        repo: { owner: "o", name: "r" },
+        worktree: "/wt/my repo/issue-7",
+        branch: "issue-7",
+        base: "main",
+        from: "b".repeat(40),
+        head: "c".repeat(40),
+        paths: ["src/a.ts"],
+        title: "t",
+        body: "b",
+        ...(pull === undefined ? {} : { pull }),
+      },
+    });
+    const execution = {
+      executionId: "local-issue-pr-1",
+      recipe: "issue-pr" as const,
+      repository: "o/r",
+      dir: "/state/executions/local-issue-pr-1",
+      result: { _tag: "success" as const },
+      intents: [kept()],
+    };
+    const text = report(execution, [], false);
+    expect(text).toContain("kept local, not pushed: issue-7 at ccccccc in '/wt/my repo/issue-7'");
+    expect(text).toContain(
+      `review: git -C '/wt/my repo/issue-7' log -p ${"b".repeat(40)}..issue-7`,
+    );
+    expect(text).toContain(
+      "push:   git -C '/wt/my repo/issue-7' push origin issue-7, then open a draft pull request from issue-7 into main",
+    );
+    expect(text).toContain("writes (0)");
+    expect(keptBranchLines([kept(12)]).at(-1)).toBe(
+      "  push:   git -C '/wt/my repo/issue-7' push origin issue-7, which updates #12",
+    );
+    expect(keptBranchLines([{ key: "run:keep:0", kind: "branch.local", payload: {} }])).toEqual([]);
+    const forged = (over: Record<string, unknown>) =>
+      keptBranchLines([{ ...kept(), payload: { ...kept().payload, ...over } }]);
+    expect(forged({ head: "c".repeat(39) + ";" })).toEqual([]);
+    expect(forged({ from: "HEAD~3" })).toEqual([]);
+    expect(forged({ branch: "x;rm -rf ~" })).toEqual([]);
+    expect(forged({ base: "-main" })).toEqual([]);
+    expect(forged({ worktree: "/wt/\u001b]0;x\u0007" })).toEqual([]);
   });
 });

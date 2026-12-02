@@ -845,7 +845,8 @@ const runCiJob = (
     {},
     (step) => {
       expect(
-        step.uses === "actions/checkout@v4" || step.uses === "./.github/actions/v2-setup",
+        step.uses?.startsWith("actions/checkout@") === true ||
+          step.uses === "./.github/actions/v2-setup",
         step.uses,
       ).toBe(true);
       played.push(step.uses!);
@@ -1065,7 +1066,9 @@ describe("the deploy workflow's AWS credentials", () => {
       // GitHub's OIDC provider issues the job a token only under `id-token: write`.
       expect(j.permissions).toEqual({ contents: "read", "id-token": "write" });
       const steps = j.steps!;
-      const assume = steps.findIndex((s) => s.uses === "aws-actions/configure-aws-credentials@v4");
+      const assume = steps.findIndex((s) =>
+        s.uses?.startsWith("aws-actions/configure-aws-credentials@"),
+      );
       const fdStep = steps.findIndex((s) => s.name === `fd ${job}`);
       expect(assume).toBeGreaterThanOrEqual(0);
       expect(assume).toBeLessThan(fdStep);
@@ -1079,7 +1082,7 @@ describe("the deploy workflow's AWS credentials", () => {
           r,
           { ...secrets, "vars.FD_AWS_ROLE_ARN": role },
           (step, context) => {
-            if (step.uses !== "aws-actions/configure-aws-credentials@v4") return;
+            if (step.uses?.startsWith("aws-actions/configure-aws-credentials@") !== true) return;
             assumed.push(
               Object.fromEntries(
                 Object.entries(step.with ?? {}).map(([k, v]) => [k, evaluate(String(v), context)]),
@@ -1332,6 +1335,16 @@ describe("the credentials a pull request reaches", () => {
     // The scan reads the secrets it checks: the conf job's setup holds the mameko deploy key.
     expect(reached).toContain("v2-ci.yml conf: MAMEKO_DEPLOY_KEY");
     expect(reached.filter((r) => !PULL_REQUEST_SECRETS.includes(r.split(": ")[1]!))).toEqual([]);
+    // The one job that holds the operator's credentials runs the base commit's code: its only checkout is the base.
+    const overlayHolders = reached
+      .filter((r) => r.endsWith(": FD_OPERATOR_OVERLAY"))
+      .map((r) => r.split(":")[0]);
+    expect(overlayHolders).toEqual(["v2-ci.yml phase-gate"]);
+    expect(
+      ciWorkflow.jobs["phase-gate"]!.steps!.filter((s) =>
+        s.uses?.startsWith("actions/checkout@"),
+      ).map((s) => s.with?.["ref"]),
+    ).toEqual(["${{ github.event.pull_request.base.sha }}"]);
 
     // The one v2-ci job that holds a Cloudflare API token runs on a push to the default branch, never on a pull request.
     const holders = Object.keys(ciWorkflow.jobs).filter((k) =>

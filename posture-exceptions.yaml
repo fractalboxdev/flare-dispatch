@@ -1,0 +1,15 @@
+# Exceptions to the security baseline for this repository, read by
+# `shachi-posture <checkout> --repo fractalboxdev/flare-dispatch --exceptions posture-exceptions.yaml`.
+# Each entry names an owner, a compensating control and an expiry within 90 days;
+# an expired entry counts as a fail and is removed.
+
+# The Merlion packages that build the documentation site install from tarballs in
+# apps/docs/vendor/merlion. They are not on the npm registry, so pnpm cannot read a
+# publish date for them and `minimumReleaseAgeExclude` in pnpm-workspace.yaml lists them.
+- repo: fractalboxdev/flare-dispatch
+  control: BASE-082
+  scope:
+    - "@fractalbox/merlion-*"
+  owner: person:debuggingfuture
+  compensating_control: First-party packages vendored as tarballs in the repository, each pinned by its sha512 integrity in pnpm-lock.yaml; only the documentation site build uses them.
+  expires: "2027-03-01"

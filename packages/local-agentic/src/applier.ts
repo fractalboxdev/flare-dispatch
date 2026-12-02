@@ -2,7 +2,9 @@
 // § `fd local`). `planWrites` maps the intents to writes without any call, so a run without `--apply` prints exactly what
 // `--apply` would write; `applyWrites` makes them in order.
 import {
+  BRANCH_LOCAL,
   DEFAULT_BRANCH_PREFIX,
+  TRUSTED_ASSOCIATIONS,
   issueBranch,
   IssuePrInput,
   NEUTRAL_PR_REVIEW_MARKER,
@@ -51,6 +53,24 @@ const AnnotationsPayload = Schema.Struct({
     }),
   ),
 });
+/** `issue-pr`'s kept branch: an untrusted author's commit on the local issue branch, never pushed (FD-AGT-110). */
+const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+const BranchName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/));
+
+export const BranchLocal = Schema.Struct({
+  repo: Repo,
+  /** A path with no control character, so printing it writes no terminal escape. */
+  worktree: Schema.String.check(Schema.isPattern(/^\P{Cc}+$/u)),
+  branch: BranchName,
+  base: BranchName,
+  from: Sha,
+  head: Sha,
+  paths: Schema.Array(Schema.String),
+  title: Schema.String,
+  body: Schema.String,
+  pull: Schema.optionalKey(Schema.Number),
+});
+
 export const LocalPrPropose = Schema.Struct({
   repo: Repo,
   worktree: Schema.String,
@@ -66,6 +86,12 @@ export const LocalPrPropose = Schema.Struct({
 });
 
 /** One GitHub write. */
+/** One issue of a repository. */
+export interface IssueRef {
+  readonly repository: string;
+  readonly issue: number;
+}
+
 export type Write =
   | {
       readonly _tag: "Labels";
@@ -80,6 +106,8 @@ export type Write =
       readonly issue: number;
       readonly body: string;
       readonly marker: string | undefined;
+      /** The issue whose author must be trusted before the write is made (FD-IFC-117). */
+      readonly authorOf?: IssueRef;
     }
   | {
       readonly _tag: "CloseIssue";
@@ -109,6 +137,8 @@ export type Write =
       readonly labels: readonly string[];
       /** Revise mode: the pull request whose head branch is `branch`; its body is updated and its title kept. */
       readonly pull: number | undefined;
+      /** The issue whose author must be trusted before the branch is pushed (FD-IFC-117). */
+      readonly authorOf?: IssueRef;
     }
   | {
       readonly _tag: "Review";
@@ -164,7 +194,9 @@ export const annotationsSection = (a: typeof AnnotationsPayload.Type, comment: s
  * marker updates the comment carrying it; an `issue` closes (as a duplicate where it names the original) or creates;
  * a `pr.propose` pushes its branch and opens a draft pull request. `pr-review`'s marked comment becomes one pull-request
  * review posted as `COMMENT`, its `check.annotations` folded into the review's body, since a token opens no check run
- * (FD-IFC-110). Any other kind refuses the whole plan, so nothing is applied in part.
+ * (FD-IFC-110). A `branch.local` makes no write, and an execution that returns one makes none at all: every other intent
+ * of it refuses the plan, so nothing of an untrusted author's change is pushed or proposed (FD-IFC-115). Any other kind
+ * refuses the whole plan, so nothing is applied in part.
  */
 export const planWrites = (
   recipe: string,
@@ -187,6 +219,29 @@ export const planWrites = (
           )
         : undefined;
     const reviewedSha = savedReview?.headSha ?? review?.head_sha;
+    // Every write of an `issue-pr` execution waits on its issue's author being trusted when it is made (FD-IFC-117).
+    const authorOf = (
+      worktree: string | undefined,
+    ): Effect.Effect<IssueRef | undefined, PlanRefused> => {
+      if (recipe !== "issue-pr") return Effect.succeed(undefined);
+      const issue = issueOf(input, worktree);
+      return issue === null
+        ? Effect.fail(
+            new PlanRefused({ key: "input", detail: "the execution names no issue to check" }),
+          )
+        : Effect.succeed({ repository, issue });
+    };
+    if (intents.some((i) => i.kind === BRANCH_LOCAL)) {
+      for (const intent of intents) {
+        if (intent.kind !== BRANCH_LOCAL)
+          return yield* new PlanRefused({
+            key: intent.key,
+            detail: "the execution keeps its branch local, so it writes nothing to GitHub",
+          });
+        yield* decode(BranchLocal, intent);
+      }
+      return [] as Write[];
+    }
     const writes: Write[] = [];
     for (const intent of intents) {
       const write = yield* Match.value(intent.kind).pipe(
@@ -236,6 +291,7 @@ export const planWrites = (
                 },
               ] satisfies Write[];
             }
+            const trust = yield* authorOf(undefined);
             return [
               {
                 _tag: "Comment",
@@ -243,6 +299,7 @@ export const planWrites = (
                 issue: p.issue_number,
                 body: p.body,
                 marker: p.marker,
+                ...(trust === undefined ? {} : { authorOf: trust }),
               },
             ] satisfies Write[];
           }),
@@ -301,7 +358,8 @@ export const planWrites = (
                   }),
                 );
           }).pipe(
-            Effect.map((p): Write[] => [
+            Effect.flatMap((p) => Effect.map(authorOf(p.worktree), (trust) => ({ p, trust }))),
+            Effect.map(({ p, trust }): Write[] => [
               {
                 _tag: "ProposePr",
                 repository: `${p.repo.owner}/${p.repo.name}`,
@@ -314,6 +372,7 @@ export const planWrites = (
                 draft: p.draft,
                 labels: p.labels,
                 pull: p.pull,
+                ...(trust === undefined ? {} : { authorOf: trust }),
               },
             ]),
           ),
@@ -354,6 +413,19 @@ export const expectedBranch = (recipe: string, input: unknown, worktree: string)
   return decoded._tag === "None"
     ? null
     : issueBranch(decoded.value.issue, decoded.value.branchPrefix ?? DEFAULT_BRANCH_PREFIX);
+};
+
+/**
+ * The issue an `issue-pr` execution answers: its input's, or, for one recorded before its input was kept, the number
+ * of the worktree it staged in, `issue-<n>`; null when neither names one.
+ */
+export const issueOf = (input: unknown, worktree: string | undefined): number | null => {
+  if (input !== undefined) {
+    const decoded = Schema.decodeUnknownOption(IssuePrInput)(input);
+    return decoded._tag === "None" ? null : decoded.value.issue;
+  }
+  const n = /(?:^|\/)issue-(\d+)$/.exec((worktree ?? "").replace(/\/+$/, ""))?.[1];
+  return n === undefined ? null : Number(n);
 };
 
 /** The pull request an `issue-pr` input revises; null for a new pull request or another recipe. */
@@ -531,6 +603,10 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
     const github = yield* GithubApi;
     const processes = yield* LocalProcess;
     const fail = failed(w);
+    if ((w._tag === "ProposePr" || w._tag === "Comment") && w.authorOf !== undefined)
+      yield* requireTrustedAuthor(w, w.authorOf).pipe(
+        Effect.catchTag("GithubFailed", (e) => Effect.fail(fail(e))),
+      );
     return yield* Match.value(w)
       .pipe(
         Match.tagsExhaustive({
@@ -729,6 +805,30 @@ export const applyWrite = (w: Write, env: NodeJS.ProcessEnv) =>
         }),
       )
       .pipe(Effect.catchTag("GithubFailed", (e) => Effect.fail(fail(e))));
+  });
+
+const AuthorAssociation = Schema.Struct({ author_association: Schema.String });
+
+/**
+ * Reads the issue fresh and fails the write where its author's association is outside `OWNER`, `MEMBER` and
+ * `COLLABORATOR`, whatever the execution's intents hold, so nothing an untrusted issue steered is pushed or posted
+ * (FD-IFC-117).
+ */
+const requireTrustedAuthor = (w: Write, ref: IssueRef) =>
+  Effect.gen(function* () {
+    const github = yield* GithubApi;
+    const path = `/repos/${ref.repository}/issues/${ref.issue}`;
+    const { author_association } = yield* decodeBody(
+      AuthorAssociation,
+      "GET",
+      path,
+      (yield* github.request("GET", path)).body,
+    );
+    if (!TRUSTED_ASSOCIATIONS.has(author_association))
+      return yield* new ApplyFailed({
+        write: describeWrite(w),
+        detail: `the author of ${ref.repository}#${ref.issue} is ${author_association}, outside OWNER, MEMBER and COLLABORATOR`,
+      });
   });
 
 /** Every write in order; the first failure stops the rest. */

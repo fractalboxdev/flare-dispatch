@@ -107,16 +107,45 @@ export const githubApiLayer = (config: GithubApiConfig): Layer.Layer<GithubApi> 
   });
 
 /**
- * The environment a `git` process pushes or fetches with: the token as an HTTP extra header for `https://github.com/`
- * through git's `GIT_CONFIG_*` variables, so it appears in no argument list and no remote URL.
+ * The configuration every `git` that local mode runs carries through git's `GIT_CONFIG_*` variables, which take
+ * precedence over any configuration file a worktree or its git directory names: no hook runs, with `--no-verify` or
+ * without, and no fsmonitor command starts (FD-IFC-116).
  */
-export const gitTokenEnv = (base: NodeJS.ProcessEnv, token: string): NodeJS.ProcessEnv => ({
-  ...base,
-  GIT_TERMINAL_PROMPT: "0",
-  GIT_CONFIG_COUNT: "1",
-  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
-});
+export const GIT_GUARD_CONFIG: readonly (readonly [string, string])[] = [
+  ["core.hooksPath", "/dev/null"],
+  ["core.fsmonitor", "false"],
+];
+
+/** `base` with `config` and `GIT_GUARD_CONFIG` as git's `GIT_CONFIG_*` variables, and no terminal prompt. */
+export const gitEnv = (
+  base: NodeJS.ProcessEnv,
+  config: readonly (readonly [string, string])[] = [],
+): NodeJS.ProcessEnv => {
+  const pairs = [...config, ...GIT_GUARD_CONFIG];
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: String(pairs.length),
+  };
+  pairs.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  return env;
+};
+
+/**
+ * The environment a `git` process pushes or fetches with: the token as an HTTP extra header for `https://github.com/`
+ * through git's `GIT_CONFIG_*` variables, so it appears in no argument list and no remote URL, with the guard
+ * configuration of `gitEnv`.
+ */
+export const gitTokenEnv = (base: NodeJS.ProcessEnv, token: string): NodeJS.ProcessEnv =>
+  gitEnv(base, [
+    [
+      "http.https://github.com/.extraheader",
+      `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    ],
+  ]);
 
 /** The repository's HTTPS remote, which `git` reaches with `gitTokenEnv`. */
 export const httpsRemote = (repository: string) => `https://github.com/${repository}.git`;

@@ -269,9 +269,11 @@ export const changedPaths = (diff: string): readonly string[] => [
   ),
 ];
 
-const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
-
-/** The review diff and its lint grounding: at most 60 lintable changed files and 8000 characters of findings. */
+/**
+ * The review diff and its lint grounding: at most 60 lintable changed files and 8000 characters of findings. The
+ * grounding comes only from the executor's `Shell.lint`, an installed linter with configuration the executor ships; the
+ * checkout and a package registry never choose what runs, so an executor without one reviews ungrounded (FD-AGT-111).
+ */
 export const buildReviewDiff = (
   input: Pick<PrReviewInput, "baseSha" | "headSha" | "maxDiffChars">,
 ) =>
@@ -286,12 +288,12 @@ export const buildReviewDiff = (
     const files = changedPaths(diff)
       .filter((p) => LINTABLE.test(p))
       .slice(0, LINT_MAX_FILES);
+    if (files.length > 0 && shell.lint === undefined)
+      yield* Effect.logInfo("pr-review: no lint grounding: the executor provides no review lint");
     const lint =
-      files.length === 0
+      files.length === 0 || shell.lint === undefined
         ? ""
-        : (yield* shell.lint === undefined
-            ? shell.run(`npx --yes oxlint@1.71.0 --format=unix ${files.map(shellQuote).join(" ")}`)
-            : shell.lint(files)).stdout.slice(0, LINT_MAX_CHARS);
+        : (yield* shell.lint(files)).stdout.slice(0, LINT_MAX_CHARS);
     return { diff, lint, files };
   });
 

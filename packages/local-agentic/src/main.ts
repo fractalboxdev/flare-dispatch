@@ -3,9 +3,16 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { BRANCH_LOCAL } from "@fractalboxdev/flare-dispatch-agentic";
 import { RunResult } from "@fractalboxdev/mameko-run";
 import { Cause, Effect, Exit, Schema } from "effect";
-import { applyWrites, planWrites, previewWrites, type ApplyFailed } from "./applier.ts";
+import {
+  applyWrites,
+  BranchLocal,
+  planWrites,
+  previewWrites,
+  type ApplyFailed,
+} from "./applier.ts";
 import { githubApiLayer, resolveToken, type GithubApi, type GithubFailed } from "./github.ts";
 import { LocalIntent } from "./intents.ts";
 import { LocalProcessLive, type LocalProcess } from "./process.ts";
@@ -32,12 +39,12 @@ export const EXIT = {
 export const USAGE = `usage:
   fd local run <recipe> --repo <owner/name> [--input <json>] [--apply] [--json]
                [--context <dir>] [--checkout <dir>] [--edit-loop claude|codex] [--state-dir <dir>]
-               [--allow-untrusted-author]
+               [--allow-untrusted-author] [--claude-api-key-helper <command>]
   fd local apply <execution id> [--json] [--state-dir <dir>]
 
 recipes: ${LOCAL_RECIPES.join(", ")}
 env: GH_TOKEN (else \`gh auth token\`), ANTHROPIC_API_KEY (else \`claude -p\`), FD_CONTEXTFUL_DIR, FD_CHECKOUT,
-     FD_STATE_DIR, FD_EDIT_LOOP, FD_MODEL_TRANSFORM, FD_MODEL_JUDGMENT`;
+     FD_STATE_DIR, FD_EDIT_LOOP, FD_CLAUDE_API_KEY_HELPER, FD_MODEL_TRANSFORM, FD_MODEL_JUDGMENT`;
 
 export interface ParsedRun {
   readonly _tag: "run";
@@ -49,6 +56,8 @@ export interface ParsedRun {
   readonly contextDir: string | undefined;
   readonly checkout: string | undefined;
   readonly editLoop: EditLoopKind;
+  /** `--claude-api-key-helper`, else `FD_CLAUDE_API_KEY_HELPER`: the edit loop's only setting (FD-AGT-116). */
+  readonly claudeApiKeyHelper: string | undefined;
   readonly stateDir: string;
 }
 
@@ -79,6 +88,7 @@ export const parseCommand = (
         "edit-loop": { type: "string" },
         "state-dir": { type: "string" },
         "allow-untrusted-author": { type: "boolean", default: false },
+        "claude-api-key-helper": { type: "string" },
       },
     });
   } catch (e) {
@@ -123,6 +133,7 @@ export const parseCommand = (
     contextDir: values.context ?? env["FD_CONTEXTFUL_DIR"],
     checkout: values.checkout ?? env["FD_CHECKOUT"],
     editLoop,
+    claudeApiKeyHelper: values["claude-api-key-helper"] ?? env["FD_CLAUDE_API_KEY_HELPER"],
     stateDir,
   };
 };
@@ -146,7 +157,36 @@ const verdictText = (r: LocalExecution["result"]) =>
         ? `cancelled (${r.cause})`
         : `skipped (${r.detail})`;
 
-/** The human report of one execution: its verdict, each intent and each write the plan holds. */
+const shellWord = (text: string) =>
+  /^[A-Za-z0-9_./:@%+=-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * For each branch an untrusted author's change kept local, where it is and the commands that review and push it; the
+ * applier pushes none of them (FD-IFC-115).
+ */
+export const keptBranchLines = (intents: readonly LocalIntent[]): readonly string[] =>
+  intents.flatMap((intent) => {
+    if (intent.kind !== BRANCH_LOCAL) return [];
+    const decoded = Schema.decodeUnknownOption(BranchLocal)(intent.payload);
+    if (decoded._tag === "None") return [];
+    const k = decoded.value;
+    const [worktree, branch, base] = [
+      shellWord(k.worktree),
+      shellWord(k.branch),
+      shellWord(k.base),
+    ];
+    const git = `git -C ${worktree}`;
+    const push = `${git} push origin ${branch}`;
+    return [
+      `kept local, not pushed: ${branch} at ${k.head.slice(0, 7)} in ${worktree}; the issue's author is untrusted, so no check ran`,
+      `  review: ${git} log -p ${k.from}..${branch}`,
+      k.pull === undefined
+        ? `  push:   ${push}, then open a draft pull request from ${branch} into ${base}`
+        : `  push:   ${push}, which updates #${k.pull}`,
+    ];
+  });
+
+/** The human report of one execution: its verdict, each intent, each branch kept local and each write the plan holds. */
 export const report = (
   execution: Pick<
     LocalExecution,
@@ -154,19 +194,22 @@ export const report = (
   >,
   writes: readonly { readonly write: string; readonly outcome: string }[],
   applied: boolean,
-) =>
-  [
+) => {
+  const kept = keptBranchLines(execution.intents);
+  return [
     `${execution.recipe} on ${execution.repository}: ${verdictText(execution.result)}`,
     `execution ${execution.executionId}, journal and intents in ${execution.dir}`,
     "",
     `intents (${execution.intents.length}):`,
     ...execution.intents.map((i) => `  ${i.key} ${i.kind} ${JSON.stringify(i.payload)}`),
+    ...(kept.length === 0 ? [] : ["", ...kept]),
     "",
     applied
       ? `writes (${writes.length}), applied:`
       : `writes (${writes.length}), not applied; rerun with --apply or run \`fd local apply ${execution.executionId}\`:`,
     ...writes.map((w) => `  ${w.write}${w.outcome === "" ? "" : `: ${w.outcome}`}`),
   ].join("\n");
+};
 
 const ExecutionFile = Schema.Struct({
   executionId: Schema.String,
@@ -219,6 +262,7 @@ export const command = (argv: readonly string[], env: NodeJS.ProcessEnv) =>
             contextDir: parsed.contextDir,
             checkout: parsed.checkout,
             editLoop: parsed.editLoop,
+            claudeApiKeyHelper: parsed.claudeApiKeyHelper,
             env,
             fetch: globalThis.fetch,
           })
