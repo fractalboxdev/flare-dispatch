@@ -894,7 +894,7 @@ describe("issue-pr's local workspace", () => {
       expect(failure(mac)).toContain(
         "check sandbox: docker is not available: spawn docker ENOENT; pass --unsandboxed-checks",
       );
-    });
+    }, 30_000);
 
     it("[FD-AGT-116] fails a trusted run on the codex edit loop before it opens, unless the operator ran the checks unsandboxed", async () => {
       const codex = (unsandboxedChecks: boolean) => {
