@@ -12,6 +12,7 @@ import {
 } from "@fractalboxdev/mameko-gateway";
 import type { ModelCallTier } from "@fractalboxdev/mameko-kernel";
 import { Effect } from "effect";
+import { decideText, nativeAnswers, type DecideRequest } from "./decide.ts";
 import { signRequest, type AwsCredentials } from "./sigv4.ts";
 
 /** The route kinds FlareDispatch registers, and no other (FD-MDL-020). */
@@ -44,6 +45,11 @@ export interface RegistryEntry {
   /** A `workers-ai` entry's Neurons per million tokens, from which its per-token rate derives (FD-MDL-022). */
   readonly neuronsPerMTok?: { readonly input: number; readonly output: number };
   readonly upstreamModel: string;
+  /**
+   * How the upstream model takes a call: `chat` messages, the default, or a `decide` request of single-choice
+   * questions, as Workers AI's Clef takes it (specs/model-gateway.md § Decide calls).
+   */
+  readonly api?: "chat" | "decide";
 }
 
 export interface RegistryRejection {
@@ -151,19 +157,36 @@ const fail = (text: string) =>
 
 /** The slice of the Workers AI binding the route calls. */
 export interface WorkersAiBinding {
-  readonly run: (
+  // Method syntax: a binding that serves only chat inputs still satisfies the slice.
+  run(
     model: string,
-    inputs: {
-      readonly messages: readonly { readonly role: string; readonly content: string }[];
-      readonly max_tokens: number;
-    },
-  ) => Promise<unknown>;
+    inputs:
+      | {
+          readonly messages: readonly { readonly role: string; readonly content: string }[];
+          readonly max_tokens: number;
+        }
+      | (DecideRequest & { readonly model: string }),
+  ): Promise<unknown>;
 }
+
+/** The decide request a hosted request carries beside its rendered messages, where the call is a decide call. */
+export const decideOf = (request: unknown): DecideRequest | undefined =>
+  (request as { decide?: DecideRequest } | null)?.decide;
+
+/** Whether an entry takes decide requests natively. */
+export const takesDecide = (entry: unknown): boolean =>
+  (entry as { api?: unknown } | null)?.api === "decide";
 
 interface WorkersAiOutput {
   readonly response?: unknown;
   readonly choices?: readonly { readonly message?: { readonly content?: unknown } }[];
-  readonly usage?: { readonly prompt_tokens?: number; readonly completion_tokens?: number };
+  readonly usage?: {
+    readonly prompt_tokens?: number;
+    readonly completion_tokens?: number;
+    /** A decide model's usage. */
+    readonly input_tokens?: number;
+    readonly output_tokens?: number;
+  };
 }
 
 /** A Workers AI answer's text: the legacy `response`, else the chat-completion `choices[0].message.content`. */
@@ -179,25 +202,73 @@ export const workersAiText = (output: unknown): string => {
 
 /** The `workers-ai` route: the Workers AI binding of `host-cloudflare`, which is its only credential. */
 export const workersAiRoute = (ai: WorkersAiBinding): HostedRoute => ({
-  send: (entry: HostedEntry, request) =>
-    Effect.tryPromise({
-      try: () =>
-        ai.run(entry.upstreamModel, { messages: request.messages, max_tokens: request.maxTokens }),
-      catch: (cause) => fail(cause instanceof Error ? cause.message : String(cause)),
-    }).pipe(
-      Effect.map((output): RouteAnswer => {
-        const usage = (output as WorkersAiOutput | null)?.usage;
-        return {
-          body: { text: workersAiText(output) },
-          usage:
-            typeof usage?.prompt_tokens === "number" && typeof usage.completion_tokens === "number"
-              ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens }
-              : null,
-          cacheHit: null,
-        };
-      }),
-    ),
+  send: (entry: HostedEntry, request) => {
+    const decide = decideOf(request);
+    return decide !== undefined && takesDecide(entry)
+      ? workersAiDecide(ai, entry, decide)
+      : workersAiChat(ai, entry, request);
+  },
 });
+
+/**
+ * The `model` selector a decide model's input names, which its input schema requires beside `state` and `questions`:
+ * the last segment of the entry's Workers AI model id, `clef` for `@cf/cloudflare/clef` (FD-MDL-074).
+ */
+export const decideSelector = (upstreamModel: string): string =>
+  upstreamModel.slice(upstreamModel.lastIndexOf("/") + 1);
+
+/**
+ * A decide call to a decide entry: the request's state and questions as the model's input. The answer's `text` is the
+ * flat JSON of the chosen options and `answers` carries each choice's confidence and probabilities; a decide model
+ * charges no output tokens.
+ */
+const workersAiDecide = (ai: WorkersAiBinding, entry: HostedEntry, decide: DecideRequest) =>
+  Effect.tryPromise({
+    try: () =>
+      ai.run(entry.upstreamModel, {
+        model: decideSelector(entry.upstreamModel),
+        state: decide.state,
+        questions: decide.questions,
+      }),
+    catch: (cause) => fail(cause instanceof Error ? cause.message : String(cause)),
+  }).pipe(
+    Effect.flatMap((output) => {
+      const answers = nativeAnswers(decide, output);
+      if (answers === undefined) return Effect.fail(fail("the decide model answered no answers"));
+      const usage = (output as WorkersAiOutput | null)?.usage;
+      return Effect.succeed<RouteAnswer>({
+        body: { text: decideText(answers), answers },
+        usage:
+          typeof usage?.input_tokens === "number"
+            ? { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens ?? 0 }
+            : null,
+        cacheHit: null,
+      });
+    }),
+  );
+
+const workersAiChat = (
+  ai: WorkersAiBinding,
+  entry: HostedEntry,
+  request: Parameters<HostedRoute["send"]>[1],
+) =>
+  Effect.tryPromise({
+    try: () =>
+      ai.run(entry.upstreamModel, { messages: request.messages, max_tokens: request.maxTokens }),
+    catch: (cause) => fail(cause instanceof Error ? cause.message : String(cause)),
+  }).pipe(
+    Effect.map((output): RouteAnswer => {
+      const usage = (output as WorkersAiOutput | null)?.usage;
+      return {
+        body: { text: workersAiText(output) },
+        usage:
+          typeof usage?.prompt_tokens === "number" && typeof usage.completion_tokens === "number"
+            ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens }
+            : null,
+        cacheHit: null,
+      };
+    }),
+  );
 
 export interface BedrockRouteConfig {
   readonly region: string;

@@ -134,5 +134,6 @@ RUN set -eu; \
     grep -q "cannot listen on 256.0.0.0:0" /tmp/executor-smoke.log; \
     rm -rf /tmp/executor-smoke.log /tmp/fd-executor-smoke
 
-USER node
+# The entry starts as root to trust the Containers runtime's CA, then runs the executor and the runner as `node`
+# (FD-EXEC-103).
 ENTRYPOINT ["/usr/local/bin/fd-runner"]

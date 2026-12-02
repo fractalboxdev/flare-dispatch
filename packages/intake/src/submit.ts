@@ -80,6 +80,12 @@ export interface Submission extends Omit<KeyedRequest, "run"> {
   readonly spendLine: string | null;
   /** False for `cron` triggers and check re-runs (FD-INT-058). */
   readonly applyCooldown: boolean;
+  /**
+   * The schedule a `cron` submission answers: the schedule's period and the scheduled minute, from which admission
+   * times a `batch` run's staleness (FD-INT-074, MAMEKO-ADM-057). Null for any other trigger, and for a schedule that
+   * does not fire again within 31 days.
+   */
+  readonly schedule: { readonly periodMs: number; readonly instantMs: number } | null;
   readonly placementConstraint: string | null;
   /**
    * The constraints the run declares that `placementConstraint` supersedes: a reproduction drops a release run's
@@ -126,6 +132,7 @@ export const submission = (
   forcedClass: null,
   spendLine: null,
   applyCooldown: true,
+  schedule: null,
   placementConstraint: null,
   supersededConstraints: [],
   extraLabels: [],
@@ -499,6 +506,7 @@ export const submit = (
       source,
       requiresWorkspace: s.run.requiresWorkspace === true,
       supersessionKey: supersessionKeyOf(s, classRequest, className),
+      schedule: s.schedule,
       // A run that declares `serialize` names its serial group from its inputs, e.g. one `worker-deploy` target
       // (FD-GATE-063).
       serialKey: s.run.serialKey?.(s.inputs) ?? null,

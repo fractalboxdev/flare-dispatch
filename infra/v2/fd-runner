@@ -8,7 +8,24 @@
 # Otherwise it runs the run catalogue's runner entry (FD-RUN-063) under Node's type stripping. Arguments pass through to
 # `runnerMain` (`--journal <path>`, `--content-socket <path>`); `--version` prints the Node version the image's smoke
 # command checks.
+#
+# The entry starts as root only to trust the Containers runtime's CA (FD-EXEC-103): a pool Container's HTTPS passes
+# through the outbound handler (MAMEKO-ISO-018), which the runtime terminates under a CA it mounts at run time. The CA
+# joins the system trust store, which git and curl read, and Node's extra CAs, which the runner reads; the entry then
+# runs everything else as `node`.
 set -eu
+if [ "$(id -u)" = 0 ]; then
+  runtime_ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
+  if [ -f "$runtime_ca" ]; then
+    cp "$runtime_ca" /usr/local/share/ca-certificates/cloudflare-containers-ca.crt
+    update-ca-certificates > /dev/null 2>&1
+  fi
+  exec setpriv --reuid=node --regid=node --init-groups env HOME=/home/node "$0" "$@"
+fi
+trusted_ca=/usr/local/share/ca-certificates/cloudflare-containers-ca.crt
+if [ -f "$trusted_ca" ]; then
+  export NODE_EXTRA_CA_CERTS="$trusted_ca"
+fi
 if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
   catalog=/opt/flare-dispatch/pool-catalog
   exec mameko-device-executor --listen 0.0.0.0:8080 \

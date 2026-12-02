@@ -42,7 +42,14 @@ import {
 import { runnerWorkflowPath } from "../gha-runner.ts";
 import type { OverlayValues } from "../overlay.ts";
 import { parseJsonc } from "../render.ts";
-import { migrationTags, settingsFromApi, settingsFromConfig, type ApiWorker } from "../settings.ts";
+import {
+  migrationTags,
+  rolloutImage,
+  settingsFromApi,
+  settingsFromConfig,
+  type ApiRollout,
+  type ApiWorker,
+} from "../settings.ts";
 import {
   appJwt,
   appliedMigrations,
@@ -206,21 +213,33 @@ export const liveDeployTarget = (c: LiveTargetConfig): Layer.Layer<DeployTarget>
         ),
       );
       const applications = arr<{
+        id?: string;
         name?: string;
         max_instances?: number;
         configuration?: { image?: string };
       }>(yield* c.cloudflare.json("GET", `${account}/containers/applications`));
+      const containers = yield* Effect.forEach(
+        applications.filter((a) => a.name?.startsWith(`${name}-`) === true),
+        (a) =>
+          Effect.map(
+            a.id === undefined
+              ? Effect.succeed([])
+              : Effect.map(
+                  c.cloudflare.json("GET", `${account}/containers/applications/${a.id}/rollouts`),
+                  (rollouts) => arr<ApiRollout>(rollouts),
+                ),
+            (rollouts) => ({
+              class_name: a.name!.slice(name.length + 1),
+              max_instances: a.max_instances ?? 0,
+              image: rolloutImage(a.configuration?.image ?? "", rollouts),
+            }),
+          ),
+      );
       return settingsFromApi({
         settings,
         crons: (schedules?.schedules ?? []).flatMap((s) => (s.cron === undefined ? [] : [s.cron])),
         routes: domains.flatMap((d) => (d.hostname === undefined ? [] : [d.hostname])),
-        containers: applications
-          .filter((a) => a.name?.startsWith(`${name}-`) === true)
-          .map((a) => ({
-            class_name: a.name!.slice(name.length + 1),
-            max_instances: a.max_instances ?? 0,
-            image: a.configuration?.image ?? "",
-          })),
+        containers,
       });
     });
 
