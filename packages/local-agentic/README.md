@@ -22,8 +22,9 @@ pnpm fd:local apply <execution id>
 | Edit loop, `claude` or `codex`               | `--edit-loop`          | `FD_EDIT_LOOP`                            |
 | State directory                              | `--state-dir`          | `FD_STATE_DIR`                            |
 | Model per tier                               |                        | `FD_MODEL_TRANSFORM`, `FD_MODEL_JUDGMENT` |
+| Image a macOS check runs in                  | `--check-image`        | `FD_CHECK_IMAGE`                          |
 | `issue-pr` checks outside the check sandbox  | `--unsandboxed-checks` |                                           |
 
 Model calls run as `claude -p` with no tools from an empty directory, or through the Messages API when `ANTHROPIC_API_KEY` is set. Without `--apply` a run prints its intents and the writes they map to, and writes nothing to GitHub; each execution's journal, intents and artifacts stay under `<state dir>/executions/<id>/`.
 
-`issue-pr` runs a trusted author's checks in a sandbox: `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux. A check reads the system and toolchain directories, the repository's git directories and what it writes; writes the worktree, its own `HOME` and temporary directory; and reaches only the package registries, through a proxy the run starts. Without the sandbox tool the run fails `infra: workspace: check sandbox: …` ([specs/interfaces.md § `fd local`](../../specs/interfaces.md), FD-IFC-118).
+`issue-pr` runs a trusted author's checks in a sandbox that shows them no process of this machine: on macOS a Linux container through `docker` (Docker Desktop or OrbStack), unprivileged, on a network whose only way out is a proxy to the package registries, mounting only the worktree, its read-only `.git` and a `HOME` volume; on Linux `bwrap` with its own namespaces and the same proxy. A trusted author's edit loop runs the checks only through `fd-check`, which hands them to that sandbox. Without the sandbox tool the run fails `infra: workspace: check sandbox: …` ([specs/interfaces.md § `fd local`](../../specs/interfaces.md), FD-IFC-118).
