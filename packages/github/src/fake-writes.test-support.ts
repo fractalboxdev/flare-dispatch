@@ -166,7 +166,14 @@ export const fakeWritesLayer = (s: FakeSide) => {
       call(
         "createIssue",
         () => {
-          const i = { id: id(), number: s.issues.length + 1, title, body, labels: [...labels] };
+          const i = {
+            id: id(),
+            number: s.issues.length + 1,
+            title,
+            body,
+            labels: [...labels],
+            user: { login: BOT.login },
+          };
           s.issues.push(i);
           return i;
         },

@@ -5,10 +5,10 @@ import {
   agenticRuns,
   type CloudAgenticServices,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
-import { type Intents, type LocalContent } from "@fractalboxdev/mameko-run";
+import { type Exec, type Intents, type LocalContent } from "@fractalboxdev/mameko-run";
 import { Layer } from "effect";
 import { runCheck } from "./check.ts";
-import { processGateExec, type GateExec } from "./command.ts";
+import { containerGateExec, processGateExec, type GateExec } from "./command.ts";
 import { perExecution, type LeaseLayerContext, type LeaseLayerFailure } from "./execution-lease.ts";
 import { githubReadLayer, type GithubRead } from "./github-read.ts";
 import {
@@ -94,6 +94,20 @@ export const deviceLayers: Layer.Layer<GateExec | GateArtifacts | GithubRead, ne
     githubReadLayer({ apiBase: "https://api.github.com", fetch: globalThis.fetch }),
   );
 
+/**
+ * The gate runs' Layers where a Container is the job sandbox: the device's, with the setup egress phase ended through
+ * mameko's `Exec`, so a job's commands run under the run's `agent` grants once its checkout is written (FD-GATE-142).
+ */
+export const containerGateLayers: Layer.Layer<
+  GateExec | GateArtifacts | GithubRead,
+  never,
+  LocalContent | Exec
+> = Layer.mergeAll(
+  containerGateExec,
+  localContentArtifacts,
+  githubReadLayer({ apiBase: "https://api.github.com", fetch: globalThis.fetch }),
+);
+
 /** The services the gate runs a cloud executor serves require: the device's, and the deploy ledger. */
 export type CloudGateServices = GateExec | GateArtifacts | GithubRead | DeployLedger;
 
@@ -119,11 +133,11 @@ export type RunnerExecutor =
         LeaseLayerContext
       >;
       /**
-       * The gate runs' services where the Container is the job sandbox: processes on its host, artifacts on the
-       * execution's local content store, GitHub reads and a deploy ledger that outlives a reclaim. Without them the
-       * cloud executor serves no gate run.
+       * The gate runs' services where the Container is the job sandbox: processes on its host with the setup egress
+       * phase ended through mameko's `Exec`, artifacts on the execution's local content store, GitHub reads and a
+       * deploy ledger that outlives a reclaim. Without them the cloud executor serves no gate run.
        */
-      readonly gate?: Layer.Layer<CloudGateServices, never, LocalContent>;
+      readonly gate?: Layer.Layer<CloudGateServices, never, LocalContent | Exec>;
     };
 
 const AGENTIC_NAMES: ReadonlySet<string> = new Set(agenticRuns.map((run) => run.spec.name));
@@ -189,7 +203,7 @@ export const runsFor = (deployment: Deployment, executor: RunnerExecutor = { kin
 /** The cloud gate runs of `available`, each with the cloud executor's gate Layers provided; none without them. */
 const gateRunsWith = <R extends BodiedRun>(
   available: readonly R[],
-  gate: Layer.Layer<CloudGateServices, never, LocalContent> | undefined,
+  gate: Layer.Layer<CloudGateServices, never, LocalContent | Exec> | undefined,
 ) =>
   gate === undefined
     ? []

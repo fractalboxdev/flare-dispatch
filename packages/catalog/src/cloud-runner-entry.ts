@@ -2,9 +2,9 @@
 // runner (MAMEKO-EXEC-153). It exports `runs`: every run whose catalogue entry lists `cloud` and that is no host
 // execution, with the Container as the job sandbox.
 //
-// - The cloud gate runs, `worker-deploy` and `sandbox-image`, take the device's Layers for processes, artifacts and
-//   GitHub reads, and the deploy ledger the control plane holds, since a Container's file system does not outlive a
-//   reclaim.
+// - The cloud gate runs take the device's Layers for processes, artifacts and GitHub reads, with the setup egress phase
+//   ended through mameko's `Exec`, and the deploy ledger the control plane holds, since a Container's file system does
+//   not outlive a reclaim.
 // - The agentic recipes and the scan runs take Layers built inside each execution from its lease
 //   (`container-layers.ts`): the values the control plane writes into the lease's input under `cloudLease`, and the
 //   payload's execution id and epoch, workspace and artifact store the runner gives the run. A lease without those
@@ -13,7 +13,7 @@ import type { ReviewLintTool } from "@fractalboxdev/flare-dispatch-agentic/execu
 import type { Deployment } from "@fractalboxdev/flare-dispatch-profile";
 import { Layer } from "effect";
 import { containerAgenticLayers, containerScanLayers } from "./container-layers.ts";
-import { deviceLayers, runsFor } from "./runs.ts";
+import { containerGateLayers, runsFor } from "./runs.ts";
 import { deploymentOf } from "./spec.ts";
 import { httpDeployLedger } from "./worker-deploy.ts";
 
@@ -39,7 +39,7 @@ const jobFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(inpu
 export const cloudRuns = (deployment: Deployment) =>
   runsFor(deployment, {
     kind: "cloud",
-    gate: Layer.merge(deviceLayers, httpDeployLedger(globalThis.fetch)),
+    gate: Layer.merge(containerGateLayers, httpDeployLedger(globalThis.fetch)),
     layers: containerAgenticLayers({
       fetch: jobFetch,
       env: process.env,
