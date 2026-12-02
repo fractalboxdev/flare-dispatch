@@ -48,6 +48,8 @@ const detail = (over: Partial<IssueDetail> = {}): IssueDetail => ({
 interface Script {
   readonly issue?: IssueDetail;
   readonly open?: "fail";
+  /** A check that cannot run as the workspace requires, such as without its sandbox. */
+  readonly run?: "fail";
   readonly edit?: { started: boolean; exitCode: number | null; unavailable?: boolean };
   readonly changed?: readonly string[];
   readonly failing?: string;
@@ -96,6 +98,7 @@ const run = (script: Script = {}) => {
   const log = {
     prefixes,
     opened: [] as { name: string; branch: string; revise?: { pull: number; headSha: string } }[],
+    checks: [] as boolean[],
     prompts: [] as string[],
     shells: [] as boolean[],
     commands: [] as string[],
@@ -135,6 +138,7 @@ const run = (script: Script = {}) => {
                 ...(input.revise === undefined ? {} : { revise: { ...input.revise } }),
               });
               prefixes.push(input.branchPrefix);
+              log.checks.push(input.checks);
               return {
                 dir: "/w",
                 baseCommit: "b".repeat(40),
@@ -147,9 +151,15 @@ const run = (script: Script = {}) => {
                     return script.edit ?? { started: true, exitCode: 0 };
                   }),
                 run: (command: string) =>
-                  Effect.sync(() => {
+                  Effect.suspend(() => {
                     log.commands.push(command);
-                    return {
+                    if (script.run === "fail")
+                      return Effect.fail(
+                        new WorkspaceFailed({
+                          detail: "check sandbox: bwrap is not available",
+                        }),
+                      );
+                    return Effect.succeed({
                       exitCode:
                         command === script.failing ||
                         log.commands.filter((c) => c === command).length <=
@@ -158,7 +168,7 @@ const run = (script: Script = {}) => {
                           : 0,
                       stdout: "",
                       stderr: "",
-                    };
+                    });
                   }),
                 changedPaths: (from?: string) =>
                   Effect.succeed(
@@ -411,6 +421,23 @@ describe("issue-pr", () => {
     expect(allowed.log.shells).toEqual([false]);
     expect(allowed.log.prompts[0]).toContain("You cannot run commands");
     expect((await run()).log.shells).toEqual([true]);
+  });
+
+  it("[FD-IFC-118] opens a workspace that runs checks only for a trusted author, and fails the run on infrastructure where a check cannot run as its workspace requires", async () => {
+    expect((await run()).log.checks).toEqual([true]);
+    const untrusted = await run({
+      issue: detail({ authorAssociation: "NONE" }),
+      input: { allowUntrustedAuthor: true },
+    });
+    expect(untrusted.log.checks).toEqual([false]);
+    const { result, log } = await run({ run: "fail" });
+    expect(result).toEqual({
+      _tag: "failure",
+      reason: "infra: workspace: check sandbox: bwrap is not available",
+    });
+    // No fix cycle and no staged write follow a check that could not run.
+    expect(log.prompts).toHaveLength(1);
+    expect(log.staged).toEqual([]);
   });
 
   it("[FD-AGT-110] runs none of the repository's commands for an untrusted author and keeps the commit on the local branch", async () => {

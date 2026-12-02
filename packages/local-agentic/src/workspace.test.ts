@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { editLoopUnavailable, IssueWorkspaces } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { fakeGithub, type ProcessCall } from "./fakes.test-support.ts";
+import { fakeGithub, ok, type ProcessCall } from "./fakes.test-support.ts";
 import { intentLog } from "./intents.ts";
-import { LocalProcess, LocalProcessLive } from "./process.ts";
+import { LocalProcess, LocalProcessLive, type ProcessResult } from "./process.ts";
 import {
   checkEnv,
   EDIT_LOOP_COMMANDS,
@@ -31,12 +32,49 @@ const git = (cwd: string, ...args: string[]) =>
     },
   });
 
+/** Whether this machine starts a macOS sandbox: false off macOS, and inside one, which cannot start another. */
+const seatbelt =
+  process.platform === "darwin" &&
+  spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"])
+    .status === 0;
+
+/** Whether `command` is an executable along this process's `PATH`. */
+const onPath = (command: string) =>
+  (process.env.PATH ?? "").split(":").some((d) => d !== "" && existsSync(join(d, command)));
+
+/** The lockfile of a fixture repository whose one dependency comes from the npm registry. */
+const FIXTURE_LOCK = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      is-number:
+        specifier: 7.0.0
+        version: 7.0.0
+
+packages:
+
+  is-number@7.0.0:
+    resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+    engines: {node: '>=0.12.0'}
+
+snapshots:
+
+  is-number@7.0.0: {}
+`;
+
 /**
  * A repository and a stand-in for `wt add`: `git fetch` is answered locally, and `wt add` makes a worktree in a
  * temporary directory, so the test reaches neither GitHub nor the real worktree root.
  */
 const fixture = (
   claude: { readonly exitCode: number; readonly stdout: string } = { exitCode: 0, stdout: "{}" },
+  answer?: (call: ProcessCall) => ProcessResult | undefined,
 ) => {
   const root = mkdtempSync(join(tmpdir(), "fd-ws-"));
   const checkout = join(root, "repo");
@@ -53,6 +91,8 @@ const fixture = (
       return {
         run: (command, args, options) => {
           calls.push({ command, args, options });
+          const answered = answer?.({ command, args, options });
+          if (answered !== undefined) return Effect.succeed(answered);
           if (command === "git" && args[0] === "fetch")
             return Effect.succeed({ started: true, exitCode: 0, stdout: "", stderr: "" });
           if (command === "wt" && args[0] === "path")
@@ -120,6 +160,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-7",
           branch: "issue-7",
           branchPrefix: "issue-",
+          checks: false,
           base: undefined,
         });
         yield* ws.edit("fix it", { shell: true });
@@ -170,6 +211,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-9",
           branch: "issue-9",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         yield* ws.edit("fix it", { shell: false });
@@ -216,6 +258,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-11",
           branch: "issue-11",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         yield* ws.edit("fix it", { shell: false });
@@ -268,6 +311,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-8",
           branch: "issue-8",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         writeFileSync(join(ws.dir, "package.json"), "{}\n");
@@ -306,6 +350,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-5",
           branch,
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         }),
       );
@@ -367,6 +412,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-3",
           branch: "flare-dispatch/issue-3",
           branchPrefix: "flare-dispatch/issue-3",
+          checks: false,
           base: "main",
           revise: { pull: 9, headSha: sha },
         }),
@@ -414,6 +460,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-9",
           branch: "issue-9",
           branchPrefix: "fix/",
+          checks: false,
           base: "main",
         });
         writeFileSync(join(ws.dir, "a.txt"), "three\n");
@@ -507,6 +554,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-12",
           branch: "issue-12",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         yield* ws.edit("fix it", { shell: false });
@@ -566,6 +614,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-13",
           branch: "issue-13",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         return yield* ws.edit("fix it", { shell: false });
@@ -639,6 +688,7 @@ describe("issue-pr's local workspace", () => {
       editModel: "m",
       env: { PATH: process.env.PATH, HOME: "/Users/op", GH_TOKEN: "ghp_x", SECRET_X: "s" },
       intents: intentLog(),
+      unsandboxedChecks: true,
     }).pipe(
       Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
     );
@@ -649,6 +699,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-8",
           branch: "issue-8",
           branchPrefix: "issue-",
+          checks: true,
           base: "main",
         });
         return yield* ws.run('test -d "$HOME" && printf %s "$HOME"', 60_000);
@@ -685,6 +736,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-6",
           branch,
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         }),
       );
@@ -715,6 +767,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-11",
           branch: "issue-11",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         writeFileSync(join(ws.dir, "a.txt"), "edited\n");
@@ -726,5 +779,229 @@ describe("issue-pr's local workspace", () => {
       }).pipe(Effect.provide(layer)),
     );
     expect(read).toEqual({ base: "one\n", now: "edited\n", none: null });
+  });
+
+  describe("[FD-IFC-118] the check sandbox", () => {
+    /** A workspace layer over the fixture, with the platform and env the test names. */
+    const sandboxed = (
+      f: ReturnType<typeof fixture>,
+      platform: NodeJS.Platform,
+      env: NodeJS.ProcessEnv = process.env,
+    ) =>
+      localIssueWorkspacesLayer({
+        checkout: f.checkout,
+        executionDir: join(f.root, "exec"),
+        editLoop: "claude",
+        editModel: "m",
+        env,
+        intents: intentLog(),
+        platform,
+      }).pipe(
+        Layer.provide(
+          Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+        ),
+      );
+    const openIssue = (n: number, checks: boolean) =>
+      Effect.flatMap(IssueWorkspaces, (w) =>
+        w.open({
+          repository: "o/r",
+          name: `issue-${n}`,
+          branch: `issue-${n}`,
+          branchPrefix: "issue-",
+          checks,
+          base: "main",
+        }),
+      );
+    const failure = (exit: Exit.Exit<unknown, unknown>) =>
+      Exit.isFailure(exit) ? JSON.stringify(exit.cause) : "";
+
+    it("[FD-IFC-118] fails a run that checks, naming the missing tool, and runs no check unsandboxed; an untrusted author's workspace opens as before", async () => {
+      const f = fixture(undefined, (call) =>
+        call.command === "bwrap"
+          ? { started: false, exitCode: null, stdout: "", stderr: "spawn bwrap ENOENT" }
+          : undefined,
+      );
+      const layer = sandboxed(f, "linux");
+      const opened = await Effect.runPromiseExit(openIssue(20, true).pipe(Effect.provide(layer)));
+      expect(failure(opened)).toContain(
+        "check sandbox: bwrap is not available: spawn bwrap ENOENT; pass --unsandboxed-checks",
+      );
+      // No worktree was made for the failed run.
+      expect(f.calls.some((c) => c.command === "wt" && c.args[0] === "add")).toBe(false);
+
+      const untrusted = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const ws = yield* openIssue(21, false);
+          return yield* ws.run("pnpm test", 60_000);
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(failure(untrusted)).toContain("check sandbox: bwrap is not available");
+      expect(f.calls.some((c) => c.command === "sh")).toBe(false);
+
+      const windows = await Effect.runPromiseExit(
+        openIssue(22, true).pipe(Effect.provide(sandboxed(fixture(), "win32"))),
+      );
+      expect(failure(windows)).toContain("check sandbox: fd local has no check sandbox on win32");
+    });
+
+    it("[FD-IFC-118] runs a Linux check under bwrap in its own network namespace, reaching the registry proxy alone", async () => {
+      const f = fixture(undefined, (call) => (call.command === "bwrap" ? ok() : undefined));
+      const env = { ...process.env, GH_TOKEN: "ghp_x", COREPACK_HOME: "/op/.cache/corepack" };
+      const out = await Effect.runPromise(
+        Effect.gen(function* () {
+          const ws = yield* openIssue(23, true);
+          return { dir: ws.dir, r: yield* ws.run("pnpm test", 60_000) };
+        }).pipe(Effect.provide(sandboxed(f, "linux", env))),
+      );
+      expect(out.r.exitCode).toBe(0);
+      expect(f.calls.some((c) => c.command === "sh")).toBe(false);
+      const [probe, check] = f.calls.filter((c) => c.command === "bwrap");
+      expect(probe?.args).toEqual([
+        "--unshare-all",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "true",
+      ]);
+      const args = check?.args ?? [];
+      expect(args).toContain("--unshare-all");
+      expect(args).not.toContain("--share-net");
+      expect(args.slice(-3)).toEqual(["sh", "-c", "pnpm test"]);
+      const binds = args.flatMap((a, i) => (a === "--bind" ? [`${args[i + 1]}`] : []));
+      const home = join(f.root, "exec", "check-home");
+      expect(binds).toEqual(expect.arrayContaining([out.dir, home]));
+      expect(args.lastIndexOf(join(out.dir, ".git"))).toBeGreaterThan(args.indexOf(out.dir));
+      // The proxy's socket directory is bound in for the check and removed after it.
+      const socket = args[args.indexOf("-e") + 2] ?? "";
+      expect(binds).toContain(join(socket, ".."));
+      expect(existsSync(socket)).toBe(false);
+      const checkEnvSeen = check?.options.env ?? {};
+      expect(checkEnvSeen).toMatchObject({
+        HOME: home,
+        HTTPS_PROXY: "http://127.0.0.1:3128",
+        CI: "true",
+      });
+      // The check's temporary directory is its own, bound in for the check and removed after it.
+      const tmp = checkEnvSeen["TMPDIR"] ?? "";
+      expect(binds).toContain(tmp);
+      expect(tmp).not.toBe(process.env["TMPDIR"]);
+      expect(existsSync(tmp)).toBe(false);
+      expect(checkEnvSeen["GH_TOKEN"]).toBeUndefined();
+      expect(checkEnvSeen["COREPACK_HOME"]).toBeUndefined();
+    });
+
+    /** A path outside every path the sandbox opens, holding a file and a listening Unix socket. */
+    const outside = async () => {
+      const dir = mkdtempSync(join(tmpdir(), "fd-outside-"));
+      writeFileSync(join(dir, "secret"), "s3cret\n");
+      const socket = join(dir, "agent.sock");
+      const server = createServer((c) => c.end());
+      await new Promise<void>((r) => server.listen(socket, r));
+      return { dir, socket, close: () => server.close() };
+    };
+
+    const connectScript = (socket: string) =>
+      `node -e 'require("net").connect(process.argv[1]).on("connect",()=>process.exit(0)).on("error",(e)=>{console.log(e.code);process.exit(3)})' '${socket}'`;
+
+    it.runIf(seatbelt)(
+      "[FD-IFC-118] denies a macOS check the operator's home, a file outside its paths, launchctl and an agent socket",
+      async () => {
+        const f = fixture();
+        const out = await outside();
+        const agent = execFileSync("launchctl", ["getenv", "SSH_AUTH_SOCK"], {
+          encoding: "utf8",
+        }).trim();
+        try {
+          // The same reads and connection succeed outside the sandbox, so a denial below is the sandbox's.
+          expect(readFileSync(join(out.dir, "secret"), "utf8")).toBe("s3cret\n");
+          expect(
+            execFileSync("sh", ["-c", `${connectScript(out.socket)}; echo $?`])
+              .toString()
+              .trim(),
+          ).toBe("0");
+          const script = [
+            `cat '${join(out.dir, "secret")}'; echo "secret=$?"`,
+            `ls '${homedir()}' >/dev/null; echo "home=$?"`,
+            `launchctl getenv SSH_AUTH_SOCK; echo "launchctl=$?"`,
+            `${connectScript(out.socket)}; echo "socket=$?"`,
+            ...(agent !== "" && existsSync(agent)
+              ? [`${connectScript(agent)}; echo "agent=$?"`]
+              : []),
+            `echo x > '${join(out.dir, "written")}'; echo "outside=$?"`,
+            `echo x > own.txt; echo "worktree=$?"`,
+            `echo x >> .git; echo "dotgit=$?"`,
+            `git status --porcelain >/dev/null; echo "git=$?"`,
+          ].join("\n");
+          const r = await Effect.runPromise(
+            Effect.gen(function* () {
+              const ws = yield* openIssue(24, true);
+              return yield* ws.run(script, 120_000);
+            }).pipe(Effect.provide(sandboxed(f, "darwin"))),
+          );
+          const status = Object.fromEntries(
+            [...r.stdout.matchAll(/^(\w+)=(\d+)$/gm)].map((m) => [m[1], Number(m[2])]),
+          );
+          expect(status["secret"]).not.toBe(0);
+          expect(status["home"]).not.toBe(0);
+          expect(status["launchctl"]).toBe(126);
+          expect(status["socket"]).toBe(3);
+          if (agent !== "" && existsSync(agent)) expect(status["agent"]).toBe(3);
+          expect(status["outside"]).not.toBe(0);
+          expect(status["worktree"]).toBe(0);
+          expect(status["dotgit"]).not.toBe(0);
+          expect(status["git"]).toBe(0);
+          expect(r.stdout).toContain("EPERM");
+          expect(r.stdout).not.toContain("s3cret");
+          expect(r.stderr).toContain("Operation not permitted");
+          expect(existsSync(join(out.dir, "written"))).toBe(false);
+        } finally {
+          out.close();
+        }
+      },
+      180_000,
+    );
+
+    it.runIf(seatbelt && onPath("pnpm"))(
+      "[FD-IFC-118] installs a fixture repository's dependency from the registry and passes its test on macOS, refusing any other host",
+      async () => {
+        const f = fixture();
+        writeFileSync(
+          join(f.checkout, "package.json"),
+          `${JSON.stringify({
+            name: "fixture",
+            private: true,
+            scripts: { test: "node --test" },
+            dependencies: { "is-number": "7.0.0" },
+          })}\n`,
+        );
+        writeFileSync(join(f.checkout, "pnpm-lock.yaml"), FIXTURE_LOCK);
+        writeFileSync(
+          join(f.checkout, "number.test.mjs"),
+          'import { test } from "node:test";\nimport assert from "node:assert";\nimport isNumber from "is-number";\ntest("a number", () => assert.ok(isNumber(5)));\n',
+        );
+        git(f.checkout, "add", "-A");
+        git(f.checkout, "commit", "-q", "-m", "fixture");
+        git(f.checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
+        const out = await Effect.runPromise(
+          Effect.gen(function* () {
+            const ws = yield* openIssue(25, true);
+            return {
+              install: yield* ws.run("pnpm install --frozen-lockfile", 300_000),
+              test: yield* ws.run("pnpm test", 120_000),
+              other: yield* ws.run("curl -sS -m 20 -o /dev/null https://example.com/", 60_000),
+            };
+          }).pipe(Effect.provide(sandboxed(f, "darwin"))),
+        );
+        expect(out.install, out.install.stderr).toMatchObject({ exitCode: 0 });
+        expect(out.test.exitCode, out.test.stderr).toBe(0);
+        expect(out.test.stdout).toContain("# pass 1");
+        expect(out.other.exitCode).not.toBe(0);
+        expect(out.other.stderr).toContain(
+          "The check sandbox refused a connection to example.com:443; a check reaches only registry.npmjs.org:443.",
+        );
+      },
+      400_000,
+    );
   });
 });

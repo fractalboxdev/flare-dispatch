@@ -2,7 +2,8 @@
 // loop as a headless coding agent with edit tools in that worktree, the repository's checks there, and a staged write
 // that passes `stagedWriteGate` before it is committed on the branch (specs/runs/agentic.md § `issue-pr`).
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import {
@@ -20,6 +21,24 @@ import { Effect, Layer } from "effect";
 import { gitEnv, GithubApi, gitTokenEnv, httpsRemote } from "./github.ts";
 import { appendIntent, type IntentLog } from "./intents.ts";
 import { LocalProcess, processDetail } from "./process.ts";
+import {
+  BWRAP_PROXY_PORT,
+  probeSandbox,
+  registryHosts,
+  registryProxy,
+  SandboxUnavailable,
+  sandboxEnv,
+  sandboxedCommand,
+  sandboxKind,
+  sandboxPolicy,
+  type SandboxKind,
+} from "./sandbox.ts";
+
+/** A check sandbox that cannot start, as the workspace failure that fails the run `infra: workspace: …`. */
+const sandboxFailed = (e: SandboxUnavailable) =>
+  new WorkspaceFailed({
+    detail: `check sandbox: ${e.detail}; pass --unsandboxed-checks to run the checks without one`,
+  });
 
 /** The coding agent the edit loop runs. */
 export type EditLoopKind = "claude" | "codex";
@@ -175,6 +194,13 @@ export const checkEnv = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEn
 export interface LocalWorkspaceConfig {
   /** The repository's canonical checkout, where `wt add` runs. */
   readonly checkout: string;
+  /**
+   * `--unsandboxed-checks`: a trusted author's checks run as the operator with the environment of FD-IFC-114 alone,
+   * outside the sandbox of FD-IFC-118. Absent, every check runs sandboxed or not at all.
+   */
+  readonly unsandboxedChecks?: boolean | undefined;
+  /** The platform whose sandbox the checks run in; this process's by default. */
+  readonly platform?: NodeJS.Platform;
   /** The execution's directory under the state directory; the staged write's blobs go under it. */
   readonly executionDir: string;
   readonly editLoop: EditLoopKind;
@@ -211,6 +237,35 @@ export const localIssueWorkspacesLayer = (
       // Every git and wt in the worktree runs with no hook and no fsmonitor (FD-IFC-116).
       const gitWork = gitEnv(work);
       const checkHome = join(config.executionDir, "check-home");
+      const platform = config.platform ?? process.platform;
+      const sandbox = config.unsandboxedChecks === true ? null : sandboxKind(platform);
+      /**
+       * Whether the check sandbox starts on this machine, probed once: a missing tool fails the run naming it, never
+       * runs a check unsandboxed; it always holds where the operator passed `--unsandboxed-checks` (FD-IFC-118).
+       */
+      const sandboxReady: Effect.Effect<void, WorkspaceFailed> = yield* Effect.cached(
+        (config.unsandboxedChecks === true
+          ? Effect.void
+          : sandbox === null
+            ? Effect.fail(
+                new SandboxUnavailable({ detail: `fd local has no check sandbox on ${platform}` }),
+              )
+            : probeSandbox(sandbox, processes, config.env)
+        ).pipe(Effect.mapError(sandboxFailed)),
+      );
+      /** macOS's active developer directory, whose `git` a sandboxed check runs without `xcrun`. */
+      const developerDir: Effect.Effect<string | null> = yield* Effect.cached(
+        platform !== "darwin" || sandbox === null
+          ? Effect.succeed(null)
+          : Effect.map(
+              processes.run("/usr/bin/xcode-select", ["-p"], {
+                cwd: "/",
+                timeoutMs: 30_000,
+                env: {},
+              }),
+              (r) => (r.exitCode === 0 && r.stdout.trim() !== "" ? r.stdout.trim() : null),
+            ),
+      );
       /**
        * The `--settings` file of a Claude Code loop the operator gave an API key helper: written once, holding that
        * helper alone; undefined without one, null when it cannot be written (FD-AGT-116).
@@ -270,9 +325,85 @@ export const localIssueWorkspacesLayer = (
           return mine !== null && mine === theirs ? path : null;
         });
 
+      /** One check in the sandbox `kind`, with a registry proxy that lives as long as the check (FD-IFC-118). */
+      const sandboxedRun = (
+        kind: SandboxKind,
+        dir: string,
+        command: string,
+        timeoutMs: number,
+        context: {
+          readonly gitDirs: Effect.Effect<readonly string[]>;
+          readonly registries: Effect.Effect<readonly string[]>;
+        },
+      ) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const registries = yield* context.registries;
+            const scratch = (prefix: string) =>
+              Effect.acquireRelease(
+                Effect.promise(() => mkdtemp(join(tmpdir(), prefix))),
+                (d) => Effect.promise(() => rm(d, { recursive: true, force: true })),
+              );
+            // The check's own temporary directory: under this machine's, so a Unix socket's path in it stays short.
+            const tmp = yield* scratch("fd-check-");
+            // A Linux check reaches the proxy through a Unix socket, the only way out of its network namespace.
+            const proxyDir = kind === "bwrap" ? yield* scratch("fd-proxy-") : undefined;
+            const proxy = yield* registryProxy(
+              registries,
+              proxyDir === undefined ? "loopback" : { path: join(proxyDir, "s") },
+            );
+            const devDir = yield* developerDir;
+            const policy = sandboxPolicy({
+              platform,
+              worktree: dir,
+              home: checkHome,
+              tmp,
+              gitDirs: yield* context.gitDirs,
+              env: config.env,
+              execPath: process.execPath,
+              developerDir: devDir,
+              ...(proxyDir === undefined ? {} : { proxyDir }),
+            });
+            const port = "port" in proxy.address ? proxy.address.port : BWRAP_PROXY_PORT;
+            const [sandboxCommand, ...args] = sandboxedCommand(
+              kind,
+              policy,
+              dir,
+              command,
+              proxy.address,
+              process.execPath,
+            );
+            const r = yield* processes.run(sandboxCommand, args, {
+              cwd: dir,
+              timeoutMs,
+              env: sandboxEnv(
+                checkEnv(config.env, checkHome),
+                tmp,
+                `http://127.0.0.1:${port}`,
+                devDir,
+              ),
+            });
+            if (!r.started)
+              return yield* new SandboxUnavailable({
+                detail: `${kind} did not start: ${processDetail(r)}`,
+              });
+            const refused = proxy.refused();
+            return {
+              exitCode: r.exitCode,
+              stdout: r.stdout,
+              stderr:
+                refused.length === 0
+                  ? r.stderr
+                  : `${r.stderr}\nThe check sandbox refused a connection to ${refused.join(", ")}; a check reaches only ${registries.join(", ")}.`,
+            };
+          }),
+        ).pipe(Effect.mapError(sandboxFailed));
+
       return {
         open: (input) =>
           Effect.gen(function* () {
+            // A workspace that runs checks fails before it opens where its sandbox cannot start.
+            if (input.checks) yield* sandboxReady;
             const base =
               input.base ??
               (yield* github.request("GET", `/repos/${input.repository}`).pipe(
@@ -391,6 +522,27 @@ export const localIssueWorkspacesLayer = (
               mergeBase = baseCommit;
             }
 
+            // What a sandboxed check reads of git and reaches of the network, read once per workspace.
+            const checkContext = {
+              gitDirs: yield* Effect.cached(
+                Effect.map(
+                  git(dir, [
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-dir",
+                    "--git-common-dir",
+                  ]),
+                  (r) =>
+                    r.exitCode === 0 ? r.stdout.split("\n").flatMap((l) => l.trim() || []) : [],
+                ),
+              ),
+              registries: yield* Effect.cached(
+                Effect.map(git(dir, ["show", `${baseCommit}:.npmrc`]), (r) =>
+                  registryHosts(r.exitCode === 0 ? r.stdout : null),
+                ),
+              ),
+            };
+
             const workspace: IssueWorkspace = {
               dir,
               baseCommit,
@@ -429,6 +581,7 @@ export const localIssueWorkspacesLayer = (
                 }),
               run: (command, timeoutMs) =>
                 Effect.gen(function* () {
+                  yield* sandboxReady;
                   // A failed mkdir leaves HOME unwritable, which fails the check, never widens its environment.
                   yield* Effect.promise(() =>
                     mkdir(checkHome, { recursive: true }).then(
@@ -436,6 +589,9 @@ export const localIssueWorkspacesLayer = (
                       () => undefined,
                     ),
                   );
+                  if (sandbox !== null)
+                    return yield* sandboxedRun(sandbox, dir, command, timeoutMs, checkContext);
+                  // Only `--unsandboxed-checks` reaches here: `sandboxReady` fails every other run without a sandbox.
                   const r = yield* processes.run("sh", ["-c", command], {
                     cwd: dir,
                     timeoutMs,

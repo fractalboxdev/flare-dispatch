@@ -6,4 +6,5 @@ export * from "./intents.ts";
 export * from "./model.ts";
 export * from "./process.ts";
 export * from "./runner.ts";
+export * from "./sandbox.ts";
 export * from "./workspace.ts";

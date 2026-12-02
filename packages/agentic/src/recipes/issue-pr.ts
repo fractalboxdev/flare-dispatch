@@ -81,7 +81,11 @@ export interface IssueWorkspace {
     prompt: string,
     options: { readonly shell: boolean },
   ) => Effect.Effect<EditLoopResult>;
-  readonly run: (command: string, timeoutMs: number) => Effect.Effect<CommandResult>;
+  /** One of the repository's checks; `WorkspaceFailed` where it cannot run as the workspace requires, never a verdict. */
+  readonly run: (
+    command: string,
+    timeoutMs: number,
+  ) => Effect.Effect<CommandResult, WorkspaceFailed>;
   /** The paths the worktree changes against `baseCommit`, untracked files included. */
   readonly changedPaths: (from?: string) => Effect.Effect<readonly string[]>;
   /** The worktree's unified diff against `from`, `baseCommit` by default, untracked files included. */
@@ -111,6 +115,11 @@ export class IssueWorkspaces extends Context.Service<
       /** The prefix every branch this workspace stages under carries; the staged-write gate checks it. */
       readonly branchPrefix: string;
       readonly base: string | undefined;
+      /**
+       * Whether the repository's checks run in this workspace: false where the issue's author is untrusted
+       * (FD-AGT-110). A workspace that runs them may fail to open where it cannot run them as it requires.
+       */
+      readonly checks: boolean;
       /**
        * Revise mode: `branch` is this open pull request's head branch, which must exist on the remote at `headSha`; the
        * worktree checks it out and the staged write lands on top of it, pushed fast-forward (FD-AGT-107).
@@ -1024,6 +1033,7 @@ const reviseFromReview = (
       branch: pull.headBranch,
       branchPrefix: pull.headBranch,
       base: pull.baseBranch,
+      checks: shell,
       revise: { pull: pullNumber, headSha: pull.headSha },
     });
     const manifest = yield* workspace.readBase("package.json");
@@ -1176,6 +1186,7 @@ export const runIssuePr = (input: IssuePrInput) =>
       branch: issueBranch(input.issue, branchPrefix),
       branchPrefix,
       base: input.baseBranch,
+      checks: shell,
     });
     // The checks come from the base commit, so an edit to the worktree's manifest never chooses what runs.
     const manifest = yield* workspace.readBase("package.json");
