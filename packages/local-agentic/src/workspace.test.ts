@@ -510,11 +510,13 @@ describe("issue-pr's local workspace", () => {
     expect(editLoopCommand("codex", "m", false)).toBeNull();
   });
 
-  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to the check runner and read-only git", () => {
+  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to exact check-runner commands", () => {
     const runner = "/state/executions/e1/bin/fd-check";
     const claude =
-      editLoopCommand("claude", "claude-opus-5-5", true, undefined, runner) ??
-      ([] as readonly string[]);
+      editLoopCommand("claude", "claude-opus-5-5", true, undefined, {
+        path: runner,
+        names: ["install", "test"],
+      }) ?? ([] as readonly string[]);
     expect(claude).toEqual([
       "claude",
       "-p",
@@ -529,7 +531,7 @@ describe("issue-pr's local workspace", () => {
       "--permission-prompts",
       "none",
       "--allowedTools",
-      `Bash(${runner}) Bash(${runner} *) Bash(git diff*) Bash(git status*) Bash(git log*)`,
+      `Bash(${runner}) Bash(${runner} install) Bash(${runner} test)`,
       "--disallowedTools",
       "WebFetch WebSearch",
       "--no-session-persistence",
@@ -537,9 +539,32 @@ describe("issue-pr's local workspace", () => {
       "json",
     ]);
     expect(claude).not.toContain("--setting-sources");
+  });
+
+  it("[FD-AGT-116] allows the trusted loop no command that writes outside the worktree: no git, no wildcard, no argument but a check's name", () => {
+    const runner = "/state/executions/e1/bin/fd-check";
+    const rules = editLoopCommands(runner, ["install", "lint", "typecheck", "test"]);
+    // `git diff --output=<path>` and `git log --output=<path>` write any path as the operator, so no git command is allowed.
+    expect(rules.join(" ")).not.toMatch(/\bgit\b/);
     // No rule lets the loop's own shell run a package script or a build tool.
-    expect(editLoopCommands(runner).join(" ")).not.toMatch(/pnpm|npm|cargo|node|npx|yarn/);
-    expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
+    expect(rules.join(" ")).not.toMatch(/pnpm|npm|cargo|node|npx|yarn|sh -c/);
+    // Each rule is one exact command, so no argument, redirection or second command matches it.
+    expect(rules.every((r) => !r.includes("*"))).toBe(true);
+    expect(rules).toEqual([
+      `Bash(${runner})`,
+      `Bash(${runner} install)`,
+      `Bash(${runner} lint)`,
+      `Bash(${runner} typecheck)`,
+      `Bash(${runner} test)`,
+    ]);
+  });
+
+  it("[FD-AGT-116] starts a trusted issue's codex loop only where the operator ran the checks unsandboxed", () => {
+    expect(editLoopCommand("codex", "m", true)).toBeNull();
+    expect(editLoopCommand("codex", "m", true, undefined, undefined, true)?.slice(0, 2)).toEqual([
+      "codex",
+      "exec",
+    ]);
   });
 
   it("[FD-AGT-116] gives the restricted loop the operator's API key helper as its only setting", async () => {
@@ -871,6 +896,36 @@ describe("issue-pr's local workspace", () => {
       );
     });
 
+    it("[FD-AGT-116] fails a trusted run on the codex edit loop before it opens, unless the operator ran the checks unsandboxed", async () => {
+      const codex = (unsandboxedChecks: boolean) => {
+        const f = fixture(undefined, (call) => (call.command === "bwrap" ? ok() : undefined));
+        return localIssueWorkspacesLayer({
+          checkout: f.checkout,
+          executionDir: join(f.root, "exec"),
+          editLoop: "codex",
+          editModel: "m",
+          env: process.env,
+          intents: intentLog(),
+          platform: "linux",
+          unsandboxedChecks,
+        }).pipe(
+          Layer.provide(
+            Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+          ),
+        );
+      };
+      const refused = await Effect.runPromiseExit(
+        openIssue(30, true).pipe(Effect.provide(codex(false))),
+      );
+      expect(failure(refused)).toContain(
+        "the codex edit loop runs its commands outside the check sandbox; use --edit-loop claude, or pass --unsandboxed-checks",
+      );
+      const allowed = await Effect.runPromiseExit(
+        openIssue(31, true).pipe(Effect.provide(codex(true))),
+      );
+      expect(Exit.isSuccess(allowed)).toBe(true);
+    });
+
     it("[FD-IFC-118] runs a Linux check under bwrap in its own network namespace, reaching the registry proxy alone", async () => {
       const f = fixture(undefined, (call) => (call.command === "bwrap" ? ok() : undefined));
       const env = { ...process.env, GH_TOKEN: "ghp_x", COREPACK_HOME: "/op/.cache/corepack" };
@@ -1119,7 +1174,7 @@ describe("issue-pr's local workspace", () => {
         expect(output).toContain(`loop-home=${process.env["HOME"] ?? ""}`);
         const loopArgs = f.calls.find((c) => c.command === "claude")?.args ?? [];
         expect(loopArgs[loopArgs.indexOf("--allowedTools") + 1]).toBe(
-          `Bash(${runner(root)}) Bash(${runner(root)} *) Bash(git diff*) Bash(git status*) Bash(git log*)`,
+          `Bash(${runner(root)}) Bash(${runner(root)} install) Bash(${runner(root)} test)`,
         );
         expect(existsSync(runner(root))).toBe(true);
       },

@@ -10,6 +10,7 @@ import { buildStagedWrite } from "@fractalboxdev/flare-dispatch-agentic/executor
 import {
   CHECK_TIMEOUT_MS,
   checkCommands,
+  checkName,
   IssueWorkspaces,
   LOCAL_AGENTIC_CATALOG,
   refusalReason,
@@ -66,15 +67,14 @@ export const EDIT_LOOP_TIMEOUT_MS = 2_700_000;
 export const EDIT_LOOP_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] as const;
 
 /**
- * The commands the edit loop may run where the issue's author is trusted: the check runner at `runner`, which runs the
- * repository's checks in the check sandbox, and read-only git. No repository script runs in the loop's own shell.
+ * The commands the edit loop may run where the issue's author is trusted: the check runner at `runner` alone or with one
+ * of the check `names`, each an exact command, so no argument, redirection or second command rides along. The runner
+ * runs the checks in the check sandbox; no command runs in the loop's own shell with the operator's user and files, git
+ * included, whose `--output` writes any path.
  */
-export const editLoopCommands = (runner: string) => [
+export const editLoopCommands = (runner: string, names: readonly string[]) => [
   `Bash(${runner})`,
-  `Bash(${runner} *)`,
-  "Bash(git diff*)",
-  "Bash(git status*)",
-  "Bash(git log*)",
+  ...names.map((name) => `Bash(${runner} ${name})`),
 ];
 
 /**
@@ -82,17 +82,22 @@ export const editLoopCommands = (runner: string) => [
  * so no operator `additionalDirectories`, plugin or hook and no `.claude/` file in the worktree applies; its file tools
  * reach the worktree alone; and it needs a person to approve a write to git or tool configuration, which print mode
  * denies (FD-AGT-116). Edits in the worktree are accepted; no file tool is allowed by a rule, so none reaches beyond it.
- * `Bash` is added only with `shell`, held to `editLoopCommands(runner)`. `settings` names the file of `editLoopSettings`, read
- * under restricted mode as the only settings. It loads no MCP server and has no web tool. Codex runs
- * `exec` sandboxed to the worktree and only with `shell`, since it cannot be held to file tools; without it the loop
- * does not start. Both read the prompt on stdin.
+ * `Bash` is added only with `shell`, held to `editLoopCommands(runner.path, runner.names)`. `settings` names the file of
+ * `editLoopSettings`, read under restricted mode as the only settings. It loads no MCP server and has no web tool. Codex
+ * cannot be held to file tools or to the runner: its own sandbox runs any command with the whole disk readable, so it
+ * runs `exec` only with `shell` and only where the operator passed `--unsandboxed-checks` (`unsandboxed`); otherwise the
+ * loop does not start. Both read the prompt on stdin.
  */
 export const editLoopCommand = (
   kind: EditLoopKind,
   model: string,
   shell: boolean,
   settings?: string,
-  runner = "fd-check",
+  runner: { readonly path: string; readonly names: readonly string[] } = {
+    path: "fd-check",
+    names: [],
+  },
+  unsandboxed = false,
 ): readonly [string, ...string[]] | null =>
   kind === "claude"
     ? [
@@ -109,14 +114,14 @@ export const editLoopCommand = (
         "acceptEdits",
         "--permission-prompts",
         "none",
-        ...(shell ? ["--allowedTools", editLoopCommands(runner).join(" ")] : []),
+        ...(shell ? ["--allowedTools", editLoopCommands(runner.path, runner.names).join(" ")] : []),
         "--disallowedTools",
         "WebFetch WebSearch",
         "--no-session-persistence",
         "--output-format",
         "json",
       ]
-    : shell
+    : shell && unsandboxed
       ? ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]
       : null;
 
@@ -433,8 +438,16 @@ export const localIssueWorkspacesLayer = (
       return {
         open: (input) =>
           Effect.gen(function* () {
-            // A workspace that runs checks fails before it opens where its sandbox cannot start.
-            if (input.checks) yield* sandboxReady;
+            // A workspace that runs checks fails before it opens where its sandbox cannot start, or where its edit loop,
+            // Codex, would run commands outside it.
+            if (input.checks) {
+              yield* sandboxReady;
+              if (config.editLoop === "codex" && config.unsandboxedChecks !== true)
+                return yield* new WorkspaceFailed({
+                  detail:
+                    "the codex edit loop runs its commands outside the check sandbox; use --edit-loop claude, or pass --unsandboxed-checks",
+                });
+            }
             const base =
               input.base ??
               (yield* github.request("GET", `/repos/${input.repository}`).pipe(
@@ -617,16 +630,20 @@ export const localIssueWorkspacesLayer = (
                 Effect.gen(function* () {
                   const settings = yield* editSettings;
                   if (settings === null) return { started: false, exitCode: null };
+                  const checks = options.shell ? yield* loopChecks : [];
                   const argv = editLoopCommand(
                     config.editLoop,
                     config.editModel,
                     options.shell,
                     settings,
-                    runnerPath,
+                    { path: runnerPath, names: [...new Set(checks.map(checkName))] },
+                    config.unsandboxedChecks === true,
                   );
                   if (argv === null) {
                     yield* Effect.logWarning(
-                      "issue-pr: the codex edit loop needs a shell; this issue allows none",
+                      options.shell
+                        ? "issue-pr: the codex edit loop runs commands outside the check sandbox; it starts only with --unsandboxed-checks"
+                        : "issue-pr: the codex edit loop needs a shell; this issue allows none",
                     );
                     return { started: false, exitCode: null };
                   }
@@ -645,7 +662,7 @@ export const localIssueWorkspacesLayer = (
                           checkRunner({
                             path: runnerPath,
                             execPath: process.execPath,
-                            checks: yield* loopChecks,
+                            checks,
                             run: (c) => runCheck(c, CHECK_TIMEOUT_MS),
                           }),
                           () => loop,
