@@ -17,10 +17,10 @@
   },
   "devDependencies": {
     "@effect/vitest": "^0.29.0",
-    "effect": "^3.21.0",
+    "effect": "^3.22.5",
     "vitest": "^3.2.0"
   },
   "peerDependencies": {
-    "effect": "^3.21.0"
+    "effect": "^3.22.5"
   }
 }

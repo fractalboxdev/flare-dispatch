@@ -13,13 +13,13 @@
   },
   "dependencies": {
     "@cloudflare/sandbox": "0.10.1",
-    "@effect/platform": "^0.96.1",
+    "@effect/platform": "^0.97.4",
     "@fractalboxdev/flare-dispatch-core": "workspace:*",
     "@fractalboxdev/flare-dispatch-github-app": "workspace:*",
     "@fractalboxdev/flare-dispatch-runs": "workspace:*",
     "@fractalboxdev/flare-dispatch-runtime-cf": "workspace:*",
     "@fractalboxdev/flare-dispatch-substrate-contract": "workspace:*",
-    "effect": "^3.21.0"
+    "effect": "^3.22.5"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260518.1",
