@@ -30,6 +30,9 @@ import {
 import {
   bedrockRoute,
   cachedAssumeRole,
+  DecideRequest,
+  decideProblem,
+  decideText,
   FD_ROUTE_KINDS,
   sendFdHostedCall,
   Tier,
@@ -131,6 +134,8 @@ const RegistryEntry = Schema.Struct({
   upstreamModel: Schema.NonEmptyString,
   inputPriceMicroUsdPerMTok: Schema.optionalKey(Schema.Number),
   outputPriceMicroUsdPerMTok: Schema.optionalKey(Schema.Number),
+  /** `decide` for a model that takes decide requests natively (FD-MDL-074); `chat` where unset. */
+  api: Schema.optionalKey(Schema.Literals(["chat", "decide"])),
 });
 const decodeRegistry = Schema.decodeUnknownOption(Schema.Record(Schema.String, RegistryEntry));
 
@@ -238,10 +243,43 @@ const routesOf = (
   };
 };
 
+/**
+ * A decide call's answer from any entry: a decide entry's body as it is, and a chat entry's text read as the flat JSON
+ * of chosen options, keeping only answers that name one of their question's options (FD-MDL-076).
+ */
+const decideBody = (decide: DecideRequest, body: unknown): unknown => {
+  if ((body as { answers?: unknown } | null)?.answers !== undefined) return body;
+  const text = (body as { text?: unknown } | null)?.text;
+  let flat: unknown;
+  try {
+    flat = typeof text === "string" ? JSON.parse(extractJsonObject(text)) : undefined;
+  } catch {
+    flat = undefined;
+  }
+  const answers: Record<string, { choice: string }> = {};
+  for (const [id, q] of Object.entries(decide.questions)) {
+    const choice = (flat as Record<string, unknown> | undefined)?.[id];
+    const option = typeof choice === "number" ? String(choice) : choice;
+    if (typeof option === "string" && Object.hasOwn(q.criteria, option))
+      answers[id] = { choice: option };
+  }
+  return { text: decideText(answers), answers };
+};
+
+/** The first `{` to the last `}` of a chat answer, which may wrap its JSON in prose or a code fence. */
+const extractJsonObject = (text: string): string => {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  return start >= 0 && end > start ? text.slice(start, end + 1) : text;
+};
+
 const isRouteKind = (kind: string): kind is FdRouteKind =>
   (FD_ROUTE_KINDS as readonly string[]).includes(kind);
 
-/** The request body a job's model client sends. */
+/**
+ * The request body a job's model client sends: chat messages, or a decide call (FD-MDL-074), which carries the messages
+ * a chat entry answers it from beside the questions a decide entry answers natively.
+ */
 const CompletionRequest = Schema.Struct({
   call_site: Schema.String,
   tier: Tier,
@@ -252,6 +290,7 @@ const CompletionRequest = Schema.Struct({
     }),
   ).check(Schema.isMinLength(1)),
   max_tokens: Schema.optionalKey(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+  decide: Schema.optionalKey(DecideRequest),
 });
 const decodeRequest = Schema.decodeUnknownOption(CompletionRequest);
 
@@ -352,11 +391,21 @@ export const modelGatewayFetch = async (
   const route = routeModelCall({ mode, tier: call.tier, location: { kind: "cloud" } });
   if (route._tag !== "Hosted")
     return refuse("model_route_refused", `a ${mode} repository reaches no hosted model`);
+  if (call.decide !== undefined) {
+    const problem = decideProblem(call.decide);
+    if (problem !== undefined) return refuse("model_request_invalid", problem);
+  }
   const routes = routesOf(env, fetch);
-  const entry = registryOf(env).find(
+  // A chat call never reaches a decide entry, which answers no messages; a decide call takes the first decide entry
+  // that serves its tier, else the first chat entry (FD-MDL-075).
+  const routed = registryOf(env).filter(
     (e) =>
       e.serves.includes(call.tier) && isRouteKind(e.routeKind) && routes[e.routeKind] !== undefined,
   );
+  const entry =
+    call.decide === undefined
+      ? routed.find((e) => e.api !== "decide")
+      : (routed.find((e) => e.api === "decide") ?? routed.find((e) => e.api !== "decide"));
   if (entry === undefined)
     return refuse("unavailable", `no model entry this deploy routes serves ${call.tier}`);
   const fallback = fallbackPriceOf(env);
@@ -372,6 +421,7 @@ export const modelGatewayFetch = async (
         request: {
           messages: call.messages,
           ...(call.max_tokens === undefined ? {} : { maxTokens: call.max_tokens }),
+          ...(call.decide === undefined ? {} : { decide: call.decide }),
         },
         executionId,
         allowanceMicroUsd: allowanceOf(env, execution.run),
@@ -380,13 +430,19 @@ export const modelGatewayFetch = async (
         ...(fallback === undefined ? {} : { fallbackPriceUsdPerMTok: fallback }),
       });
       yield* Effect.logInfo("model call", { ...record, callSite: call.call_site });
-      return Response.json(body);
+      return Response.json(call.decide === undefined ? body : decideBody(call.decide, body));
     }).pipe(
       Effect.catchTags({
         AllowanceExhausted: () =>
           Effect.succeed(refuse("allowance_exhausted", "the execution's model allowance is spent")),
         ModelRequestInvalid: (e) => Effect.succeed(refuse("model_request_invalid", e.reason)),
-        ModelCallFailed: (e) => Effect.succeed(failedCall(e.reason)),
+        // The caller sees only the refusal's code, so the upstream's reason is logged here.
+        ModelCallFailed: (e) =>
+          Effect.logWarning("model call failed", {
+            executionId,
+            callSite: call.call_site,
+            reason: e.reason.slice(0, 300),
+          }).pipe(Effect.as(failedCall(e.reason))),
       }),
       Effect.provide(d1AllowanceStore(env.DB)),
     ),

@@ -34,6 +34,7 @@ import { CONTROL_POOL, type ExecutorKind } from "@fractalboxdev/mameko-kernel";
 import type { CatalogRun } from "@fractalboxdev/mameko-runner/program";
 import { type ExecutionRecord, ObjectStorePresigner } from "@fractalboxdev/mameko-ports";
 import { DurableObject } from "cloudflare:workers";
+import type { GithubApp, InstallationDirectory } from "@fractalboxdev/flare-dispatch-github";
 import { Context, Effect, Match } from "effect";
 import { guardLease } from "./agentic.ts";
 import { isolateServices, presignerLayer } from "./composition.ts";
@@ -47,7 +48,13 @@ import { leaseModelCredentials } from "./model-gateway.ts";
 import { AcceptedPayloads, type AcceptedExecution } from "./pr-propose.ts";
 import { type ChannelSocket, cloudStatementOnFrame } from "./provenance.ts";
 import { imageDigestOf, leaseNonce, requestLeaseFields, revokeLeaseCredentials } from "./lease.ts";
-import { launchKeysOf, mintPoolCredential, poolSettings } from "./pools.ts";
+import {
+  GITHUB_API_READ_CREDENTIAL,
+  launchKeysOf,
+  mintGithubReadCredential,
+  mintPoolCredential,
+  poolSettings,
+} from "./pools.ts";
 import {
   channelConfig,
   deployment,
@@ -335,6 +342,33 @@ export class ExecutorChannel extends MamekoExecutorChannel<ChannelEnv> {
 type PoolEnv = ChannelEnv & PoolControllerEnv;
 
 /**
+ * The infrastructure failure an `exec.result` frame reports, or null for any other frame. The channel requeues such a
+ * result as `infra-retry` and keeps no reason (MAMEKO-ADM-083), so the control plane logs it as the frame arrives.
+ */
+export const infraFailureOf = (
+  message: string | ArrayBuffer,
+): { readonly executionId: unknown; readonly epoch: unknown; readonly reason: string } | null => {
+  if (typeof message !== "string" || !message.includes('"exec.result"')) return null;
+  try {
+    const frame = JSON.parse(message) as {
+      type?: unknown;
+      execution_id?: unknown;
+      epoch?: unknown;
+      outcome?: { status?: unknown; reason?: unknown };
+    };
+    const reason = frame.outcome?.reason;
+    return frame.type === "exec.result" &&
+      frame.outcome?.status !== "success" &&
+      typeof reason === "string" &&
+      reason.startsWith("infra:")
+      ? { executionId: frame.execution_id, epoch: frame.epoch, reason: reason.slice(0, 500) }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * One per pool, addressed by the pool's name (MAMEKO-HOST-061): mameko's `ControlPool`, the pool controller whose
  * `control` pool runs each lease's run program in an object of this namespace with no Container (MAMEKO-EXEC-057),
  * with the same hooks as `ExecutorChannel` and the settings `poolSettings` derives from the profile. Without a launch
@@ -370,6 +404,8 @@ export class PoolController extends MamekoControlPool<PoolEnv> {
   }
 
   override async webSocketMessage(ws: unknown, message: string | ArrayBuffer): Promise<void> {
+    const failure = infraFailureOf(message);
+    if (failure !== null) console.error("lease infrastructure failure", failure);
     if (await this.hooks.beforeFrame(ws, message)) return;
     await super.webSocketMessage(ws, message);
     await this.hooks.afterFrame(ws, message);
@@ -405,7 +441,23 @@ export class PoolController extends MamekoControlPool<PoolEnv> {
       readonly deadlineAt: number;
     },
   ): Promise<{ readonly credential: string; readonly expiresAt: number }> {
-    return mintPoolCredential(this.env)(grant, lease);
+    return grant === GITHUB_API_READ_CREDENTIAL
+      ? mintGithubReadCredential(
+          () =>
+            // The isolate's App services, present wherever `mintedGrants` names this grant.
+            isolateServices(this.env) as unknown as Promise<
+              Context.Context<GithubApp | InstallationDirectory>
+            >,
+          // The token's permissions follow the execution's run.
+          async (executionId) =>
+            (
+              await (this.env.DB as unknown as D1Database)
+                .prepare("select run from mameko_executions where id = ?")
+                .bind(executionId)
+                .first<{ run: string }>()
+            )?.run ?? null,
+        )(lease)
+      : mintPoolCredential(this.env)(grant, lease);
   }
 
   protected override revokeCredentials(executionId: string, epoch: number): Promise<void> {

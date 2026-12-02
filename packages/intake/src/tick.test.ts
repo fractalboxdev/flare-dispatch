@@ -2,7 +2,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { catalogRuns } from "./catalog.ts";
-import { cronDrift, cronMatches, MINUTE_TICK, parseCron } from "./cron.ts";
+import { cronDrift, cronMatches, cronPeriodMs, MINUTE_TICK, parseCron } from "./cron.ts";
 import {
   APP_ID,
   BASE,
@@ -34,6 +34,14 @@ describe("cron", () => {
     expect(cronMatches(parseCron("0 0 * * 0,7")!, Date.UTC(2026, 10, 8, 0, 0))).toBe(true);
     expect(parseCron("61 * * * *")).toBeNull();
     expect(parseCron("* * *")).toBeNull();
+  });
+
+  it("[FD-INT-074] a schedule's period runs from its firing to its next one, within 31 days", () => {
+    expect(cronPeriodMs(parseCron("*/10 * * * *")!, at(3, 0))).toBe(10 * 60_000);
+    expect(cronPeriodMs(parseCron("0 3 * * *")!, at(3, 0))).toBe(24 * 60 * 60_000);
+    // 2026-11-04 is a Wednesday: the weekday schedule's next firing after 17:45 is Thursday 09:00.
+    expect(cronPeriodMs(parseCron("*/15 9-17 * * 1-5")!, at(17, 45))).toBe(15.25 * 60 * 60_000);
+    expect(cronPeriodMs(parseCron("0 0 29 2 *")!, at(0, 0))).toBeNull();
   });
 });
 
@@ -196,6 +204,48 @@ describe("improve-pr schedules", () => {
     const again = await h.run(runTickUnit(unit));
     expect(again.outcome.duplicate).toBe(true);
     expect(h.executions()).toHaveLength(2);
+  });
+});
+
+describe("repository-scoped agentic schedules", () => {
+  it("[FD-AGT-118] [FD-INT-052] a triage-issues, triage-prs, spec-drift-pr or ci-triage-pr schedule starts one execution for the repository, on the branch it pins", async () => {
+    const scheduled = manifest([
+      {
+        recipe: "triage-issues",
+        triggers: ["cron", "dispatch"],
+        schedules: [{ cron: "0 3 * * *" }],
+      },
+      {
+        recipe: "triage-prs",
+        triggers: ["cron"],
+        schedules: [{ cron: "0 3 * * *", branch: "develop" }],
+      },
+      { recipe: "spec-drift-pr", triggers: ["cron"], schedules: [{ cron: "0 3 * * *" }] },
+      { recipe: "ci-triage-pr", triggers: ["cron"], schedules: [{ cron: "0 4 * * *" }] },
+    ]);
+    const h = await harness({
+      settings: { catalog: catalogRuns("development") },
+      repos: { [REPO]: repoWithManifest(scheduled, { branches: { main: BASE, develop: HEAD } }) },
+    });
+    const unit: TickUnit = {
+      _tag: "schedules",
+      installation: 7,
+      scheduledAt: at(3, 0),
+      repoIndex: 0,
+    };
+    const result = await h.run(runTickUnit(unit));
+    expect(result.outcome.executions).toHaveLength(3);
+    const repo = { owner: "acme", name: "app" };
+    expect(
+      h
+        .records()
+        .map((r) => [r.run, r.sha, JSON.parse(r.inputs_json as string)])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["spec-drift-pr", BASE, { repo, baseBranch: "main" }],
+      ["triage-issues", BASE, { repo }],
+      ["triage-prs", HEAD, { repo, baseBranch: "develop" }],
+    ]);
   });
 });
 
@@ -517,5 +567,45 @@ describe("unit budgets and the unit queue", () => {
     expect(await running).toMatchObject({ _tag: "Ran", unit: first });
     expect(await storage.get("units")).toEqual([{ unit: second, attempts: 0 }]);
     expect(storage.alarm()).toBe(at(3, 0));
+  });
+});
+
+describe("a scheduled run's staleness", () => {
+  it("[FD-INT-074] a scheduled batch run goes stale, and may use the cloud pools, half its schedule's period after admission", async () => {
+    const scheduled = manifest([
+      { recipe: "triage-issues", triggers: ["cron"], schedules: [{ cron: "*/10 * * * *" }] },
+    ]);
+    const h = await harness({
+      settings: { catalog: catalogRuns("development") },
+      repos: { [REPO]: repoWithManifest(scheduled) },
+    });
+    await h.run(
+      runTickUnit({ _tag: "schedules", installation: 7, scheduledAt: at(3, 0), repoIndex: 0 }),
+    );
+    const [row] = h.rows(
+      "select p.stale_at - e.enqueued_at as stale_ms from mameko_placements p join mameko_executions e on e.id = p.execution_id",
+    );
+    expect(row?.stale_ms).toBe(5 * 60_000);
+  });
+});
+
+describe("an installation with an empty repository", () => {
+  it("[FD-INT-073] skips a repository whose default branch has no head and still runs the next repository's schedules", async () => {
+    const scheduled = manifest([
+      { recipe: "triage-issues", triggers: ["cron"], schedules: [{ cron: "0 3 * * *" }] },
+    ]);
+    const h = await harness({
+      settings: { catalog: catalogRuns("development") },
+      repos: {
+        "acme/empty": repoWithManifest(undefined, { branches: {} }),
+        [REPO]: repoWithManifest(scheduled),
+      },
+      installations: { "acme/empty": 7, [REPO]: 7 },
+    });
+    const result = await h.run(
+      runTickUnit({ _tag: "schedules", installation: 7, scheduledAt: at(3, 0), repoIndex: 0 }),
+    );
+    expect(result.skipped).toBeNull();
+    expect(h.records().map((r) => [r.run, r.scope_id ?? REPO])).toEqual([["triage-issues", REPO]]);
   });
 });

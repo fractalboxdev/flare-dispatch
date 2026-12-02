@@ -305,7 +305,12 @@ export const fakeWritesLayer = (s: FakeSide) => {
       call(
         "createDraftRelease",
         () => {
-          const r = { id: id(), tag_name: tag, draft: true, assets: [] as { name: string; digest?: string | null }[] };
+          const r = {
+            id: id(),
+            tag_name: tag,
+            draft: true,
+            assets: [] as { name: string; digest?: string | null }[],
+          };
           s.releases.push(r);
           return r;
         },
@@ -325,11 +330,13 @@ export const fakeWritesLayer = (s: FakeSide) => {
       call(
         "uploadAsset",
         () =>
-          void s.releases.find((x) => x.id === release)!.assets.push({
-            name,
-            // GitHub digests the bytes it stores.
-            digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
-          }),
+          void s.releases
+            .find((x) => x.id === release)!
+            .assets.push({
+              name,
+              // GitHub digests the bytes it stores.
+              digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+            }),
         true,
       ),
     refreshToken: () =>
