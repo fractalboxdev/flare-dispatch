@@ -727,7 +727,7 @@ describe("decide calls", () => {
     expect(b.inputs).toEqual([
       {
         model: "@cf/cloudflare/clef",
-        inputs: { state: DECIDE.state, questions: DECIDE.questions },
+        inputs: { model: "clef", state: DECIDE.state, questions: DECIDE.questions },
       },
     ]);
     // 400 input tokens at 1 micro-USD each; a decide model bills no output.
