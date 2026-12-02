@@ -84,6 +84,7 @@ const ports = (fetch: typeof globalThis.fetch) =>
     Layer.succeed(InstallationDirectory, { installationFor: () => Effect.succeed(7) }),
     Layer.succeed(AlarmPort, { deliver: () => Effect.void }),
     Layer.succeed(SideOutputConfig, {
+      runOf: () => Effect.succeed(null),
       appBot: BOT,
       slack: undefined,
       fetch,

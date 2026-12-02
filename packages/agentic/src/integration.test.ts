@@ -32,6 +32,7 @@ describe("local ports as the control plane mounts them", () => {
         blobs: () => Effect.succeed([]),
         modelCalls: () => Effect.succeed(false),
         issuedCredentials: () => Effect.succeed([]),
+        runOf: () => Effect.succeed(null),
       }),
       Layer.succeed(CapacityUsage, { modelCalls: () => Effect.succeed(false) }),
       Layer.succeed(LocalSubmit, {

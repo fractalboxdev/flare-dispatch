@@ -3,10 +3,19 @@ import type { IntentRow } from "@fractalboxdev/mameko-ports";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Manifest, WritebackSpec } from "../staged-write/manifest.ts";
+import { agenticWriteback } from "../recipes/catalog.ts";
+import { CI_TRIAGE_BRANCH } from "../recipes/ci-triage-pr.ts";
+import { improveBranch } from "../recipes/improve-pr.ts";
+import { RELEASE_NOTES_BRANCH } from "../recipes/release-notes.ts";
+import { SELF_HEAL_LABELS, selfHealBranch } from "../recipes/self-heal-pr.ts";
+import { SPEC_DRIFT_BRANCH } from "../recipes/spec-drift-pr.ts";
+import { TRIAGE_PRS_BRANCH } from "../recipes/triage-prs.ts";
 import {
   applyPrClose,
   applyPrPropose,
+  branchDeclared,
   executionTrailer,
+  labelsDeclared,
   lookupPrPropose,
   prProposePayload,
   refusalView,
@@ -63,7 +72,13 @@ const row = (m: Manifest): IntentRow => ({
 });
 
 const recordsLayer = (
-  opts: { blobs?: Record<string, string>; modelCalls?: boolean; fail?: boolean } = {},
+  opts: {
+    blobs?: Record<string, string>;
+    modelCalls?: boolean;
+    fail?: boolean;
+    /** The run the executions row records; null for no row, `fail` for a failed read. */
+    run?: string | null | "fail";
+  } = {},
 ) =>
   Layer.succeed(WritebackRecords, {
     blobs: (_x, entries) =>
@@ -79,11 +94,17 @@ const recordsLayer = (
           ),
     modelCalls: () => Effect.succeed(opts.modelCalls ?? false),
     issuedCredentials: () => Effect.succeed([]),
+    runOf: () =>
+      opts.run === "fail"
+        ? Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "down" }))
+        : Effect.succeed(opts.run === undefined ? "spec-drift-pr" : opts.run),
   });
 
 const config = {
   writebackFor: (run: string) =>
-    run === "spec-drift-pr" ? { writeback, declaresModel: true } : undefined,
+    run === "spec-drift-pr"
+      ? { writeback, declaresModel: true, labels: ["spec-drift"] }
+      : undefined,
   appLogin: "flare-dispatch[bot]",
 };
 
@@ -228,7 +249,9 @@ describe("pr.propose", () => {
   it("passes the title and body of a run with no model call through unchanged", async () => {
     const plain = {
       writebackFor: (run: string) =>
-        run === "spec-drift-pr" ? { writeback, declaresModel: false } : undefined,
+        run === "spec-drift-pr"
+          ? { writeback, declaresModel: false, labels: ["spec-drift"] }
+          : undefined,
       appLogin: "flare-dispatch[bot]",
     };
     const repo = fakeRepo();
@@ -338,9 +361,133 @@ describe("pr.propose", () => {
   });
 });
 
+describe("pr.propose against the recipe's declaration", () => {
+  /** A commit on `parent` that no branch of the repository reaches, as a fork's pull-request head is. */
+  const unreachable = (repo: FakeRepo, sha: string, parent = BASE_SHA) =>
+    void repo.commits.set(sha, {
+      sha,
+      message: "fork",
+      authorLogin: "dev",
+      tree: "t",
+      parents: [parent],
+    });
+
+  it("[FD-GH-105] refuses a branch the recipe does not declare, after the gate and before any write", async () => {
+    for (const branch of [
+      "flare-dispatch/improve-size",
+      "flare-dispatch/spec-drift-x/y",
+      "flare-dispatch/spec-driftx",
+    ]) {
+      const repo = fakeRepo();
+      expect(await apply(repo, manifest({ branch })), branch).toEqual({
+        _tag: "refused",
+        reason: "writeback: branch-invalid",
+      });
+      expect(
+        repo.calls.filter((c) => WRITES.includes(c)),
+        branch,
+      ).toEqual([]);
+    }
+    // The declared branch with one `-<suffix>` segment is the recipe's, as a per-item pull request names it.
+    expect((await apply(fakeRepo(), manifest({ branch: `${SPEC_DRIFT_BRANCH}-2` })))._tag).toBe(
+      "applied",
+    );
+  });
+
+  it("[FD-GH-105] refuses a label the recipe does not declare, and admits device-signed only on a draft", async () => {
+    for (const pr of [
+      { draft: true, labels: ["spec-drift", "automerge"] },
+      { draft: false, labels: ["device-signed"] },
+    ]) {
+      const repo = fakeRepo();
+      const m = manifest();
+      expect(await apply(repo, { ...m, pr: { ...m.pr, ...pr } }), pr.labels.join()).toEqual({
+        _tag: "refused",
+        reason: "writeback: label-not-declared",
+      });
+      expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+    }
+    const repo = fakeRepo();
+    const m = manifest();
+    const signed = { ...m, pr: { ...m.pr, draft: true, labels: ["device-signed"] } };
+    expect((await apply(repo, signed))._tag).toBe("applied");
+    expect(repo.pulls[0]!.labels).toEqual(["device-signed"]);
+  });
+
+  it("[FD-GH-105] refuses a base branch other than the declared or default one, and one that does not exist", async () => {
+    const repo = fakeRepo();
+    repo.refs.set("release", BASE_SHA);
+    expect(await apply(repo, manifest({ baseBranch: "release" }))).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-invalid",
+    });
+    expect(await apply(repo, manifest({ baseBranch: "pull/7/head" }))).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-invalid",
+    });
+    repo.refs.delete("main");
+    expect(await apply(repo, manifest())).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-invalid",
+    });
+    expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+  });
+
+  it("[FD-GH-105] refuses a base commit the base branch does not reach, and applies one it is behind", async () => {
+    const fork = "f".repeat(40);
+    const repo = fakeRepo();
+    unreachable(repo, fork);
+    expect(await apply(repo, manifest({ baseCommit: fork }))).toEqual({
+      _tag: "refused",
+      reason: "writeback: base-commit-unreachable",
+    });
+    expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+    // A commit GitHub cannot resolve in the repository is refused too, with GitHub's answer.
+    expect((await apply(fakeRepo(), manifest({ baseCommit: "e".repeat(40) })))._tag).toBe(
+      "refused",
+    );
+    // The base branch moved past the base commit: the commit is still on it.
+    const moved = fakeRepo();
+    unreachable(moved, "c".repeat(40));
+    moved.refs.set("main", "c".repeat(40));
+    expect((await apply(moved, manifest()))._tag).toBe("applied");
+    expect(moved.commits.get(moved.refs.get(SPEC_DRIFT_BRANCH)!)?.parents).toEqual([BASE_SHA]);
+  });
+
+  it("[FD-GH-105] every recipe's own branch and pull-request labels pass its declaration", () => {
+    const own: Readonly<Record<string, { branch: string; labels: readonly string[] }>> = {
+      "improve-pr": {
+        branch: improveBranch({
+          name: "size",
+          measure: "true",
+          better: "lower",
+          materialityFloor: 1,
+          verify: "true",
+        }),
+        labels: ["improve-pr"],
+      },
+      "self-heal-pr": { branch: selfHealBranch("ci-acme-app-1234"), labels: SELF_HEAL_LABELS },
+      "spec-drift-pr": { branch: SPEC_DRIFT_BRANCH, labels: ["spec-drift"] },
+      "triage-prs": { branch: TRIAGE_PRS_BRANCH, labels: ["triage-prs"] },
+      "ci-triage-pr": { branch: CI_TRIAGE_BRANCH, labels: ["ci-triage"] },
+      "release-notes": { branch: RELEASE_NOTES_BRANCH, labels: ["release"] },
+    };
+    for (const [run, { branch, labels }] of Object.entries(own)) {
+      const declaration = agenticWriteback(run);
+      expect(declaration, run).toBeDefined();
+      expect(branchDeclared(branch, declaration!.writeback.branch), run).toBe(true);
+      expect(
+        labelsDeclared({ ...manifest().pr, labels, draft: false }, declaration!.labels),
+        run,
+      ).toBe(true);
+    }
+  });
+});
+
 describe("pr.close", () => {
   const closeRow = (branch: string, pull?: number): IntentRow => ({
     ...row(manifest()),
+    scopeId: "o/r",
     kind: "pr.close",
     intentKey: "run:close:0",
     payload: {
@@ -350,10 +497,20 @@ describe("pr.close", () => {
       ...(pull === undefined ? {} : { pull }),
     },
   });
-  const close = (repo: FakeRepo, branch: string, pull?: number) =>
-    Effect.runPromise(
-      applyPrClose(config)(closeRow(branch, pull)).pipe(Effect.provide(fakeGitLayer(repo))),
+  const close = (
+    repo: FakeRepo,
+    branch: string,
+    pull?: number,
+    records = recordsLayer(),
+    base = "main",
+  ) => {
+    const r = closeRow(branch, pull);
+    return Effect.runPromise(
+      applyPrClose(config)({ ...r, payload: { ...(r.payload as object), base } }).pipe(
+        Effect.provide(Layer.merge(fakeGitLayer(repo), records)),
+      ),
     );
+  };
 
   it("[FD-AGT-088] a close that names a pull request closes that one, and leaves another open on the branch", async () => {
     const repo = fakeRepo();
@@ -393,5 +550,85 @@ describe("pr.close", () => {
       _tag: "refused",
       reason: "writeback: branch-invalid",
     });
+  });
+
+  it("[FD-GH-107] closes only the row's recipe's own branch, read from the executions row, and leaves another open", async () => {
+    const repo = fakeRepo();
+    repo.pulls.push({
+      number: 7,
+      url: "https://github.com/o/r/pull/7",
+      head: "flare-dispatch/ci-triage",
+      base: "main",
+      title: "t",
+      body: "b",
+      draft: true,
+      open: true,
+      labels: [],
+    });
+    expect(await close(repo, "flare-dispatch/ci-triage")).toEqual({
+      _tag: "refused",
+      reason: "writeback: branch-invalid",
+    });
+    expect(
+      await close(repo, "flare-dispatch/ci-triage", undefined, recordsLayer({ run: null })),
+    ).toEqual({
+      _tag: "refused",
+      reason: "writeback: no-writeback-block",
+    });
+    expect(
+      await close(repo, "flare-dispatch/ci-triage", undefined, recordsLayer({ run: "fail" })),
+    ).toEqual({ _tag: "retryable", reason: "writeback: read executions" });
+    expect(repo.pulls[0]!.open).toBe(true);
+    expect(repo.calls).not.toContain("closePull");
+  });
+
+  it("[FD-GH-107] refuses a payload naming a repository other than the row's scope, before any GitHub call", async () => {
+    const repo = fakeRepo();
+    await apply(repo, manifest());
+    const r = closeRow(SPEC_DRIFT_BRANCH);
+    const elsewhere = {
+      ...r,
+      payload: { ...(r.payload as object), repo: { owner: "o", name: "other" } },
+    };
+    const calls = repo.calls.length;
+    expect(
+      await Effect.runPromise(
+        applyPrClose(config)(elsewhere).pipe(
+          Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer())),
+        ),
+      ),
+    ).toEqual({ _tag: "refused", reason: "writeback: repo-invalid" });
+    expect(repo.calls.slice(calls)).toEqual([]);
+    expect(repo.pulls[0]!.open).toBe(true);
+    // The same row in its own repository, in any letter case, closes the pull request.
+    const own = { ...r, scopeId: "O/R" };
+    expect(
+      (
+        await Effect.runPromise(
+          applyPrClose(config)(own).pipe(
+            Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer())),
+          ),
+        )
+      )._tag,
+    ).toBe("applied");
+  });
+
+  it("[FD-GH-107] reads the base from the pull request, so a payload base cannot hide a human commit", async () => {
+    const held = fakeRepo();
+    await apply(held, manifest());
+    const appHead = held.refs.get(SPEC_DRIFT_BRANCH) as string;
+    held.commits.set("h".repeat(40), {
+      sha: "h".repeat(40),
+      message: "human",
+      authorLogin: "dev",
+      tree: "t",
+      parents: [appHead],
+    });
+    held.refs.set(SPEC_DRIFT_BRANCH, "h".repeat(40));
+    // The payload names the branch itself as the base; the pull request's own base is `main`.
+    expect(
+      await close(held, SPEC_DRIFT_BRANCH, undefined, recordsLayer(), SPEC_DRIFT_BRANCH),
+    ).toEqual({ _tag: "refused", reason: "writeback: human-commits-present" });
+    expect(held.pulls[0]!.open).toBe(true);
   });
 });

@@ -11,6 +11,7 @@ import {
   StackDeployEntrySchema,
   WorkerDeployEntrySchema,
   WritebackSchema,
+  type WorkerDeployEntry,
 } from "./manifest.ts";
 
 /** Run ceilings (specs/runs/gate.md § Recipes). */
@@ -279,11 +280,20 @@ export const scanCommitOf = (commit: DispatchCommit) => ({
 /** The commit fields whose values GitHub compares without case: a clone URL and `<owner>/<repo>`. */
 const CASELESS_FIELDS: ReadonlySet<string> = new Set(["repo", "scope"]);
 
+/** A commit field's value as GitHub resolves it: without case, and a clone URL with or without its `.git` suffix. */
+const resolved = (field: string, value: string): string =>
+  field === "repo"
+    ? value.toLowerCase().replace(/\.git$/, "")
+    : CASELESS_FIELDS.has(field)
+      ? value.toLowerCase()
+      : value;
+
 /**
  * A `security-rescan` dispatch's inputs with its commit fields taken from the dispatch (FD-GATE-112): the clone URL and
  * `<owner>/<repo>` of the repository the caller is authorized for, and the commit and ref intake pinned. So the commit
  * the run scans, the check it concludes and its summary's `head_sha` are one commit. A field the caller omits is
- * filled; a field it sets to another value is a `Mismatch`, which intake refuses.
+ * filled, and one it sets to the same repository, commit or ref is replaced by intake's spelling; a field it sets to
+ * another value is a `Mismatch`, which intake refuses.
  */
 export const bindScanCommit = (inputs: unknown, commit: DispatchCommit): CommitBinding => {
   if (inputs === null || typeof inputs !== "object" || Array.isArray(inputs))
@@ -292,10 +302,53 @@ export const bindScanCommit = (inputs: unknown, commit: DispatchCommit): CommitB
   for (const [field, value] of Object.entries(bound)) {
     if (!Object.hasOwn(inputs, field)) continue;
     const given: unknown = (inputs as Record<string, unknown>)[field];
-    const same =
-      typeof given === "string" &&
-      (CASELESS_FIELDS.has(field) ? given.toLowerCase() === value.toLowerCase() : given === value);
+    const same = typeof given === "string" && resolved(field, given) === resolved(field, value);
     if (!same) return CommitBinding.Mismatch({ field });
   }
   return CommitBinding.Bound({ inputs: { ...inputs, ...bound } });
+};
+
+/** A JSON value with each object's keys in sorted order, so two values that differ only in key order compare equal. */
+const canonical = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value !== null && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+        )
+      : value;
+
+/** What a `worker-deploy` dispatch's inputs are bound to: the commit intake pinned and the manifest entry it lists. */
+export interface DeployEntryBinding {
+  /** The manifest's `workerDeploy` entry, with the manifest entry's label. */
+  readonly entry: WorkerDeployEntry;
+  /** The repository, the commit intake pinned for the dispatch and that commit's ref. */
+  readonly commit: DispatchCommit;
+  readonly defaultBranch: string;
+}
+
+/**
+ * A `worker-deploy` dispatch's inputs with the fields intake decides (FD-GATE-145): the commit fields `bindScanCommit`
+ * binds, so the clone URL, commit, ref and scope are the dispatch's own; the `entry` the default branch's manifest
+ * lists, so its command, `grants` and `requireHead` are the manifest's; and the deploy branch it names, else the
+ * default branch. A field the caller omits is filled; a field it sets to another value is a `Mismatch`, which intake
+ * refuses.
+ */
+export const bindDeployEntry = (inputs: unknown, manifest: DeployEntryBinding): CommitBinding => {
+  const committed = bindScanCommit(inputs, manifest.commit);
+  if (committed._tag === "Mismatch") return committed;
+  const given = committed.inputs;
+  if (given === null || typeof given !== "object" || Array.isArray(given)) return committed;
+  const fields = given as Readonly<Record<string, unknown>>;
+  const branch = manifest.entry.branch ?? manifest.defaultBranch;
+  if (
+    Object.hasOwn(fields, "entry") &&
+    JSON.stringify(canonical(fields["entry"])) !== JSON.stringify(canonical(manifest.entry))
+  )
+    return CommitBinding.Mismatch({ field: "entry" });
+  if (Object.hasOwn(fields, "branch") && fields["branch"] !== branch)
+    return CommitBinding.Mismatch({ field: "branch" });
+  return CommitBinding.Bound({ inputs: { ...fields, entry: manifest.entry, branch } });
 };

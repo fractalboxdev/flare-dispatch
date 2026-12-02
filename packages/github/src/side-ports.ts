@@ -112,6 +112,18 @@ export class NoticeChannel extends Context.Service<
   }
 >()("@fractalboxdev/flare-dispatch-github/NoticeChannel") {}
 
+/** The plane's record of an execution's run could not be read; the row is tried again. */
+export class RunRecordUnread extends Schema.TaggedError<RunRecordUnread>()("RunRecordUnread", {
+  reason: Schema.String,
+}) {}
+
+/** The run an execution ran, the labels that run declares, and whether it closes issues as duplicates (FD-GH-106). */
+export interface ExecutionRun {
+  readonly run: string;
+  readonly labels: readonly string[];
+  readonly closesDuplicates: boolean;
+}
+
 export interface SideOutputSettings {
   /** Durable ownership of marked comment writes; absence refuses an update rather than issuing an unfenced PATCH. */
   readonly commentWrites?: CommentWriteStore;
@@ -125,6 +137,12 @@ export interface SideOutputSettings {
    */
   readonly records?: { readonly url: string; readonly secret: string } | undefined;
   readonly fetch: typeof globalThis.fetch;
+  /**
+   * The run of an execution and the labels it declares, from the plane's own records, never from a payload: a `label`
+   * row adds or removes only those labels, and an `issue` row rewrites only an issue an execution of the same run
+   * created (FD-GH-106). Null for an execution the plane holds no record of; a failed read fails, never answers null.
+   */
+  readonly runOf: (executionId: string) => Effect.Effect<ExecutionRun | null, RunRecordUnread>;
 }
 
 export class SideOutputConfig extends Context.Service<SideOutputConfig, SideOutputSettings>()(
