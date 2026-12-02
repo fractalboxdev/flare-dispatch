@@ -35,8 +35,10 @@ import {
   FollowOnSubmitter,
   NoticeChannel,
   ReleaseProvenance,
+  RunRecordUnread,
   SideOutputConfig,
   StagedWriteGate,
+  type ExecutionRun,
   type GateResult,
   type ReleaseGateAnswer,
   type ReleasePublishArtifact,
@@ -74,6 +76,10 @@ interface World {
   readonly blobs: Map<string, Uint8Array>;
   /** The App's webhook deliveries, for `delivery.redeliver`. */
   readonly deliveries: { id: number; guid: string; redelivery: boolean }[];
+  /** The plane's record of each execution's run and the labels it declares. */
+  readonly runs: Map<string, ExecutionRun>;
+  /** Whether the plane's run records fail to read. */
+  runsUnread: boolean;
 }
 
 const world = (): World => ({
@@ -92,6 +98,10 @@ const world = (): World => ({
   releaseGated: [],
   blobs: new Map(),
   deliveries: [{ id: 10, guid: "g-1", redelivery: false }],
+  runs: new Map([
+    ["exec-1", { run: "triage-issues", labels: ["a", "b", "ci"], closesDuplicates: true }],
+  ]),
+  runsUnread: false,
 });
 
 const withoutWriteReceipt = (body: string | undefined) =>
@@ -108,6 +118,10 @@ const layers = (w: World, installations: Record<string, number> = { [REPO]: 7 },
     Layer.succeed(AlarmPort, { deliver: (a) => Effect.sync(() => void w.alarms.push(a)) }),
     fakeConcludeFacts(fakeGithub()),
     Layer.succeed(SideOutputConfig, {
+      runOf: (executionId) =>
+        w.runsUnread
+          ? Effect.fail(new RunRecordUnread({ reason: "D1 unavailable" }))
+          : Effect.succeed(w.runs.get(executionId) ?? null),
       commentWrites: testCommentWrites(w),
       appBot: BOT,
       slack: { url: "https://hooks.example.com/verdicts", secret: "slack-secret" },
@@ -581,6 +595,98 @@ describe("labels", () => {
       row("label", { issue_number: 2, add: ["a"], remove: ["b"] }, { effectClass: "replay-safe" }),
     );
     expect([...w.side.labels.get(2)!]).toEqual(["a"]);
+  });
+
+  it("[FD-GH-106] adds or removes only the labels the row's run declares, and refuses before any GitHub call otherwise", async () => {
+    for (const payload of [
+      { issue_number: 2, add: ["a", "safe-to-test"] },
+      { issue_number: 2, remove: ["release-approved"] },
+    ]) {
+      const w = world();
+      expect(await apply(w, row("label", payload, { effectClass: "replay-safe" }))).toEqual({
+        _tag: "refused",
+        reason: "label: a label the run does not declare",
+      });
+      expect(w.side.calls).toEqual([]);
+    }
+  });
+
+  it("[FD-GH-106] refuses a label row of no execution or of one the plane has no record of, and retries an unread record", async () => {
+    const label = { issue_number: 2, add: ["a"] };
+    for (const executionId of [null, "exec-unknown"]) {
+      const w = world();
+      expect(
+        (await apply(w, row("label", label, { executionId, effectClass: "replay-safe" })))._tag,
+      ).toBe("refused");
+      expect(w.side.calls).toEqual([]);
+    }
+    const w = world();
+    w.runsUnread = true;
+    expect(await apply(w, row("label", label, { effectClass: "replay-safe" }))).toMatchObject({
+      _tag: "retryable",
+    });
+    expect(w.side.calls).toEqual([]);
+  });
+});
+
+describe("issue rewrites", () => {
+  const rewrite = (number: number) =>
+    row("issue", { number, title: "Renamed", body: "Rewritten" }, { intentKey: "run:issue:0" });
+
+  it("[FD-GH-106] rewrites the title and body only of an issue an execution of the same run created", async () => {
+    const w = world();
+    w.runs.set("exec-0", { run: "triage-issues", labels: [], closesDuplicates: true });
+    w.runs.set("exec-other", { run: "next-steps", labels: [], closesDuplicates: false });
+    const created = row("issue", {}, { executionId: "exec-0", intentKey: "run:issue:0" });
+    const other = row("issue", {}, { executionId: "exec-other", intentKey: "run:issue:0" });
+    const issue = (number: number, body: string, login: string) => ({
+      id: number,
+      number,
+      title: "Before",
+      body,
+      labels: [],
+      user: { login },
+    });
+    w.side.issues.push(
+      issue(1, `Text\n\n${intentMarker(created)}`, BOT.login),
+      issue(2, "A maintainer's report", "dev"),
+      issue(3, `Text\n\n${intentMarker(other)}`, BOT.login),
+      // A person's issue whose body ends with a copied marker of the same run.
+      issue(4, `Text\n\n${intentMarker(created)}`, "dev"),
+    );
+    expect((await apply(w, rewrite(1)))._tag).toBe("applied");
+    expect(w.side.issues[0]).toMatchObject({ title: "Renamed" });
+    for (const number of [2, 3, 4]) {
+      expect(await apply(w, rewrite(number)), String(number)).toEqual({
+        _tag: "refused",
+        reason: "issue: an issue the run did not create",
+      });
+      expect(w.side.issues[number - 1]!.title, String(number)).not.toBe("Renamed");
+    }
+    expect(w.side.calls.filter((c) => c === "updateIssue")).toHaveLength(1);
+  });
+
+  it("[FD-GH-106] creates an issue only with labels the run declares", async () => {
+    const w = world();
+    expect(await apply(w, row("issue", { title: "t", body: "b", labels: ["automerge"] }))).toEqual({
+      _tag: "refused",
+      reason: "issue: a label the run does not declare",
+    });
+    expect(w.side.issues).toHaveLength(0);
+  });
+
+  it("[FD-GH-106] closes an issue as a duplicate only for a run that declares duplicate closing", async () => {
+    const w = world();
+    w.runs.set("exec-1", { run: "next-steps", labels: [], closesDuplicates: false });
+    w.side.issues.push(
+      { id: 9, number: 9, title: "dup", body: "same crash", labels: [] },
+      { id: 33, number: 3, title: "original", body: "crash", labels: [] },
+    );
+    expect(await apply(w, row("issue", { number: 9, close_as_duplicate_of: 3 }))).toEqual({
+      _tag: "refused",
+      reason: "issue: the run does not close issues as duplicates",
+    });
+    expect(writes(w)).toEqual([]);
   });
 });
 

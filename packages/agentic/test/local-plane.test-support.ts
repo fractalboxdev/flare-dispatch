@@ -189,6 +189,7 @@ export const localPlane = async (opts: { readonly rate?: number } = {}) => {
       ),
     modelCalls: () => Effect.succeed(false),
     issuedCredentials: () => Effect.succeed([]),
+    runOf: () => Effect.succeed(RUN),
   });
   const usage = Layer.succeed(CapacityUsage, { modelCalls: () => Effect.succeed(false) });
   const deps = Layer.mergeAll(store, records, usage, fakeGitLayer(repo));

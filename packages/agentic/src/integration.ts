@@ -41,7 +41,7 @@ export const writebackAppliers = (appLogin: string) => ({
     apply: applyPrPropose({ writebackFor: agenticWriteback, appLogin }),
     lookup: lookupPrPropose,
   },
-  "pr.close": { apply: applyPrClose({ appLogin }) },
+  "pr.close": { apply: applyPrClose({ appLogin, writebackFor: agenticWriteback }) },
 });
 
 /** The agentic recipes as run-catalogue entries; none executes on the device's host OS. */

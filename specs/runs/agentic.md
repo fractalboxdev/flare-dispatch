@@ -26,6 +26,7 @@ An **agentic recipe** declares, in its catalogue entry ([../run-model.md](../run
 - `needsModel`, true when the recipe produces no verdict without a model call;
 - its data classes `privateData`, `untrustedInput` and `outbound` (below);
 - the intent kinds it may return;
+- the labels it may put on an issue or pull request, which its staged writes' pull requests and its `label` and `issue` intents carry alone ([../github-output.md](../github-output.md) FD-GH-105, FD-GH-106);
 - for a recipe that proposes file changes, a `writeback` block: branch, base branch, path allowlist, `allowSensitivePaths`, `allowWorkflows`, `maxFiles` and `maxBytes`.
 
 The **edit loop** is the process inside the job sandbox that calls models, edits the checkout and runs the recipe's verify command. It reaches the model gateway and the local route only through the egress proxy, which attaches the execution's per-lease token ([isolation-egress.md](../isolation-egress.md)). The job sandbox holds no credential: no per-lease token, no GitHub App key, no write-scoped installation token and no provider key.
@@ -191,6 +192,7 @@ The context store is a contextful project whose tables hold the repository's iss
 - **FD-AGT-009** · phase 0 · `V-UNIT` `V-CONF` — The control plane must apply every repository write of an agentic recipe as an intent through the outbox, of the kinds `comment`, `review`, `issue`, `label`, `pr.propose`, `pr.close`, `release.draft` and `release.publish` ([../run-model.md](../run-model.md) § Intents).
 - **FD-AGT-010** · phase 2 · `V-UNIT` `V-E2E-LOCAL` — The edit loop must reach models only through the egress proxy to the model gateway or the local route, with the per-lease token the proxy attaches, and the job sandbox must hold no per-lease token and no provider credential.
 - **FD-AGT-011** · phase 0 · `V-UNIT` — The run must not place a clone token, a per-lease token or any other credential in a model request.
+- **FD-AGT-117** · phase 2 · `V-UNIT` — The control plane must place no per-lease token in the `credentials` of a lease it sends to a pool's executor, because the Container's outbound handler attaches the credentials the pool controller mints for that launch ([MAMEKO-HOST-050](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/hosts.md)); a lease to a `device` executor carries its per-lease tokens in `credentials`, where the device's egress proxy reads them.
 
 ### Staged write
 
