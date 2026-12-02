@@ -11,7 +11,7 @@ import {
   type PrReviewInput,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Layer, Schema } from "effect";
-import { GithubApi, gitTokenEnv, httpsRemote, type GithubFailed } from "./github.ts";
+import { gitEnv, GithubApi, gitTokenEnv, httpsRemote, type GithubFailed } from "./github.ts";
 import { LocalProcess, processDetail } from "./process.ts";
 
 const readFailed = (e: GithubFailed) =>
@@ -211,7 +211,7 @@ export const reviewCheckout = (input: {
         const added = yield* processes.run("wt", ["add", input.name, "--detach", input.headSha], {
           cwd: input.checkout,
           timeoutMs: 600_000,
-          env: input.env,
+          env: gitEnv(input.env),
         });
         const dir = added.stdout.trim().split("\n").at(-1)?.trim() ?? "";
         if (added.exitCode !== 0 || dir === "")
@@ -225,7 +225,7 @@ export const reviewCheckout = (input: {
           .run("git", ["worktree", "remove", "--force", dir], {
             cwd: input.checkout,
             timeoutMs: 120_000,
-            env: input.env,
+            env: gitEnv(input.env),
           })
           .pipe(Effect.asVoid),
     );
