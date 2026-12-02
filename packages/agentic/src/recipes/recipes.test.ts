@@ -23,10 +23,12 @@ import {
   findingFingerprint,
   LITE_REVIEWERS,
   PR_REVIEW_CHECK_NAME,
+  NEUTRAL_PR_REVIEW_MARKER,
   PR_REVIEW_MARKER,
   prReviewRequest,
   prReviewSkip,
   prReviewTrigger,
+  reviewComment,
   reviewersFor,
   stripDiffNoise,
   type Finding,
@@ -34,7 +36,14 @@ import {
 } from "./pr-review.ts";
 import { ImprovePrParams, improvePrRequest } from "./improve-pr.ts";
 import { agenticRuns, ciTriageRun, improvePrRun, prReviewRun, specDriftRun } from "./runs.ts";
-import { ModelCallError, ModelClient, modelGatewayClientLayer } from "./services.ts";
+import {
+  ModelCallError,
+  ModelClient,
+  modelGatewayClientLayer,
+  OutputSignature,
+  Retrieval,
+  RetrievalFailed,
+} from "./services.ts";
 import { ReadFailed, SPEC_DRIFT_BRANCH } from "./spec-drift-pr.ts";
 
 const section = (path: string, added: number) =>
@@ -72,14 +81,10 @@ const finding = (over: Partial<Finding> = {}): Finding => ({
   ...over,
 });
 
-const diffShell =
-  (diff: string, lint = "") =>
-  (command: string) =>
-    command.startsWith("git diff")
-      ? { exitCode: 0, stdout: diff, stderr: "" }
-      : command.startsWith("npx --yes oxlint")
-        ? { exitCode: 1, stdout: lint, stderr: "" }
-        : { exitCode: 0, stdout: "", stderr: "" };
+const diffShell = (diff: string) => (command: string) =>
+  command.startsWith("git diff")
+    ? { exitCode: 0, stdout: diff, stderr: "" }
+    : { exitCode: 0, stdout: "", stderr: "" };
 
 const runReview = (input: PrReviewInput, options: FakeOptions, rec: Recorder = recorder()) =>
   Effect.runPromise(
@@ -150,6 +155,84 @@ describe("catalogue", () => {
 });
 
 describe("pr-review", () => {
+  const withRetrieval = (input: PrReviewInput, options: FakeOptions, answer: "ok" | "fail") => {
+    const rec = recorder();
+    const queries: string[] = [];
+    const retrieval = Layer.succeed(Retrieval, {
+      retrieve: (query) =>
+        Effect.suspend(() => {
+          queries.push(query);
+          return answer === "ok"
+            ? Effect.succeed([
+                { source: "specs_documents", title: "specs/a.md § A", text: "SPEC PASSAGE" },
+              ])
+            : Effect.fail(new RetrievalFailed({ detail: "token expired" }));
+        }),
+    });
+    return Effect.runPromise(
+      prReviewRun.workflow
+        .execute(payload("pr-review", input))
+        .pipe(
+          Effect.provide(
+            Layer.provideMerge(
+              prReviewRun.layer,
+              Layer.merge(fakeServices(rec, options), retrieval),
+            ),
+          ),
+        ),
+    ).then((result) => ({ result, rec, queries }));
+  };
+
+  it("[FD-IFC-113] posts an unsigned review where the output is unsigned: a neutral heading and marker", async () => {
+    const rec = recorder();
+    await Effect.runPromise(
+      prReviewRun.workflow
+        .execute(payload("pr-review", prInput()))
+        .pipe(
+          Effect.provide(
+            Layer.provideMerge(
+              prReviewRun.layer,
+              Layer.merge(
+                fakeServices(rec, { shell: diffShell(section("src/a.ts", 3)) }),
+                Layer.succeed(OutputSignature, { signed: false }),
+              ),
+            ),
+          ),
+        ),
+    );
+    const comment = rec.intents.find((i) => i.kind === "comment")?.payload as {
+      marker: string;
+      body: string;
+    };
+    expect(comment.marker).toBe(NEUTRAL_PR_REVIEW_MARKER);
+    expect(comment.body.startsWith("## Review: ")).toBe(true);
+    expect(comment.body).not.toMatch(/FlareDispatch|flare-dispatch/);
+    // Without an `OutputSignature`, the composed control plane's text stays signed (FD-AGT-053).
+    expect(reviewComment("approve", [], "trivial")).toContain("## FlareDispatch review: approve");
+  });
+
+  it("[FD-AGT-101] reads retrieved passages for the changed paths into every reviewer's prompt", async () => {
+    const { rec, queries } = await withRetrieval(
+      prInput(),
+      { shell: diffShell(section("src/a.ts", 3)) },
+      "ok",
+    );
+    expect(queries).toEqual(["src a"]);
+    expect(rec.modelCalls.length).toBeGreaterThan(0);
+    for (const call of rec.modelCalls) expect(call.messages[1]?.content).toContain("SPEC PASSAGE");
+  });
+
+  it("[FD-AGT-101] reviews the diff alone when the retrieval read fails", async () => {
+    const { result, rec } = await withRetrieval(
+      prInput(),
+      { shell: diffShell(section("src/a.ts", 3)) },
+      "fail",
+    );
+    expect(result).toEqual({ _tag: "success" });
+    for (const call of rec.modelCalls)
+      expect(call.messages[1]?.content).not.toContain("Repository context");
+  });
+
   it("[FD-AGT-045] starts for opened, synchronize, ready_for_review and a dispatch naming pr-review", () => {
     for (const action of ["opened", "synchronize", "ready_for_review"])
       expect(prReviewTrigger({ _tag: "pull_request", action, headSha: "h" })).toEqual({
@@ -315,13 +398,23 @@ describe("pr-review", () => {
     expect(stripDiffNoise(diff)).toBe(section("src/a.ts", 2));
     const rec = recorder();
     const many = Array.from({ length: 70 }, (_, i) => section(`src/f${i}.ts`, 1)).join("\n");
+    const linted: (readonly string[])[] = [];
     const out = await Effect.runPromise(
       buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100_000 }).pipe(
-        Effect.provide(fakeServices(rec, { shell: diffShell(many, "x".repeat(9000)) })),
+        Effect.provide(
+          fakeServices(rec, {
+            shell: diffShell(many),
+            lint: (paths) => {
+              linted.push(paths);
+              return { exitCode: 1, stdout: "x".repeat(9000), stderr: "" };
+            },
+          }),
+        ),
       ),
     );
     expect(rec.commands[0]).toBe("git diff --no-color --no-ext-diff a...b");
     expect(out.files).toHaveLength(60);
+    expect(linted).toEqual([out.files]);
     expect(out.lint).toHaveLength(8000);
     const capped = await Effect.runPromise(
       buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100 }).pipe(
@@ -330,6 +423,22 @@ describe("pr-review", () => {
     );
     expect(capped.diff.startsWith(many.slice(0, 100))).toBe(true);
     expect(capped.diff).toContain("diff cut at 100 characters");
+  });
+
+  it("[FD-AGT-111] runs no linter the checkout or a registry resolves, and reviews ungrounded where the executor has no review lint", async () => {
+    const rec = recorder();
+    const out = await Effect.runPromise(
+      buildReviewDiff({ baseSha: "a", headSha: "b", maxDiffChars: 100_000 }).pipe(
+        Effect.provide(fakeServices(rec, { shell: diffShell(section("src/a.ts", 3)) })),
+      ),
+    );
+    expect(out.files).toEqual(["src/a.ts"]);
+    expect(out.lint).toBe("");
+    expect(rec.commands).toEqual(["git diff --no-color --no-ext-diff a...b"]);
+    const { rec: review } = await runReview(prInput(), {
+      shell: diffShell(section("src/a.ts", 3)),
+    });
+    expect(review.commands.some((c) => /npx|oxlint|eslint/.test(c))).toBe(false);
   });
 
   it("[FD-AGT-050] classifies full, lite or trivial and runs 7, 4 or 1 reviewers, each in its own Activity", async () => {
