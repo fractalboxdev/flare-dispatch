@@ -1,0 +1,43 @@
+# Reviewed gitleaks matches in this repository's history. Each line is one finding's
+# fingerprint (commit:file:rule:line); a new match anywhere else still fails the scan.
+
+# A Cloudflare Access application audience tag in the deploy config's history; it identifies the application and grants nothing. The file carries a placeholder.
+4519b78cc7b85bea92b6b8cc3f6601aec4d46746:wrangler.jsonc:generic-api-key:53
+ae73f2a0dc2087d3ccec80506793dffcd4c39830:wrangler.jsonc:generic-api-key:48
+b0906438c170c5007d087b17345566ed6d527d79:wrangler.jsonc:generic-api-key:48
+f8028c2cd8f5241974c48e4ec1dfc9bf736df7a1:wrangler.jsonc:generic-api-key:48
+
+# RSA keys generated for tests; no GitHub App or service accepts them.
+cc2b5a303af4a47ff93304984dc710330283b2ab:apps/dispatcher/src/routes/github.test.ts:private-key:290
+4a72671c128b381169b5af0f78a79ca8f3615e45:packages/agentic/test/diff/staged-write-gate.diff.ts:private-key:195
+4519b78cc7b85bea92b6b8cc3f6601aec4d46746:packages/github-app/src/__fixtures__/test-key.ts:private-key:5
+b65fad7287fc03212d9e1154c97fba181fe1f915:packages/github-app/src/__fixtures__/test-key.ts:private-key:4
+
+# Fixture values in tests and simulations that exercise redaction, refusal and header handling; none is a live credential.
+4a273b078ab58deaa79d64a92dd62a0b2703424e:apps/control-plane/test/e2e-local/access.test.ts:generic-api-key:38
+792685909107b740a0e03480eb799585dd8a4bcf:apps/control-plane/test/e2e-local/access.test.ts:generic-api-key:38
+ff15aa88b344ce45e9aafe6ba007e8b378808c8c:apps/dispatcher/src/slack-origin.test.ts:generic-api-key:112
+ff15aa88b344ce45e9aafe6ba007e8b378808c8c:apps/dispatcher/src/slack-origin.test.ts:generic-api-key:125
+ff15aa88b344ce45e9aafe6ba007e8b378808c8c:apps/dispatcher/src/slack-origin.test.ts:generic-api-key:140
+ff15aa88b344ce45e9aafe6ba007e8b378808c8c:apps/dispatcher/src/slack-origin.test.ts:generic-api-key:68
+ff15aa88b344ce45e9aafe6ba007e8b378808c8c:apps/dispatcher/src/slack-origin.test.ts:generic-api-key:81
+ff15aa88b344ce45e9aafe6ba007e8b378808c8c:apps/dispatcher/src/slack-origin.test.ts:generic-api-key:94
+ca053740f81931d9c2b7eddfd2826c8e044b55d6:packages/agentic/src/staged-write/gate.test.ts:aws-access-token:237
+ca053740f81931d9c2b7eddfd2826c8e044b55d6:packages/agentic/src/staged-write/gate.test.ts:jwt:241
+60d040fa164624ff3f91764b311446ee6742d74a:packages/agentic/test/sim/writeback-refusal.sim.ts:aws-access-token:101
+fc699e0ba94c01d436d68ff2972dc354708f8a09:packages/agentic/test/sim/writeback-refusal.sim.ts:aws-access-token:97
+548190e36e878b8e37a4236f79e1a9be6122f5d6:packages/catalog/src/scan-findings.test.ts:generic-api-key:255
+548190e36e878b8e37a4236f79e1a9be6122f5d6:packages/catalog/src/scan-findings.test.ts:generic-api-key:255
+80be976ecf318e94bba0b37d1310ede7f137793a:packages/catalog/src/scan-findings.test.ts:generic-api-key:319
+80be976ecf318e94bba0b37d1310ede7f137793a:packages/catalog/src/scan-findings.test.ts:generic-api-key:319
+9ae53225b6ffe05427ce586bc4f8c2db7ba8c897:packages/catalog/src/scan-findings.test.ts:generic-api-key:255
+9ae53225b6ffe05427ce586bc4f8c2db7ba8c897:packages/catalog/src/scan-findings.test.ts:generic-api-key:255
+adf82d682cff5c11b8dd28e595c25342711c9094:packages/catalog/src/scan-findings.test.ts:generic-api-key:319
+adf82d682cff5c11b8dd28e595c25342711c9094:packages/catalog/src/scan-findings.test.ts:generic-api-key:319
+b70b086d22190fe53a5ea9d6fc7f4248edecd4f6:packages/fd/src/commands.test.ts:generic-api-key:146
+940029c8456ecf58c0a25c178b8afd040db1934e:packages/runtime-cf/src/sandbox-cf.test.ts:curl-auth-header:655
+940029c8456ecf58c0a25c178b8afd040db1934e:packages/runtime-cf/src/sandbox-cf.test.ts:curl-auth-header:679
+940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:1005
+940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:1009
+940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:670
+940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:678
