@@ -1,0 +1,28 @@
+{
+  "name": "@fractalboxdev/flare-dispatch-local-agentic",
+  "version": "0.0.1",
+  "private": true,
+  "description": "`fd local run`: runs an agentic recipe on this machine through mameko's local runner, with headless Claude Code as the model, a context store as the repository's context and a GitHub token as the applier's credential.",
+  "license": "MIT",
+  "bin": {
+    "fd-local": "bin/fd-local.mjs"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fractalboxdev/flare-dispatch-agentic": "workspace:*",
+    "@fractalboxdev/mameko-run": "workspace:*",
+    "@fractalboxdev/mameko-runner": "workspace:*",
+    "effect": "4.0.6",
+    "oxlint": "1.73.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "vitest": "^3.2.0"
+  }
+}

@@ -20,12 +20,18 @@ export class StagingFailed extends Schema.TaggedError<StagingFailed>()("StagingF
   detail: Schema.String,
 }) {}
 
+/** Configuration every git here runs with, above any file the checkout's git directory names: no fsmonitor command. */
+const GIT_GUARD = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"] as const;
+
 const git = (cwd: string, args: readonly string[]) =>
   Effect.tryPromise({
     try: () =>
       new Promise<string>((ok, fail) =>
-        execFile("git", [...args], { cwd, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
-          error === null ? ok(stdout) : fail(error),
+        execFile(
+          "git",
+          [...GIT_GUARD, ...args],
+          { cwd, maxBuffer: 64 * 1024 * 1024 },
+          (error, stdout) => (error === null ? ok(stdout) : fail(error)),
         ),
       ),
     catch: (cause) => new StagingFailed({ step: `git ${args[0]}`, detail: String(cause) }),

@@ -22,6 +22,12 @@ name: v2-deploy
 # `FD_ACCESS_CLIENT_ID`, `FD_ACCESS_CLIENT_SECRET`: a Cloudflare Access service token whose common name the overlay
 # lists among `operators`, with which `fd deploy` runs the container floor canary through the control plane's
 # `/v1/ops/floor-canary` routes on the dispatcher hostname (FD-OPS-050).
+#
+# The deploy and doctor jobs run in the `production` environment, whose protection rules decide which branches and
+# reviewers may start them. A manual dispatch runs from any branch, so the environment's deployment-branch policy is
+# what limits a dispatched deploy to the default branch. A job in the environment presents the OIDC subject
+# `repo:<owner>/<repo>:environment:production`; the AWS role's trust policy names that subject before
+# `FD_AWS_ROLE_ARN` is set.
 on:
   push:
     branches: [main]
@@ -34,15 +40,24 @@ concurrency:
   group: flare-dispatch-v2-deploy
   cancel-in-progress: false
 
+# Each job names the permissions it holds.
+permissions: {}
+
 jobs:
   ci:
     if: github.event_name != 'schedule'
+    permissions:
+      contents: read
     uses: ./.github/workflows/v2-ci.yml
-    secrets: inherit
+    secrets:
+      MAMEKO_DEPLOY_KEY: ${{ secrets.MAMEKO_DEPLOY_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      FD_R2_CONFORMANCE_API_TOKEN: ${{ secrets.FD_R2_CONFORMANCE_API_TOKEN }}
 
   deploy:
     needs: ci
     runs-on: ubuntu-latest
+    environment: production
     # `id-token: write` lets the job assume the AWS role through GitHub's OIDC provider.
     permissions:
       contents: read
@@ -58,7 +73,9 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/fd"
           printf '%s' "$FD_OPERATOR_OVERLAY" > "$RUNNER_TEMP/fd/overlay.json"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -66,7 +83,7 @@ jobs:
       - run: pnpm --filter @fractalboxdev/flare-dispatch-docs run build
       - name: Assume the AWS role
         if: vars.FD_AWS_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.FD_AWS_ROLE_ARN }}
           aws-region: us-east-1
@@ -83,6 +100,7 @@ jobs:
   doctor:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    environment: production
     # `id-token: write` lets the job assume the AWS role through GitHub's OIDC provider.
     permissions:
       contents: read
@@ -98,13 +116,15 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/fd"
           printf '%s' "$FD_OPERATOR_OVERLAY" > "$RUNNER_TEMP/fd/overlay.json"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
       - name: Assume the AWS role
         if: vars.FD_AWS_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.FD_AWS_ROLE_ARN }}
           aws-region: us-east-1

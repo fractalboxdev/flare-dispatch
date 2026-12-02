@@ -1,4 +1,4 @@
-// Every request FlareDispatch sends to GitHub's REST API carries a User-Agent (FD-GH-103): GitHub answers a request
+// Every request FlareDispatch sends to GitHub's REST API carries a User-Agent (FD-GH-108): GitHub answers a request
 // without one `403` with a plain-text body, and a Worker's `fetch` sends none.
 import { generateKeyPairSync } from "node:crypto";
 import { Effect } from "effect";
@@ -31,7 +31,7 @@ const strictGithub = (agents: (string | null)[]) =>
   }) as typeof fetch;
 
 describe("the GitHub User-Agent", () => {
-  it("[FD-GH-103] the App's token request and the REST client's request both carry it", async () => {
+  it("[FD-GH-108] the App's token request and the REST client's request both carry it", async () => {
     const agents: (string | null)[] = [];
     const fetch = strictGithub(agents);
     const body = await Effect.runPromise(

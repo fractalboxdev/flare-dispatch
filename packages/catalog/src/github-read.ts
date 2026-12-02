@@ -104,7 +104,7 @@ export const githubReadLayer = (options: GithubReadOptions): Layer.Layer<GithubR
             headers: {
               accept: "application/vnd.github+json",
               "x-github-api-version": "2022-11-28",
-              // GitHub refuses a request without a User-Agent, and a Worker's fetch sends none (FD-GH-103).
+              // GitHub refuses a request without a User-Agent, and a Worker's fetch sends none (FD-GH-108).
               "user-agent": "flare-dispatch",
             },
           }),

@@ -13,10 +13,25 @@ import {
 import { MERGE_GATE_CHECKS } from "./drift.ts";
 
 const ROOT = join(import.meta.dirname, "../../..");
-type Step = { name?: string; run?: string; uses?: string; env?: Record<string, string> };
-type Job = { needs?: string | string[]; if?: string; steps?: Step[]; uses?: string };
+type Step = {
+  name?: string;
+  run?: string;
+  uses?: string;
+  env?: Record<string, string>;
+  with?: Record<string, string | number | boolean>;
+};
+type Job = {
+  needs?: string | string[];
+  if?: string;
+  steps?: Step[];
+  uses?: string;
+  permissions?: Record<string, string>;
+  secrets?: string | Record<string, string>;
+  environment?: string;
+};
 type Workflow = {
   on: Record<string, unknown>;
+  permissions?: Record<string, string>;
   concurrency?: { group: string; "cancel-in-progress": unknown };
   jobs: Record<string, Job>;
 };
@@ -122,6 +137,27 @@ describe("deploy workflow", () => {
     expect(run).toContain("packages/ops/scripts/fd-operability.ts deploy");
   });
 
+  it("passes the CI it calls each secret by name, and runs deploy and doctor in the production environment", () => {
+    const call = deploy.jobs["ci"]!;
+    expect(call.secrets).toEqual({
+      MAMEKO_DEPLOY_KEY: "${{ secrets.MAMEKO_DEPLOY_KEY }}",
+      CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+      FD_R2_CONFORMANCE_API_TOKEN: "${{ secrets.FD_R2_CONFORMANCE_API_TOKEN }}",
+    });
+    // The called workflow declares every secret its jobs name, so none reads as unset by omission.
+    const declared = (ci.on["workflow_call"] as { secrets: Record<string, unknown> }).secrets;
+    const named = new Set(
+      [...JSON.stringify(ci.jobs).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]!),
+    );
+    expect(new Set(Object.keys(declared))).toEqual(named);
+    for (const name of Object.keys(call.secrets as Record<string, string>))
+      expect(named).toContain(name);
+    for (const job of ["deploy", "doctor"])
+      expect(deploy.jobs[job]!.environment).toBe("production");
+    expect(deploy.permissions).toEqual({});
+    expect(call.permissions).toEqual({ contents: "read" });
+  });
+
   it("[FD-OPS-025] runs fd doctor every 24 h and raises drift when a check fails", () => {
     expect(deploy.on["schedule"]).toEqual([{ cron: "17 6 * * *" }]);
     const doctor = deploy.jobs["doctor"]!;
@@ -148,23 +184,48 @@ describe("merge gate and nightly", () => {
 
   it("[FD-VER-028] [FD-VER-029] the phase-gate job fetches the control plane's records into the file the gate reads", () => {
     const job = ci.jobs["phase-gate"]!;
+    expect(job.if).toBe("github.event_name == 'pull_request'");
+    const steps = job.steps!;
+    // The pull request's phase is read before the checkout, as data, through the API.
+    const phaseAt = stepIndex(job, (s) => s.name === "The phase the pull request moves to");
+    expect(phaseAt).toBe(0);
+    expect(steps[phaseAt]!.run).toContain("contents/.github/phase?ref=$GITHUB_SHA");
+    // The one checkout is the base commit's, so the records and the gate run the base commit's code.
+    const checkouts = steps.filter((s) => s.uses?.startsWith("actions/checkout@") === true);
+    expect(checkouts.map((s) => s.with?.["ref"])).toEqual([
+      "${{ github.event.pull_request.base.sha }}",
+    ]);
+    // The install reads and writes no cache a pull request's job could have saved.
+    expect(steps.find((s) => s.uses === "./.github/actions/v2-setup")?.with?.["cache"]).toBe(
+      "false",
+    );
+    expect(steps.filter((s) => /cache|artifact/.test(s.uses ?? ""))).toEqual([]);
+
     const fetchAt = stepIndex(job, (s) => (s.run ?? "").includes("--fetch"));
     const gateAt = stepIndex(job, (s) => s.name === "phase-gate");
-    expect(fetchAt).toBeGreaterThanOrEqual(0);
+    expect(stepIndex(job, (s) => s === checkouts[0])).toBeLessThan(fetchAt);
     expect(fetchAt).toBeLessThan(gateAt);
-    const fetchStep = job.steps![fetchAt]!;
+    const fetchStep = steps[fetchAt]!;
     expect(fetchStep.run).toContain(
-      'phase-gate.ts --base "$BASE" --fetch --records .tmp/phase-gate-records.json',
+      'phase-gate.ts --base "$BASE" --to "$TO" --fetch --records "$RUNNER_TEMP/phase-gate-records.json"',
     );
     expect(Object.keys(fetchStep.env ?? {}).sort()).toEqual([
       "BASE",
       "FD_ACCESS_CLIENT_ID",
       "FD_ACCESS_CLIENT_SECRET",
       "FD_OPERATOR_OVERLAY",
+      "TO",
     ]);
     // The overlay is the one the deploy reads, so the records come from the control plane it targets.
     expect(fetchStep.env!["FD_OPERATOR_OVERLAY"]).toBe("${{ secrets.FD_OPERATOR_OVERLAY }}");
-    expect(job.steps![gateAt]!.run).toContain("--records .tmp/phase-gate-records.json");
+    const gateStep = steps[gateAt]!;
+    expect(gateStep.run).toContain(
+      'phase-gate.ts --base "$BASE" --to "$TO" --records "$RUNNER_TEMP/phase-gate-records.json"',
+    );
+    // The operator's credentials reach the records step alone.
+    for (const [i, step] of steps.entries())
+      if (i !== fetchAt)
+        expect(JSON.stringify(step).match(/secrets\.FD_\w+/g), step.name ?? step.uses).toBeNull();
   });
 
   it("[FD-OPS-031] CI renders every spec diagram and builds the documentation site", () => {
@@ -178,11 +239,32 @@ describe("merge gate and nightly", () => {
   it("[FD-VER-020] [FD-VER-021] [FD-VER-024] nightly runs 1,000,000 traces and 10,000 seeds and proposes what fails", () => {
     const diff = nightly.jobs["diff"]!.steps!.map((s) => s.run ?? "").join("\n");
     expect(diff).toContain("harness.ts diff --traces 1000000");
-    expect(diff).toContain(">> formal/regressions.jsonl");
-    expect(diff).toContain("gh pr create");
     const sim = nightly.jobs["sim"]!.steps!.map((s) => s.run ?? "").join("\n");
     expect(sim).toContain("harness.ts sim --seeds 10000");
-    expect(sim).toContain(">> test/sim/seeds.jsonl");
+    // A harness job keeps what it found as an artifact; the propose job, which alone can push, opens the pull request.
+    for (const job of ["diff", "sim"]) {
+      const kept = nightly.jobs[job]!.steps!.at(-1)!;
+      expect(kept.uses, job).toMatch(/^actions\/upload-artifact@/);
+      expect(kept.with?.["name"], job).toBe(`nightly-${job}`);
+    }
+    const propose = nightly.jobs["propose"]!;
+    expect(propose.needs).toEqual(["diff", "sim"]);
+    expect(propose.if).toBe("failure()");
+    const proposed = propose.steps!.map((s) => (s.run ?? "").replace(/\\\n\s*/g, " ")).join("\n");
+    expect(proposed).toContain(">> formal/regressions.jsonl");
+    expect(proposed).toContain(">> test/sim/seeds.jsonl");
+    expect(proposed).toContain("gh pr create");
+    // It runs no code of the repository: no install, no setup action, and no commit hook.
+    expect(propose.steps!.map((s) => s.uses ?? "").filter((u) => u.startsWith("./"))).toEqual([]);
+    expect(proposed).not.toMatch(/\bpnpm\b|\bnode\b|\bnpx\b/);
+    const commits = [...proposed.matchAll(/\bgit (.*)\bcommit\b/g)].map((m) => m[1]!);
+    expect(commits).toHaveLength(2);
+    for (const flags of commits) expect(flags).toContain("-c core.hooksPath=/dev/null");
+    // Write permissions belong to it alone.
+    for (const [name, job] of Object.entries(nightly.jobs))
+      if (name !== "propose") expect(job.permissions, name).toEqual({ contents: "read" });
+    expect(propose.permissions).toEqual({ contents: "write", "pull-requests": "write" });
+    expect(nightly.permissions).toEqual({});
     expect(ci.jobs["diff"]!.steps!.at(-1)!.run).toContain("harness.ts diff --traces 10000");
     expect(ci.jobs["sim"]!.steps!.at(-1)!.run).toContain("harness.ts sim");
     expect(ci.jobs["replay"]!.steps!.at(-1)!.run).toContain("harness.ts replay");

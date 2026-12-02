@@ -711,7 +711,7 @@ describe("decide calls", () => {
     };
   };
 
-  it("[FD-MDL-071] [FD-MDL-072] sends a decide call to the decide entry as its state and questions, and answers the chosen options as flat JSON text", async () => {
+  it("[FD-MDL-074] [FD-MDL-075] sends a decide call to the decide entry as its state and questions, and answers the chosen options as flat JSON text", async () => {
     const b = binding("unused");
     const { env, spend } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: MIXED });
     const answer = await call(env, await token(), { body: DECIDE_BODY });
@@ -735,7 +735,7 @@ describe("decide calls", () => {
     expect(row!.settled).toBe(400);
   });
 
-  it("[FD-MDL-072] never sends a chat call to a decide entry", async () => {
+  it("[FD-MDL-075] never sends a chat call to a decide entry", async () => {
     const b = binding("the completion");
     const { env } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: MIXED });
     const answer = await call(env, await token(), {
@@ -745,7 +745,7 @@ describe("decide calls", () => {
     expect(b.inputs.map((i) => i.model)).toEqual(["@cf/example/small"]);
   });
 
-  it("[FD-MDL-073] answers a decide call from a chat entry by reading its JSON, keeping only listed options", async () => {
+  it("[FD-MDL-076] answers a decide call from a chat entry by reading its JSON, keeping only listed options", async () => {
     const b = binding('Sure:\n```json\n{"verdict":"duplicate","original":3}\n```');
     const { env } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: REGISTRY });
     const answer = await call(env, await token(), { body: DECIDE_BODY });
@@ -761,7 +761,7 @@ describe("decide calls", () => {
     expect(JSON.parse(refused.body["text"] as string)).toEqual({});
   });
 
-  it("[FD-MDL-071] refuses a decide call with no question or a question of one option", async () => {
+  it("[FD-MDL-074] refuses a decide call with no question or a question of one option", async () => {
     const { env } = await plane({ [EXECUTION]: 1 }, { MODEL_REGISTRY: MIXED });
     for (const questions of [
       {},

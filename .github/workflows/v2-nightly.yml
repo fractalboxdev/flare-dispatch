@@ -9,9 +9,9 @@ on:
     - cron: "41 3 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+# The harness jobs install the workspace and run its code with a read-only token. The propose job alone can push and
+# open a pull request, and it runs no code of the repository.
+permissions: {}
 
 env:
   STRIP_TYPES: node --experimental-strip-types --no-warnings
@@ -19,54 +19,98 @@ env:
 jobs:
   diff:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
-      - name: Install elan with the pinned toolchain
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain "$(cat formal/lean-toolchain)"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/elan
       - run: (cd formal && lake build)
       - name: diff, 1,000,000 traces
-        id: diff
         run: $STRIP_TYPES packages/ops/scripts/harness.ts diff --traces 1000000 --emit "$RUNNER_TEMP/regression.jsonl"
-      - name: Propose the regression line
-        if: failure() && hashFiles(format('{0}/regression.jsonl', runner.temp)) != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          branch="nightly/diff-regression-${{ github.run_id }}"
-          git switch -c "$branch"
-          cat "$RUNNER_TEMP/regression.jsonl" >> formal/regressions.jsonl
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -am "test(formal): keep the trace the nightly diff run found"
-          git push origin "$branch"
-          gh pr create --title "test(formal): keep a differing stagedWriteGate trace" \
-            --body "The nightly diff run found a trace whose outputs differ; this appends it to formal/regressions.jsonl."
+      - name: Keep the differing trace for the propose job
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-diff
+          path: ${{ runner.temp }}/regression.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
   sim:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
       - name: sim, 10,000 seeds per scenario
         run: $STRIP_TYPES packages/ops/scripts/harness.ts sim --seeds 10000 --emit "$RUNNER_TEMP/seeds.jsonl"
-      - name: Propose the failing seeds
-        if: failure() && hashFiles(format('{0}/seeds.jsonl', runner.temp)) != ''
+      - name: Keep the failing seeds for the propose job
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-sim
+          path: ${{ runner.temp }}/seeds.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Each file the harness jobs kept becomes a branch off the commit they ran on and a pull request. The job checks out
+  # the repository afresh, installs nothing, and commits with the hooks directory pointed at /dev/null, so it runs no
+  # code of the repository while it holds a token that can push.
+  propose:
+    needs: [diff, sim]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The push below uses the token the checkout persists; the job uploads nothing and runs no repository code.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nightly-*
+          path: ${{ runner.temp }}/nightly
+          merge-multiple: true
+      - name: Propose the regression line
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          branch="nightly/sim-seeds-${{ github.run_id }}"
-          git switch -c "$branch"
+          found="$RUNNER_TEMP/nightly/regression.jsonl"
+          if [ ! -s "$found" ]; then exit 0; fi
+          branch="nightly/diff-regression-$GITHUB_RUN_ID"
+          git switch -c "$branch" "$GITHUB_SHA"
+          cat "$found" >> formal/regressions.jsonl
+          git -c core.hooksPath=/dev/null -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -am "test(formal): keep the trace the nightly diff run found"
+          git push origin "$branch"
+          gh pr create --title "test(formal): keep a differing stagedWriteGate trace" \
+            --body "The nightly diff run found a trace whose outputs differ; this appends it to formal/regressions.jsonl."
+      # A failed regression proposal does not hold back the seeds.
+      - name: Propose the failing seeds
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          found="$RUNNER_TEMP/nightly/seeds.jsonl"
+          if [ ! -s "$found" ]; then exit 0; fi
+          branch="nightly/sim-seeds-$GITHUB_RUN_ID"
+          git switch -c "$branch" "$GITHUB_SHA"
           mkdir -p test/sim
-          cat "$RUNNER_TEMP/seeds.jsonl" >> test/sim/seeds.jsonl
+          cat "$found" >> test/sim/seeds.jsonl
           git add test/sim/seeds.jsonl
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+          git -c core.hooksPath=/dev/null -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
             commit -m "test(sim): keep the seeds the nightly sim run failed"
           git push origin "$branch"
           gh pr create --title "test(sim): keep failing simulation seeds" \
@@ -76,8 +120,12 @@ jobs:
   # built from the pinned vendor/mameko, running the gate recipes under the host-process job runtime.
   e2e-local:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
