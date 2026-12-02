@@ -279,7 +279,7 @@ stateDiagram-v2
 | Canonical checkout | `--checkout <dir>` or `FD_CHECKOUT`, for `issue-pr` and `pr-review` |
 | Edit loop credential | `--claude-api-key-helper <command>` or `FD_CLAUDE_API_KEY_HELPER`: the `apiKeyHelper` of `issue-pr`'s restricted Claude Code edit loop, which reads no user settings file; without one, the loop authenticates with `ANTHROPIC_API_KEY` or the operator's Claude Code login ([runs/agentic.md](runs/agentic.md) FD-AGT-116) |
 | State directory | `--state-dir <dir>`, `FD_STATE_DIR`, else `$XDG_STATE_HOME/flare-dispatch/local`; each execution's journal, intents and artifacts live in `executions/<id>/` |
-| Check sandbox | For a trusted author's `issue-pr` checks: a Linux container through the `docker` CLI on macOS (Docker Desktop or OrbStack), in `--check-image <image>` or `FD_CHECK_IMAGE`, else the pinned official Node 24 image; `bwrap` (bubblewrap) on Linux (FD-IFC-118). `--unsandboxed-checks` runs them as the operator with the environment of FD-IFC-114 alone |
+| Check sandbox | For a trusted author's `issue-pr` checks: a Linux container through the `docker` CLI on macOS (Docker Desktop or OrbStack), in `--check-image <image>` or `FD_CHECK_IMAGE`, else the pinned official Node 24 image; `bwrap` (bubblewrap) on Linux (FD-IFC-118). `--unsandboxed-checks` runs them as the operator with the environment of FD-IFC-114 alone, and is the only way a trusted author's run takes the `codex` edit loop, which runs commands outside the sandbox (FD-AGT-116) |
 
 | Intent | Local write |
 | --- | --- |
@@ -291,7 +291,7 @@ stateDiagram-v2
 | `branch.local` | None: `issue-pr` keeps an untrusted author's change on the issue branch in its worktree, and `fd local` prints how to review and push it |
 | `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` the review comment does not already show, and the reviewed commit, are listed in the body |
 
-A trusted author's checks, and the checks its edit loop runs through the check runner (FD-AGT-116), run in a sandbox (FD-IFC-118), with the allowlisted environment of FD-IFC-114:
+A trusted author's checks, and the checks its edit loop runs through the check runner, the loop's only command (FD-AGT-116), run in a sandbox (FD-IFC-118), with the allowlisted environment of FD-IFC-114:
 
 | Access | macOS: a container | Linux: bubblewrap |
 | --- | --- | --- |
