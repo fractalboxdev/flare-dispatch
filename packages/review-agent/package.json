@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@fractalboxdev/flare-dispatch-core": "workspace:*",
-    "effect": "^3.21.0"
+    "effect": "^3.22.5"
   },
   "devDependencies": {
     "@types/node": "^22.19.19",
