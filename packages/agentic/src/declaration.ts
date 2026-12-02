@@ -45,6 +45,13 @@ export const AgenticDeclaration = Schema.Struct({
   dataClasses: DataClasses,
   intentKinds: Schema.Array(AgenticIntentKind),
   writeback: Schema.optionalKey(WritebackSpec),
+  /**
+   * The labels the recipe may put on an issue or pull request: its staged writes' pull requests carry only these, and
+   * its `label` and `issue` intents add or remove only these (FD-GH-105, FD-GH-106). None where absent.
+   */
+  labels: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Whether the recipe's `issue` intents may close an issue as a duplicate of another (FD-GH-106). */
+  closesDuplicates: Schema.optionalKey(Schema.Boolean),
 });
 export type AgenticDeclaration = typeof AgenticDeclaration.Type;
 

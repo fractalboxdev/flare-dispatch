@@ -198,7 +198,7 @@ const answer = (path: string, query: URLSearchParams, authorization: string): [n
       200,
       remote.pulls
         .filter((p) => p.state === query.get("state") && `acme:${p.head.ref}` === query.get("head"))
-        .map((p) => ({ ...p, html_url: pullUrl(p.number) })),
+        .map((p) => ({ ...p, base: { ref: "main" }, html_url: pullUrl(p.number) })),
     ];
   if (rest === "/releases") return [200, remote.releases.map((r) => ({ ...r, assets: [] }))];
   if ((m = /^\/branches\/(.+)$/.exec(rest)) !== null) {
@@ -262,6 +262,7 @@ const unreadRecords = Layer.succeed(WritebackRecords, {
   blobs: () => Effect.die("a lookup reads no staged blob"),
   modelCalls: () => Effect.die("a lookup reads no model call"),
   issuedCredentials: () => Effect.die("a lookup reads no issued credential"),
+  runOf: () => Effect.die("a lookup reads no execution's run"),
 });
 
 /**

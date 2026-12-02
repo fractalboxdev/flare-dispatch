@@ -1,5 +1,5 @@
 // The `github-api-read` grant's credential: an installation token scoped to the lease's repository with read
-// permissions alone, minted for each launch (FD-AGT-097).
+// permissions alone, minted for each launch (FD-AGT-120).
 import { GithubApp, InstallationDirectory } from "@fractalboxdev/flare-dispatch-github";
 import { Context, Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -29,7 +29,7 @@ const services = (installation: number | null, expiresAt: number) => {
 };
 
 describe("the github-api-read credential", () => {
-  it("[FD-AGT-097] is minted for each launch only on a deploy that holds the GitHub App", () => {
+  it("[FD-AGT-120] is minted for each launch only on a deploy that holds the GitHub App", () => {
     const deploy = {} as ControlPlaneEnv;
     expect(mintedGrants(deploy)).not.toContain(GITHUB_API_READ_CREDENTIAL);
     expect(mintedGrants({ ...deploy, ...APP } as ControlPlaneEnv)).toContain(
@@ -37,7 +37,7 @@ describe("the github-api-read credential", () => {
     );
   });
 
-  it("[FD-AGT-097] is an installation token for the lease's repository with its run's read scope alone, expiring by the lease's deadline", async () => {
+  it("[FD-AGT-120] is an installation token for the lease's repository with its run's read scope alone, expiring by the lease's deadline", async () => {
     const lease = { executionId: "01JEX", scopeId: "acme/app", deadlineAt: 3_000 };
     const runs = (run: string | null) => async () => run;
     const issues = services(7, 5_000);

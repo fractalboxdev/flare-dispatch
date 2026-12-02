@@ -50,7 +50,7 @@ export const ModelEntryValues = Schema.Struct({
   contextWindow: opt(Count),
   weights: opt(NonEmpty),
   quantization: opt(NonEmpty),
-  /** `decide` for a model that takes decide requests natively, such as `@cf/cloudflare/clef` (FD-MDL-071). */
+  /** `decide` for a model that takes decide requests natively, such as `@cf/cloudflare/clef` (FD-MDL-074). */
   api: opt(Schema.Literals(["chat", "decide"])),
 });
 
@@ -282,7 +282,7 @@ export interface RoutedModelEntry {
   readonly upstreamModel: string;
   readonly inputPriceMicroUsdPerMTok?: number;
   readonly outputPriceMicroUsdPerMTok?: number;
-  /** Whether the entry takes decide requests natively (FD-MDL-071, FD-MDL-072); a chat entry when absent. */
+  /** Whether the entry takes decide requests natively (FD-MDL-074, FD-MDL-075); a chat entry when absent. */
   readonly api?: "chat" | "decide";
 }
 

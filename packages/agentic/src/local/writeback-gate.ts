@@ -4,6 +4,7 @@ import { WritebackGate } from "@fractalboxdev/mameko-ports";
 import { Clock, Context, Effect, Exit, Layer, Schema } from "effect";
 import {
   BRANCH_PREFIX,
+  DEVICE_SIGNED_LABEL,
   Manifest,
   refusalReason,
   type WritebackSpec,
@@ -15,9 +16,6 @@ import { LocalStore } from "./store.ts";
 /** The default `local_writeback_rate`: requests per capacity lease per hour (FD-LOCAL-089). */
 export const DEFAULT_LOCAL_WRITEBACK_RATE = 10;
 const HOUR_MS = 3_600_000;
-
-/** The label that marks a draft pull request a device's registered execution proposes (FD-LOCAL-087). */
-export const DEVICE_SIGNED_LABEL = "device-signed";
 
 export class CapacityUsage extends Context.Service<
   CapacityUsage,

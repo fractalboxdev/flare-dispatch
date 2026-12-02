@@ -212,7 +212,7 @@ export const workersAiRoute = (ai: WorkersAiBinding): HostedRoute => ({
 
 /**
  * The `model` selector a decide model's input names, which its input schema requires beside `state` and `questions`:
- * the last segment of the entry's Workers AI model id, `clef` for `@cf/cloudflare/clef` (FD-MDL-071).
+ * the last segment of the entry's Workers AI model id, `clef` for `@cf/cloudflare/clef` (FD-MDL-074).
  */
 export const decideSelector = (upstreamModel: string): string =>
   upstreamModel.slice(upstreamModel.lastIndexOf("/") + 1);
