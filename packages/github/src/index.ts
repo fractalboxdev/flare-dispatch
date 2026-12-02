@@ -36,6 +36,7 @@ export {
   GithubHttpError,
   GithubNetworkError,
   observeHeaders,
+  GITHUB_USER_AGENT,
   restRequest,
   type Annotation,
   type CheckRun,
