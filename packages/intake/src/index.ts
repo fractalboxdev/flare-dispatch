@@ -120,6 +120,7 @@ export {
   parseCheckName,
   type Cooldown,
   type EntryView,
+  type ListedEntry,
   type IntakeRun,
   type RunCatalog,
 } from "./runs.ts";

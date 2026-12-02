@@ -38,7 +38,7 @@ import { Context, Effect, Match } from "effect";
 import { guardLease } from "./agentic.ts";
 import { isolateServices, presignerLayer } from "./composition.ts";
 import { controlPoolRuns } from "./control-pool.ts";
-import { leaseCache, presignOnFrame } from "./cache.ts";
+import { inLaunchScope, leaseCache, presignOnFrame, type PresignSocket } from "./cache.ts";
 import { leaseCacheAt } from "./cache-execution.ts";
 import { leaseCloudValues, withCloudLease } from "./cloud-lease.ts";
 import { leaseReadCredentials } from "./control-plane-read.ts";
@@ -68,6 +68,11 @@ type EngineEnv = ControlPlaneEnv & {
 const PROGRESS_TIMEOUT_MS = 300_000;
 
 /**
+ * The executor kind of every pool's `executors` row, the Container pools' and the `control` pool's (MAMEKO-LEASE-003).
+ */
+const POOL_EXECUTOR_KIND: ExecutorKind = "cloudflare";
+
+/**
  * The FlareDispatch hooks of mameko's channel, which `ExecutorChannel` and `PoolController` share: the cloud-builder
  * statement after an accepted result, the presigner, the cache namespaces, the lease fields and the nonce revoke.
  */
@@ -91,18 +96,19 @@ const presignWith =
     );
   };
 
-const channelHooks = (bindings: ControlPlaneEnv) => ({
+export const channelHooks = (bindings: ControlPlaneEnv) => ({
   /**
    * An `exec.presign` for cache objects under an entry's writer prefix or for log segments is answered by
    * FlareDispatch's presign policy (FD-CACHE-047), on the socket, before mameko's channel reads the frame; any other
-   * frame answers `false` and goes to mameko's channel. A failure is reported on the socket, as mameko's channel
-   * reports one, never dropped.
+   * frame answers `false` and goes to mameko's channel. A launch-bound socket's request is answered only for the lease
+   * its launch credential binds; one that names another lease goes to mameko's channel, which closes the socket
+   * (FD-CACHE-092). A failure is reported on the socket, as mameko's channel reports one, never dropped.
    */
   beforeFrame: async (ws: unknown, message: string | ArrayBuffer): Promise<boolean> => {
     const socket = ws as MamekoChannelSocket;
     const presigned = await presignOnFrame(
       bindings,
-      (socket.deserializeAttachment() as { readonly executorId: string }).executorId,
+      socket.deserializeAttachment() as PresignSocket,
       message,
       Date.now(),
     ).catch((error: unknown) => ({
@@ -119,10 +125,13 @@ const channelHooks = (bindings: ControlPlaneEnv) => ({
   /**
    * An `exec.result` that the accept compare-and-set accepted from a cloud executor gets its cloud-builder statement,
    * signed with the provenance key and queued for the transparency log (FD-PROV-008, FD-PROV-009); the placement row,
-   * not the frame, decides whether it was accepted.
+   * not the frame, decides whether it was accepted. A launch-bound socket's frame that names another lease gets none
+   * (FD-CACHE-092).
    */
   afterFrame: async (ws: unknown, message: string | ArrayBuffer) => {
-    await cloudStatementOnFrame(bindings, ws as ChannelSocket, message, Date.now());
+    const socket = ws as ChannelSocket;
+    if (!inLaunchScope(socket.deserializeAttachment() as PresignSocket, message)) return;
+    await cloudStatementOnFrame(bindings, socket, message, Date.now());
   },
 
   /**
@@ -170,9 +179,11 @@ const channelHooks = (bindings: ControlPlaneEnv) => ({
    * (FD-PROF-063), and the `deadline_at` admission wrote on the execution row (MAMEKO-EXEC-002), which a gate run's
    * input carries as its `deadlineAt` (FD-GATE-007). A `worker-deploy` input carries the deploy claim minted for the
    * execution at the placement's epoch (FD-GATE-067), and an agentic or scan input its executor values
-   * (`cloud-lease.ts`). An agentic lease that calls models carries its model-lease token in `credentials`
-   * (`model-gateway.ts`), and a `ci-triage-pr` lease its control-plane read token (`control-plane-read.ts`). A payload that carries a write credential fails the grant
-   * (FD-AGT-008). The nonce is 128 random bits bound to the execution and the placement's epoch (FD-PROV-010).
+   * (`cloud-lease.ts`). Outside a pool, an agentic lease that calls models carries its model-lease token in
+   * `credentials` (`model-gateway.ts`), and a `ci-triage-pr` lease its control-plane read token
+   * (`control-plane-read.ts`); a pool's lease carries none (FD-AGT-117). A payload that carries a write credential
+   * fails the grant (FD-AGT-008). The nonce is 128 random bits bound to the execution and the placement's epoch
+   * (FD-PROV-010).
    */
   leaseFields: (executionId: string): Promise<ClaimedLease> =>
     Effect.runPromise(
@@ -210,12 +221,17 @@ const channelHooks = (bindings: ControlPlaneEnv) => ({
         );
         // An agentic lease that calls models carries its model-lease token among its credentials, where the egress
         // proxy attaches it to the model route (FD-AGT-010), and a `ci-triage-pr` lease its control-plane read token,
-        // which the proxy attaches to the executions and log routes (FD-IFC-102); the input carries neither.
+        // which the proxy attaches to the executions and log routes (FD-IFC-102); the input carries neither. A pool's
+        // lease carries none: the Container's outbound handler attaches the copies the controller mints for its launch,
+        // so a token in the frame would only reach the sandbox the job runs in (FD-AGT-117).
         const scope = { executionId, epoch: row.epoch, expiresAt: row.deadline_at };
-        const credentials = {
-          ...(yield* Effect.promise(() => leaseModelCredentials(bindings, entry, scope))),
-          ...(yield* Effect.promise(() => leaseReadCredentials(bindings, entry, scope))),
-        };
+        const credentials =
+          row.kind === POOL_EXECUTOR_KIND
+            ? {}
+            : {
+                ...(yield* Effect.promise(() => leaseModelCredentials(bindings, entry, scope))),
+                ...(yield* Effect.promise(() => leaseReadCredentials(bindings, entry, scope))),
+              };
         // An agentic or scan lease's input carries the executor values the Container's runner builds its Layers from.
         const presign = presignWith(bindings);
         const cloud = yield* Effect.promise(() =>

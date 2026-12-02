@@ -90,6 +90,7 @@ const plane = async () => {
       remainingShare: (key) => Effect.sync(() => (quotaCalls.push(`share ${key}`), 1)),
     }),
     Layer.succeed(SideOutputConfig, {
+      runOf: () => Effect.succeed(null),
       appBot: {
         login: "flare-dispatch[bot]",
         name: "flare-dispatch[bot]",
