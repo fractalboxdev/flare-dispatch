@@ -439,9 +439,29 @@ export const makeOperability = <E>(options: OperabilityOptions<E>) => {
 export type OperabilityService<E> = ReturnType<typeof makeOperability<E>>;
 
 /**
+ * The Workers a command line selects: every Worker of `all`, or with `--worker <name>` that Worker alone, so one Worker
+ * deploys without touching another that shares the account (FD-OPS-104). An unknown name is an error naming the Workers.
+ */
+export const workersOfArgv = (
+  argv: readonly string[],
+  all: readonly WorkerSpec[] = V2_WORKERS,
+): readonly WorkerSpec[] | { readonly error: string } => {
+  const at = argv.indexOf("--worker");
+  if (at === -1) return all;
+  const name = argv[at + 1] ?? "";
+  const picked = all.filter((w) => w.worker === name);
+  return picked.length > 0
+    ? picked
+    : {
+        error: `--worker ${name}: no such Worker; the Workers are ${all.map((w) => w.worker).join(", ")}`,
+      };
+};
+
+/**
  * The command line of `packages/ops/scripts/fd-operability.ts`, which the deploy workflow and the deploy action run:
- * `deploy --overlay <json|@file> [--dry-run]` or `doctor --overlay <json|@file> [--alarm-on-drift]`, as the service call
- * it makes. `@file` names a file holding the overlay.
+ * `deploy --overlay <json|@file> [--dry-run] [--worker <name>]` or `doctor --overlay <json|@file> [--alarm-on-drift]`,
+ * as the service call it makes. `@file` names a file holding the overlay; `--worker` selects the Workers the service
+ * is built over (`workersOfArgv`).
  */
 export const operabilityCommand = <E>(
   service: OperabilityService<E>,
