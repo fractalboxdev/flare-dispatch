@@ -18,10 +18,10 @@ Requirement counts and ID ranges come from the requirement lines under `specs/`;
 | --- | --- | --- | --- | --- |
 | 0 | Measure the bet: the cloud path on `host-cloudflare` with the profile, the GitHub appliers and the installation rate limit, so no capacity path concludes `neutral`, and warm runs on an owned device measured against the best cloud setup | 528 | mameko phase 0 | A warm run reaches its verdict at least 30% faster than the best cloud setup |
 | 1 | Batch on owned devices: mameko's device bundle and FlareDispatch's device extension, capacity leases and the local scheduler; only `batch` runs locally | 54 | mameko phase 1 | Owned devices take most eligible `batch` executions for 14 days with no verdict audit disagreement |
-| 2 | Interactive with cloud placement: `interactive` runs local first with a 300 s claim deadline, egress profiles, staged writeback and rehearsal reuse | 174 | mameko phase 2 | `interactive` p95 time to verdict is no worse than cloud-only |
+| 2 | Interactive with cloud placement: `interactive` runs local first with a 300 s claim deadline, egress profiles, staged writeback and rehearsal reuse | 205 | mameko phase 2 | `interactive` p95 time to verdict is no worse than cloud-only |
 | 3 | Required checks: `required` runs local first with a 60 s claim deadline, firm cloud holds, preemption at step boundaries and the AWS launcher as a floor | 25 | mameko phase 3; the firm-hold rate | `required` p95 time to verdict is within 60 s of cloud-only |
 | 4 | Harden and generalise: provenance tiers, confidential mode with local models, macOS VM jobs, the `gha` launcher and device-aware placement | 100 | mameko phase 4; the DSSE signing purpose | — |
-| All | | 881 | | |
+| All | | 912 | | |
 
 ```mermaid
 stateDiagram-v2
@@ -152,7 +152,7 @@ Until step 1, every `/v1/ops/*` operator operation answers `unavailable` and adm
 | `ARCH` | 9 | 001–005, 007, 019, 039–040 |
 | `CACHE` | 71 | 001–003, 011–012, 015–017, 019–020, 022–024, 026, 028–029, 031–035, 037–042, 044–059, 061–064, 066–079, 081–087, 089–091 |
 | `EXEC` | 1 | 103 |
-| `GH` | 64 | 001–018, 020–029, 031, 045–048, 052, 056–063, 065–068, 075–076, 078–092, 103 |
+| `GH` | 64 | 001–018, 020–029, 031, 045–048, 052, 056–063, 065–068, 075–076, 078–092, 108 |
 | `INT` | 48 | 001, 003–004, 009–011, 015–036, 039–043, 049–058, 064–065, 067, 073–074 |
 | `IFC` | 66 | 001–030, 032–033, 035–044, 046–047, 049–052, 055–062, 064–068, 070, 076, 082–084 |
 | `MDL` | 5 | 020–022, 024, 070 |
@@ -206,19 +206,19 @@ Until step 1, every `/v1/ops/*` operator operation answers `unavailable` and adm
 
 **Waits on.** mameko phase 2: interactive work local-first with cloud placement after its claim deadline, the egress profiles, the model gateway and the local model route on devices.
 
-**Closes** 174 requirements:
+**Closes** 205 requirements:
 
 | Area | Requirements | IDs |
 | --- | --- | --- |
 | `CACHE` | 1 | 014 |
 | `GH` | 11 | 077, 093–102 |
 | `INT` | 4 | 062–063, 071–072 |
-| `IFC` | 22 | 072–074, 089–107 |
+| `IFC` | 32 | 072–074, 089–117 |
 | `LOCAL` | 14 | 077–089, 094 |
-| `MDL` | 3 | 071–073 |
+| `MDL` | 6 | 071–076 |
 | `OPS` | 14 | 090–103 |
 | `PROF` | 4 | 031, 066–068 |
-| `AGT` | 41 | 001, 005–007, 010, 029–033, 045–047, 049–062, 068–073, 089–096 |
+| `AGT` | 59 | 001, 005–007, 010, 029–033, 045–047, 049–062, 068–073, 089–111, 116, 118–119 |
 | `GATE` | 60 | 081, 083–141 |
 
 **Gate 2.**

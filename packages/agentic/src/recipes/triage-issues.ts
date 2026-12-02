@@ -11,6 +11,7 @@ import {
   ModelClient,
   modelFailureVerdict,
   RecipeIntents,
+  signedOutput,
   type ModelCallError,
 } from "./services.ts";
 import { AgentLeaseField } from "./lease.ts";
@@ -55,6 +56,15 @@ export const TRIAGE_LABELS = {
 
 /** The marker of the one comment the recipe keeps per issue, updated in place on a later execution. */
 export const TRIAGE_ISSUES_MARKER = "<!-- flare-dispatch: triage-issues -->";
+/** The marker of the unsigned comment `fd local` keeps per issue (FD-IFC-113). */
+export const NEUTRAL_TRIAGE_ISSUES_MARKER = "<!-- triage: triage-issues -->";
+/** The comment's marker: signed on the composed control plane, neutral where the output is unsigned. */
+export const triageMarker = (signed: boolean) =>
+  signed ? TRIAGE_ISSUES_MARKER : NEUTRAL_TRIAGE_ISSUES_MARKER;
+
+/** The footer a signed comment ends with; an unsigned comment has none. */
+const footer = (signed: boolean) =>
+  signed ? ["", "_Posted by FlareDispatch `triage-issues`._"] : [];
 
 export interface OpenIssue {
   readonly number: number;
@@ -206,28 +216,30 @@ export const commandRepro = (body: string): string | null => {
 };
 
 /** The comment posted on an issue closed as a duplicate. Its one value is the original's number. */
-export const duplicateComment = (original: number) =>
+export const duplicateComment = (original: number, signed = true) =>
   [
     `This looks like a duplicate of #${original}, so it is closed in favour of that issue.`,
     "",
     `Follow #${original} for updates. If this is a different problem, say so here and a maintainer reopens it.`,
-    "",
-    "_Posted by FlareDispatch `triage-issues`._",
+    ...footer(signed),
   ].join("\n");
 
 /** The request posted on an issue that needs a reproduction. */
-export const NEEDS_REPRO_COMMENT = [
-  "Thanks for the report. To look into this we need a way to reproduce it.",
-  "",
-  "Please add:",
-  "- the exact command or steps that trigger it,",
-  "- what you expected, and what happened instead,",
-  "- the version or commit you saw it on.",
-  "",
-  `The issue carries \`${TRIAGE_LABELS.needsRepro}\` until then.`,
-  "",
-  "_Posted by FlareDispatch `triage-issues`._",
-].join("\n");
+export const needsReproComment = (signed: boolean) =>
+  [
+    "Thanks for the report. To look into this we need a way to reproduce it.",
+    "",
+    "Please add:",
+    "- the exact command or steps that trigger it,",
+    "- what you expected, and what happened instead,",
+    "- the version or commit you saw it on.",
+    "",
+    `The issue carries \`${TRIAGE_LABELS.needsRepro}\` until then.`,
+    ...footer(signed),
+  ].join("\n");
+
+/** The signed request, as the composed control plane posts it. */
+export const NEEDS_REPRO_COMMENT = needsReproComment(true);
 
 export interface TriageIntent {
   readonly step: "label" | "comment" | "close";
@@ -245,6 +257,7 @@ export const triageIntents = (
   repo: TriageIssuesInput["repo"],
   issue: OpenIssue,
   c: Classification,
+  signed = true,
 ): readonly TriageIntent[] => {
   const n = issue.number;
   const label = (add: string, extra: Record<string, unknown> = {}): TriageIntent => ({
@@ -255,12 +268,12 @@ export const triageIntents = (
   const comment = (body: string): TriageIntent => ({
     step: "comment",
     kind: "comment",
-    payload: { repo, issue_number: n, marker: TRIAGE_ISSUES_MARKER, body },
+    payload: { repo, issue_number: n, marker: triageMarker(signed), body },
   });
   switch (c.verdict) {
     case "duplicate":
       return [
-        comment(duplicateComment(c.original)),
+        comment(duplicateComment(c.original, signed)),
         {
           step: "close",
           kind: "issue",
@@ -268,7 +281,7 @@ export const triageIntents = (
         },
       ];
     case "needs-repro":
-      return [label(TRIAGE_LABELS.needsRepro), comment(NEEDS_REPRO_COMMENT)];
+      return [label(TRIAGE_LABELS.needsRepro), comment(needsReproComment(signed))];
     case "feature":
     case "question":
       return [label(TRIAGE_LABELS.notActionable)];
@@ -316,7 +329,7 @@ export const VERDICT_CRITERIA: Readonly<Record<TriageVerdict, string>> = {
 };
 
 /**
- * The decide call of one classification (FD-AGT-096): the verdict as a choice over the verdicts, and, where the issue
+ * The decide call of one classification (FD-AGT-119): the verdict as a choice over the verdicts, and, where the issue
  * has candidates, the original as a choice over `none` and each candidate's number. The state is the user message of
  * the chat prompt, so untrusted text stays inside its delimiters on either kind of entry.
  */
@@ -438,8 +451,9 @@ export const runTriageIssues = (input: TriageIssuesInput) =>
     if (last !== undefined && failures.length === untriaged.length)
       return modelFailureVerdict(last) satisfies RunResult;
     const intents = yield* RecipeIntents;
+    const signed = yield* signedOutput;
     for (const { issue, c } of resolveDuplicates(classified))
-      for (const i of triageIntents(input.repo, issue, c))
+      for (const i of triageIntents(input.repo, issue, c, signed))
         yield* intents.append(i.step, i.kind, i.payload);
     return { _tag: "success" } satisfies RunResult;
   }).pipe(

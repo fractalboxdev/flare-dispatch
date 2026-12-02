@@ -1,11 +1,11 @@
-// The catalog's repository read carries a User-Agent (FD-GH-103): GitHub refuses a request without one, and a Worker's
+// The catalog's repository read carries a User-Agent (FD-GH-108): GitHub refuses a request without one, and a Worker's
 // `fetch` sends none.
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { GithubRead, githubReadLayer } from "./github-read.ts";
 
 describe("the GitHub User-Agent", () => {
-  it("[FD-GH-103] the catalog's repository read carries it", async () => {
+  it("[FD-GH-108] the catalog's repository read carries it", async () => {
     const agents: (string | null)[] = [];
     const fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
       const agent = new Headers(init?.headers).get("user-agent");

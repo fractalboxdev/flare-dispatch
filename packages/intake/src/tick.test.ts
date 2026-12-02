@@ -208,7 +208,7 @@ describe("improve-pr schedules", () => {
 });
 
 describe("repository-scoped agentic schedules", () => {
-  it("[FD-AGT-095] [FD-INT-052] a triage-issues, triage-prs, spec-drift-pr or ci-triage-pr schedule starts one execution for the repository, on the branch it pins", async () => {
+  it("[FD-AGT-118] [FD-INT-052] a triage-issues, triage-prs, spec-drift-pr or ci-triage-pr schedule starts one execution for the repository, on the branch it pins", async () => {
     const scheduled = manifest([
       {
         recipe: "triage-issues",
