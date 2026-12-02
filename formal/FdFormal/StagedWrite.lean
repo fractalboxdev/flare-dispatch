@@ -112,11 +112,16 @@ def cargoConfig (path : String) : Bool :=
   [".cargo/config", ".cargo/config.toml"].any fun s =>
     s.toList == p || ('/' :: s.toList).isSuffixOf p
 
-/-- FD-AGT-023: package manifests, lockfiles, registry configuration, Dockerfiles and CI definitions. -/
+/-- `.slice(0, -1).some(...)`: a `.claude` or `.codex` directory segment of the lower-cased path. -/
+def agentConfigDir (path : String) : Bool :=
+  (splitOn '/' (lower path.toList)).dropLast.any fun s => s == ".claude".toList || s == ".codex".toList
+
+/-- FD-AGT-023: package manifests, lockfiles, registry configuration, Dockerfiles, CI definitions, and coding-agent
+configuration and instruction files. -/
 def sensitivePath (path : String) : Bool :=
   let name := fileName path
   let named (xs : List String) := xs.any (fun x => name == x.toList)
-  named packageManifests || named lockfiles || requirementsTxt name || named registryConfigs || cargoConfig path ||
+  named ["agents.md", "claude.md"] || agentConfigDir path || named packageManifests || named lockfiles || requirementsTxt name || named registryConfigs || cargoConfig path ||
     name == "dockerfile".toList || name == "containerfile".toList || "dockerfile.".toList.isPrefixOf name ||
     ".dockerfile".toList.isSuffixOf name || under path ".github/actions/" || under path ".circleci/" || named ciFiles
 
