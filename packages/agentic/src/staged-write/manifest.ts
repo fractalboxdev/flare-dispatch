@@ -5,6 +5,9 @@ import { Schema } from "effect";
 /** The prefix the drain enforces on every staged-write branch (FD-AGT-028, FD-GH-082). */
 export const BRANCH_PREFIX = "flare-dispatch/";
 
+/** The label that marks a draft pull request a device's registered execution proposes (FD-LOCAL-087). */
+export const DEVICE_SIGNED_LABEL = "device-signed";
+
 /** The `maxFiles` default (FD-AGT-025). */
 export const DEFAULT_MAX_FILES = 200;
 
@@ -59,6 +62,11 @@ export const WritebackSpec = Schema.Struct({
   allowWorkflows: Schema.Boolean,
   maxFiles: Schema.optionalKey(Schema.Number),
   maxBytes: Schema.optionalKey(Schema.Number),
+  /**
+   * The prefix every staged-write branch carries; `flare-dispatch/` when absent, which the composed control plane's
+   * drain enforces (FD-AGT-028). Only `fd local`, which applies its own writes, names another (FD-AGT-099).
+   */
+  branchPrefix: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** Hosts a model-authored text may link to, beside the repository's GitHub host (FD-AGT-031). */
   linkAllowlist: Schema.optionalKey(Schema.Array(Schema.String)),
 });

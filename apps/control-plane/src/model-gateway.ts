@@ -134,7 +134,7 @@ const RegistryEntry = Schema.Struct({
   upstreamModel: Schema.NonEmptyString,
   inputPriceMicroUsdPerMTok: Schema.optionalKey(Schema.Number),
   outputPriceMicroUsdPerMTok: Schema.optionalKey(Schema.Number),
-  /** `decide` for a model that takes decide requests natively (FD-MDL-071); `chat` where unset. */
+  /** `decide` for a model that takes decide requests natively (FD-MDL-074); `chat` where unset. */
   api: Schema.optionalKey(Schema.Literals(["chat", "decide"])),
 });
 const decodeRegistry = Schema.decodeUnknownOption(Schema.Record(Schema.String, RegistryEntry));
@@ -245,7 +245,7 @@ const routesOf = (
 
 /**
  * A decide call's answer from any entry: a decide entry's body as it is, and a chat entry's text read as the flat JSON
- * of chosen options, keeping only answers that name one of their question's options (FD-MDL-073).
+ * of chosen options, keeping only answers that name one of their question's options (FD-MDL-076).
  */
 const decideBody = (decide: DecideRequest, body: unknown): unknown => {
   if ((body as { answers?: unknown } | null)?.answers !== undefined) return body;
@@ -277,7 +277,7 @@ const isRouteKind = (kind: string): kind is FdRouteKind =>
   (FD_ROUTE_KINDS as readonly string[]).includes(kind);
 
 /**
- * The request body a job's model client sends: chat messages, or a decide call (FD-MDL-071), which carries the messages
+ * The request body a job's model client sends: chat messages, or a decide call (FD-MDL-074), which carries the messages
  * a chat entry answers it from beside the questions a decide entry answers natively.
  */
 const CompletionRequest = Schema.Struct({
@@ -397,7 +397,7 @@ export const modelGatewayFetch = async (
   }
   const routes = routesOf(env, fetch);
   // A chat call never reaches a decide entry, which answers no messages; a decide call takes the first decide entry
-  // that serves its tier, else the first chat entry (FD-MDL-072).
+  // that serves its tier, else the first chat entry (FD-MDL-075).
   const routed = registryOf(env).filter(
     (e) =>
       e.serves.includes(call.tier) && isRouteKind(e.routeKind) && routes[e.routeKind] !== undefined,

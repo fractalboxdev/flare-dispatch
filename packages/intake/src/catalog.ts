@@ -12,6 +12,8 @@ import {
   withRequiredCheck,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import {
+  bindDeployEntry,
+  CommitBinding,
   bindScanCommit,
   CheckStep,
   DeploySmokeEntrySchema,
@@ -75,6 +77,7 @@ interface ManifestRecipe {
   /** The run reports under `flare-dispatch/<run>` alone, so its manifest entry names no label. */
   readonly labelless?: true;
   readonly bindCommit?: IntakeRun["bindCommit"];
+  readonly bindEntry?: IntakeRun["bindEntry"];
   readonly sourceBase?: IntakeRun["sourceBase"];
 }
 
@@ -133,7 +136,7 @@ const prReviewPullNumber = (inputs: unknown): number | null =>
   });
 
 /**
- * A repository-scoped agentic recipe on its schedule (FD-AGT-095): one execution for the manifest's repository, whose
+ * A repository-scoped agentic recipe on its schedule (FD-AGT-118): one execution for the manifest's repository, whose
  * base branch, where its input names one, is the branch the tick pinned the execution to (FD-INT-052). Its manifest
  * entry takes no parameters, and a dispatch decodes its own inputs.
  */
@@ -149,7 +152,7 @@ const scheduledRepoDecoder =
       Match.orElse(() => Option.none()),
     );
 
-/** The repository-scoped recipes the tick starts on a manifest entry's schedules (FD-AGT-095). */
+/** The repository-scoped recipes the tick starts on a manifest entry's schedules (FD-AGT-118). */
 const scheduledRepoRecipe = (withBaseBranch: boolean): ManifestRecipe =>
   recipe(Schema.Unknown, () => scheduledRepoDecoder(withBaseBranch));
 
@@ -195,9 +198,21 @@ const MANIFEST_RECIPES: Readonly<Record<string, ManifestRecipe>> = {
   check: gateRecipe(CheckParams, checkDecoder),
   oxlint: gateRecipe(OxlintEntrySchema, (p, view) => oxlintDecoder(p, view.skipAuthors)),
   offloadTest: gateRecipe(MatrixEntrySchema, (p, view) => offloadTestDecoder(p, view.skipAuthors)),
-  workerDeploy: gateRecipe(WorkerDeployEntrySchema, (p, view) =>
-    workerDeployDecoder(labelled(p, view.label)),
-  ),
+  workerDeploy: {
+    ...gateRecipe(WorkerDeployEntrySchema, (p, view) =>
+      workerDeployDecoder(labelled(p, view.label)),
+    ),
+    bindEntry: (inputs, listed) =>
+      Option.match(Schema.decodeUnknownOption(WorkerDeployEntrySchema)(listed.view.params), {
+        onNone: () => CommitBinding.Mismatch({ field: "entry" }),
+        onSome: (params) =>
+          bindDeployEntry(inputs, {
+            entry: labelled(params, listed.view.label),
+            commit: { repository: listed.repository, sha: listed.sha, ref: listed.ref },
+            defaultBranch: listed.defaultBranch,
+          }),
+      }),
+  },
   deploySmoke: gateRecipe(DeploySmokeEntrySchema, (p) => deploymentStatusDecoder(p)),
   sandboxImage: gateRecipe(SandboxImageEntrySchema, (p) => sandboxImageDecoder(p)),
   // The entry's label is the publish's label, so the dedup key, the check name and the OIDC audience agree (FD-GATE-117).
@@ -250,10 +265,16 @@ const sourceOf = (entry: CatalogEntry): Pick<IntakeRun, "requiresWorkspace" | "s
   };
 };
 
-/** A run's commit binding, where its recipe takes the commit from the dispatch (FD-GATE-112). */
-const bindCommitOf = (entry: CatalogEntry): Pick<IntakeRun, "bindCommit"> => {
-  const bind = manifestRecipeOf(entry)?.bindCommit;
-  return bind === undefined ? {} : { bindCommit: bind };
+/**
+ * A run's commit binding, where its recipe takes the commit from the dispatch (FD-GATE-112), and its entry binding,
+ * where its recipe takes its manifest entry from the default branch's manifest (FD-GATE-145).
+ */
+const bindCommitOf = (entry: CatalogEntry): Pick<IntakeRun, "bindCommit" | "bindEntry"> => {
+  const recipe = manifestRecipeOf(entry);
+  return {
+    ...(recipe?.bindCommit === undefined ? {} : { bindCommit: recipe.bindCommit }),
+    ...(recipe?.bindEntry === undefined ? {} : { bindEntry: recipe.bindEntry }),
+  };
 };
 
 const manifestRecipeOf = (entry: CatalogEntry): ManifestRecipe | undefined => {

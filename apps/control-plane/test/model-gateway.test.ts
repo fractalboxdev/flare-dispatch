@@ -327,7 +327,7 @@ describe("the model route", () => {
     const { env, ai } = await plane({ [EXECUTION]: 3 });
     const deploy = { ...env, PUBLIC_ORIGIN: ORIGIN } as unknown as ControlPlaneEnv;
     const settings = poolSettings(deploy, buildProfile("production"));
-    expect(settings.mintedGrants).toEqual([MODEL_LEASE_CREDENTIAL]);
+    expect(settings.mintedGrants).toEqual(["cf-api", MODEL_LEASE_CREDENTIAL]);
     // The launch's grants as mameko's controller builds them, each minted grant through the controller's minter.
     const grants = await mintGrants(
       launchGrants(settings, "pr-review"),
@@ -348,12 +348,12 @@ describe("the model route", () => {
       body: { text: "the completion" },
     });
     expect(ai.calls).toHaveLength(1);
-    // A deploy without the secret mints no grant, and no other grant is minted.
+    // A deploy without the secret mints no model-gateway grant, and no grant beside cf-api is minted.
     expect(
       poolSettings({ ...deploy, MODEL_LEASE_SECRET: "" }, buildProfile("production")).mintedGrants,
-    ).toEqual([]);
+    ).toEqual(["cf-api"]);
     await expect(
-      mintPoolCredential(deploy)("cf-api", {
+      mintPoolCredential(deploy)("deploy-claim", {
         executionId: EXECUTION,
         epoch: 3,
         deadlineAt: DEADLINE,
@@ -711,7 +711,7 @@ describe("decide calls", () => {
     };
   };
 
-  it("[FD-MDL-071] [FD-MDL-072] sends a decide call to the decide entry as its state and questions, and answers the chosen options as flat JSON text", async () => {
+  it("[FD-MDL-074] [FD-MDL-075] sends a decide call to the decide entry as its state and questions, and answers the chosen options as flat JSON text", async () => {
     const b = binding("unused");
     const { env, spend } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: MIXED });
     const answer = await call(env, await token(), { body: DECIDE_BODY });
@@ -735,7 +735,7 @@ describe("decide calls", () => {
     expect(row!.settled).toBe(400);
   });
 
-  it("[FD-MDL-072] never sends a chat call to a decide entry", async () => {
+  it("[FD-MDL-075] never sends a chat call to a decide entry", async () => {
     const b = binding("the completion");
     const { env } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: MIXED });
     const answer = await call(env, await token(), {
@@ -745,7 +745,7 @@ describe("decide calls", () => {
     expect(b.inputs.map((i) => i.model)).toEqual(["@cf/example/small"]);
   });
 
-  it("[FD-MDL-073] answers a decide call from a chat entry by reading its JSON, keeping only listed options", async () => {
+  it("[FD-MDL-076] answers a decide call from a chat entry by reading its JSON, keeping only listed options", async () => {
     const b = binding('Sure:\n```json\n{"verdict":"duplicate","original":3}\n```');
     const { env } = await plane({ [EXECUTION]: 1 }, { AI: b.ai, MODEL_REGISTRY: REGISTRY });
     const answer = await call(env, await token(), { body: DECIDE_BODY });
@@ -761,7 +761,7 @@ describe("decide calls", () => {
     expect(JSON.parse(refused.body["text"] as string)).toEqual({});
   });
 
-  it("[FD-MDL-071] refuses a decide call with no question or a question of one option", async () => {
+  it("[FD-MDL-074] refuses a decide call with no question or a question of one option", async () => {
     const { env } = await plane({ [EXECUTION]: 1 }, { MODEL_REGISTRY: MIXED });
     for (const questions of [
       {},

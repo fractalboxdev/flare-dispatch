@@ -40,6 +40,7 @@ import {
   type LeaseState,
 } from "@fractalboxdev/flare-dispatch-cache";
 import type { IntakeRecord } from "@fractalboxdev/flare-dispatch-intake";
+import { launchScopeAllows } from "@fractalboxdev/mameko-coordinator";
 import type { D1Like } from "@fractalboxdev/mameko-host-cloudflare";
 import type { ExecutorKind } from "@fractalboxdev/mameko-kernel";
 import { Context, Effect, Layer, Match, Option, Schema } from "effect";
@@ -250,16 +251,47 @@ const leasedTo = (env: ControlPlaneEnv, executorId: string) =>
   });
 
 /**
+ * The socket a frame arrived on, as its attachment records it: the executor, and for a socket opened with a launch
+ * credential the one lease that credential binds (MAMEKO-PROTO-016).
+ */
+export interface PresignSocket {
+  readonly executorId: string;
+  readonly launch?: { readonly executionId: string; readonly epoch: number };
+}
+
+/**
+ * Whether a frame stays inside its socket's launch scope: on a socket opened with a launch credential, an `exec.*` frame
+ * whose every named lease is the credential's own (MAMEKO-PROTO-016); on any other socket, every frame. A frame that
+ * is not a JSON object with a `type` is outside a launch-bound socket's scope.
+ */
+export const inLaunchScope = (socket: PresignSocket, message: string | ArrayBuffer): boolean => {
+  if (socket.launch === undefined) return true;
+  const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+  try {
+    const frame: unknown = JSON.parse(text);
+    return (
+      frame !== null &&
+      typeof frame === "object" &&
+      typeof (frame as { type?: unknown }).type === "string" &&
+      launchScopeAllows(socket.launch, frame as { type: string } & Record<string, unknown>)
+    );
+  } catch {
+    return false;
+  }
+};
+
+/**
  * The channel's answer to an `exec.presign` whose objects are all cache objects under an entry's writer prefix or log
  * segments, the names a lease's `cache_prefix` and `log_prefix` cover; null for any other frame, which mameko's channel
  * answers. FlareDispatch's presign policy decides each object (FD-CACHE-049 to FD-CACHE-055) and the object-store
  * presigner signs it, so the executor writes the bytes to R2 and the Worker carries none (FD-CACHE-047, FD-ARCH-007).
  * A request from an executor that does not hold the lease at its epoch is `stale`; one the policy refuses, or one on a
- * deploy without the presign token, the `CACHE` bucket or the `CacheLedger`, is `refused`.
+ * deploy without the presign token, the `CACHE` bucket or the `CacheLedger`, is `refused`. A launch-bound socket's
+ * request that names a lease other than its own is null too: mameko's channel closes that socket (FD-CACHE-092).
  */
 export const presignOnFrame = (
   env: ControlPlaneEnv & CacheEnv,
-  executorId: string,
+  socket: PresignSocket,
   message: string | ArrayBuffer,
   now: number,
 ): Promise<Record<string, unknown> | null> => {
@@ -268,6 +300,9 @@ export const presignOnFrame = (
   const decoded = decodePresignFrame(text);
   if (Option.isNone(decoded)) return Promise.resolve(null);
   const frame: PresignFrame = decoded.value;
+  // A pool's Containers share its executor id, so the placement's executor alone does not tell one lease from another.
+  if (socket.launch !== undefined && !launchScopeAllows(socket.launch, frame))
+    return Promise.resolve(null);
   if (frame.objects.length === 0 || !frame.objects.every((o) => inGrantGrammar(o.key)))
     return Promise.resolve(null);
   const envelope = { type: "exec.presigned", id: crypto.randomUUID(), ref: frame.id };
@@ -281,7 +316,7 @@ export const presignOnFrame = (
       Effect.catchTag("PresignRefused", () => Effect.succeed({ ...envelope, status: "refused" })),
       Effect.provide(
         Layer.mergeAll(
-          leasedTo(env, executorId),
+          leasedTo(env, socket.executorId),
           Layer.succeed(CacheBucket, env.CACHE as unknown as Bucket),
           Layer.succeed(Ledgers, ledgersOf(env.CACHE_LEDGER)),
           R2PresignerLive(presigner).pipe(Layer.provideMerge(clock)),

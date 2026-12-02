@@ -291,6 +291,55 @@ const gateRelease = (
     );
   });
 
+/**
+ * The run of the row's execution and the labels it declares, from the plane's records. A row that names no execution,
+ * or one the plane holds no record of, is refused: only a run's own declaration admits a label or an issue rewrite. A
+ * failed read retries.
+ */
+const runOfExecution = (kind: string, executionId: string | null) =>
+  Effect.gen(function* () {
+    if (executionId === null) return yield* refuse(`${kind}: the row names no execution`);
+    const found = yield* readRun(kind, executionId);
+    if (found === null) return yield* refuse(`${kind}: the plane holds no record of the execution`);
+    return found;
+  });
+
+/** The plane's record of an execution's run, or null where it holds none; a failed read retries. */
+const readRun = (kind: string, executionId: string) =>
+  Effect.flatMap(
+    SideOutputConfig.use((s) => Effect.succeed(s)),
+    ({ runOf }) =>
+      runOf(executionId).pipe(
+        Effect.catchTag("RunRecordUnread", (e) =>
+          Effect.fail(new Retry({ reason: `${kind}: ${e.reason}` })),
+        ),
+      ),
+  );
+
+/** Refuses a label the row's run does not declare (FD-GH-106); a row that names no label reads nothing. */
+const declaredLabels = (kind: string, ctx: Ctx, labels: readonly string[]) =>
+  Effect.gen(function* () {
+    if (labels.length === 0) return;
+    const { labels: declared } = yield* runOfExecution(kind, ctx.row.executionId);
+    if (!labels.every((l) => declared.includes(l)))
+      return yield* refuse(`${kind}: a label the run does not declare`);
+  });
+
+/**
+ * Refuses a title and body rewrite of an issue no execution of the row's run created: the App must have opened the
+ * issue, and its body must end with the marker of an execution of the same run (FD-GH-106).
+ */
+const ownIssue = (ctx: Ctx, number: number) =>
+  Effect.gen(function* () {
+    const { run } = yield* runOfExecution("issue", ctx.row.executionId);
+    const { appBot } = yield* SideOutputConfig.use((s) => Effect.succeed(s));
+    const issue = yield* (yield* writes).issue({ ...ctx, issue: number });
+    const opened = issue.pull_request === undefined && issue.user?.login === appBot.login;
+    const creator = opened ? markedExecution(issue.body) : null;
+    const created = creator === null ? null : yield* readRun("issue", creator);
+    if (created?.run !== run) return yield* refuse("issue: an issue the run did not create");
+  });
+
 /** Issue list pages the marker search reads before it stops without an answer. */
 export const ISSUE_PAGES = 50;
 
@@ -525,6 +574,8 @@ const handlers: { readonly [K in SideKind]: Handler<K> } = {
           )
             return yield* refuse("issue: close repository does not match execution scope");
           if (p.number === undefined) return yield* refuse("issue: a close names no issue");
+          if (!(yield* runOfExecution("issue", ctx.row.executionId)).closesDuplicates)
+            return yield* refuse("issue: the run does not close issues as duplicates");
           const issue = yield* w.issue({ ...ctx, issue: p.number });
           if (issue.pull_request !== undefined)
             return yield* refuse("issue: a close names a pull request");
@@ -544,10 +595,13 @@ const handlers: { readonly [K in SideKind]: Handler<K> } = {
           return yield* refuse("issue: a title and a body are required");
         const marker = intentMarker(ctx.row);
         const body = withMarker(p.body, marker);
-        if (p.number !== undefined)
+        if (p.number !== undefined) {
+          yield* ownIssue(ctx, p.number);
           return applied(
             (yield* w.updateIssue({ ...ctx, issue: p.number, title: p.title, body })).id,
           );
+        }
+        yield* declaredLabels("issue", ctx, p.labels ?? []);
         const existing = yield* single(yield* issuesWithMarker(ctx, marker), (i) => i.id);
         if (Option.isSome(existing)) return applied(existing.value);
         return applied(
@@ -579,6 +633,7 @@ const handlers: { readonly [K in SideKind]: Handler<K> } = {
     apply: (ctx, p) =>
       Effect.gen(function* () {
         const w = yield* writes;
+        yield* declaredLabels("label", ctx, [...(p.add ?? []), ...(p.remove ?? [])]);
         if ((p.add ?? []).length > 0)
           yield* w.addLabels({ ...ctx, issue: p.issue_number, labels: p.add ?? [] });
         for (const label of p.remove ?? [])

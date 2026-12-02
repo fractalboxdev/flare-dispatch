@@ -324,7 +324,7 @@ describe("template invariants", () => {
 });
 
 describe("the rendered provider registry", () => {
-  it("[FD-MDL-072] carries each entry's api, so the model route sends a decide call to its decide entry", () => {
+  it("[FD-MDL-075] carries each entry's api, so the model route sends a decide call to its decide entry", () => {
     const decide = {
       providerId: "workers-ai",
       routeKind: "workers-ai",
