@@ -59,6 +59,11 @@ export const WritebackSpec = Schema.Struct({
   allowWorkflows: Schema.Boolean,
   maxFiles: Schema.optionalKey(Schema.Number),
   maxBytes: Schema.optionalKey(Schema.Number),
+  /**
+   * The prefix every staged-write branch carries; `flare-dispatch/` when absent, which the composed control plane's
+   * drain enforces (FD-AGT-028). Only `fd local`, which applies its own writes, names another (FD-AGT-099).
+   */
+  branchPrefix: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** Hosts a model-authored text may link to, beside the repository's GitHub host (FD-AGT-031). */
   linkAllowlist: Schema.optionalKey(Schema.Array(Schema.String)),
 });

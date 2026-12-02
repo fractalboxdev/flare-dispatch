@@ -1,6 +1,6 @@
 // The services an agentic recipe's body calls inside the job sandbox: the model gateway through the egress proxy, the
 // checkout's shell, the intents it returns, the artifact store and its staged write (specs/runs/agentic.md § Model).
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { assertNoCredentialInRequest, type ModelMessage } from "../boundary.ts";
 import type { DecideRequest } from "../model/decide.ts";
 import type { Tier } from "../declaration.ts";
@@ -26,7 +26,7 @@ export interface ModelRequest {
   readonly maxTokens?: number;
   /**
    * A decide call's state and single-choice questions, which a decide entry answers natively; the completion text is
-   * then one JSON object from question id to the chosen option, whichever entry served it (FD-MDL-071).
+   * then one JSON object from question id to the chosen option, whichever entry served it (FD-MDL-074).
    */
   readonly decide?: DecideRequest;
 }
@@ -122,6 +122,8 @@ export class Shell extends Context.Service<
       command: string,
       options?: { readonly timeoutMs?: number; readonly cwd?: string },
     ) => Effect.Effect<CommandResult>;
+    /** Review-only lint over installed tools when the checkout is untrusted. */
+    readonly lint?: (paths: readonly string[]) => Effect.Effect<CommandResult>;
   }
 >()("@fractalboxdev/flare-dispatch-agentic/Shell") {}
 
@@ -193,6 +195,10 @@ export const modelFailureVerdict = (
 export interface EditLoopResult {
   readonly started: boolean;
   readonly exitCode: number | null;
+  /** The loop's final report, where the executable answers one; kept as an execution artifact, never acted on. */
+  readonly output?: string;
+  /** Whether the loop started but reported that it could not work, such as an error result for a missing credential. */
+  readonly unavailable?: boolean;
 }
 
 /** The edit loop: the coding agent that edits the checkout in the job sandbox under the `agent` egress profile. */
@@ -202,11 +208,12 @@ export class EditLoop extends Context.Service<
 >()("@fractalboxdev/flare-dispatch-agentic/EditLoop") {}
 
 /**
- * Whether the edit loop is unavailable: its executable did not start, or exited 126 (not executable) or 127 (not
- * found). A loop that started and was killed, or exited any other code, leaves the verdict to the recipe's check.
+ * Whether the edit loop is unavailable: its executable did not start, exited 126 (not executable) or 127 (not found),
+ * or reported that it could not work. A loop that started and was killed, or exited any other code, leaves the verdict
+ * to the recipe's check.
  */
 export const editLoopUnavailable = (loop: EditLoopResult) =>
-  !loop.started || loop.exitCode === 126 || loop.exitCode === 127;
+  !loop.started || loop.exitCode === 126 || loop.exitCode === 127 || loop.unavailable === true;
 
 /** A suppression ledger row: the proposal's key, declined for good, or the matching pull request's close time. */
 export interface SuppressionEntry {
@@ -237,3 +244,65 @@ export class ExecutionIdentity extends Context.Service<
   ExecutionIdentity,
   { readonly executionId: string }
 >()("@fractalboxdev/flare-dispatch-agentic/ExecutionIdentity") {}
+
+/** One passage a retrieval answers: where it comes from, its heading and its text. */
+export interface RetrievedPassage {
+  /** The table or corpus the passage is a row of, such as `specs_documents`. */
+  readonly source: string;
+  /** The passage's heading: a spec path and section, or a commit subject. */
+  readonly title: string;
+  readonly text: string;
+  readonly url?: string;
+}
+
+export class RetrievalFailed extends Schema.TaggedError<RetrievalFailed>()("RetrievalFailed", {
+  detail: Schema.String,
+}) {}
+
+/**
+ * Ranked passages of the repository's own corpus (its specs and commits) for a query. A recipe reads it as optional
+ * grounding: where no `Retrieval` is provided, or a read fails, the recipe proceeds without passages, because nothing it
+ * decides depends on their absence.
+ */
+export class Retrieval extends Context.Service<
+  Retrieval,
+  {
+    readonly retrieve: (
+      query: string,
+      limit: number,
+    ) => Effect.Effect<readonly RetrievedPassage[], RetrievalFailed>;
+  }
+>()("@fractalboxdev/flare-dispatch-agentic/Retrieval") {}
+
+/** Retrieved passages as one prompt section; the empty string when there are none. */
+export const passagesSection = (passages: readonly RetrievedPassage[], maxChars = 6000): string => {
+  if (passages.length === 0) return "";
+  const parts: string[] = [];
+  let used = 0;
+  for (const p of passages) {
+    const text = `### ${p.title} (${p.source})\n${p.text}`;
+    if (used + text.length > maxChars) {
+      parts.push(text.slice(0, Math.max(0, maxChars - used)));
+      break;
+    }
+    parts.push(text);
+    used += text.length;
+  }
+  return `Repository context, from the default branch's specs and commits:\n\n${parts.join("\n\n")}`;
+};
+
+/**
+ * Whether the text a recipe posts names FlareDispatch: its review heading, its footers and its markers. The composed
+ * control plane provides none, so its text stays signed (FD-AGT-053); `fd local` provides `signed: false`, so its
+ * comments and reviews carry neutral headings and markers and no footer (FD-IFC-113).
+ */
+export class OutputSignature extends Context.Service<
+  OutputSignature,
+  { readonly signed: boolean }
+>()("@fractalboxdev/flare-dispatch-agentic/OutputSignature") {}
+
+/** Whether the posted text is signed: true unless an `OutputSignature` says otherwise. */
+export const signedOutput: Effect.Effect<boolean> = Effect.map(
+  Effect.serviceOption(OutputSignature),
+  (o) => Option.isNone(o) || o.value.signed,
+);

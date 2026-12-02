@@ -35,31 +35,44 @@ afterEach(async () => {
 });
 
 describe("executor layers", () => {
-  it.each([0, 7])("keeps exit code %i when a real child closes stdin before a large prompt finishes writing", async (exitCode) => {
-    const dir = await mkdtemp(join(tmpdir(), "fd-edit-stdin-"));
-    dirs.push(dir);
-    const result = await Effect.runPromise(
-      EditLoop.use(loop => loop.run("prompt\n".repeat(400_000))).pipe(
-        Effect.provide(editLoopLayer(dir, [process.execPath, "-e",
-          `require('node:fs').closeSync(0); setTimeout(() => process.exit(${exitCode}), 25);`])),
-      ),
-    );
-    // Vitest also fails this test file if the pipe emits an uncaught error after the command completes.
-    expect(result.exitCode).toBe(exitCode);
-  });
+  it.each([0, 7])(
+    "keeps exit code %i when a real child closes stdin before a large prompt finishes writing",
+    async (exitCode) => {
+      const dir = await mkdtemp(join(tmpdir(), "fd-edit-stdin-"));
+      dirs.push(dir);
+      const result = await Effect.runPromise(
+        EditLoop.use((loop) => loop.run("prompt\n".repeat(400_000))).pipe(
+          Effect.provide(
+            editLoopLayer(dir, [
+              process.execPath,
+              "-e",
+              `require('node:fs').closeSync(0); setTimeout(() => process.exit(${exitCode}), 25);`,
+            ]),
+          ),
+        ),
+      );
+      // Vitest also fails this test file if the pipe emits an uncaught error after the command completes.
+      expect(result.exitCode).toBe(exitCode);
+    },
+  );
 
   it("delivers the complete prompt to a real child that consumes its stdin", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fd-edit-prompt-"));
     dirs.push(dir);
     const prompt = "The exact coding-agent prompt.\n".repeat(10_000);
     const result = await Effect.runPromise(
-      EditLoop.use(loop => loop.run(prompt)).pipe(
-        Effect.provide(editLoopLayer(dir, [process.execPath, "-e",
-          "let text='';process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>text+=chunk);process.stdin.on('end',()=>require('node:fs').writeFileSync('prompt.txt',text));"])),
+      EditLoop.use((loop) => loop.run(prompt)).pipe(
+        Effect.provide(
+          editLoopLayer(dir, [
+            process.execPath,
+            "-e",
+            "let text='';process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>text+=chunk);process.stdin.on('end',()=>require('node:fs').writeFileSync('prompt.txt',text));",
+          ]),
+        ),
       ),
     );
     expect(result.exitCode).toBe(0);
-    expect(await readFile(join(dir,"prompt.txt"),"utf8")).toBe(prompt);
+    expect(await readFile(join(dir, "prompt.txt"), "utf8")).toBe(prompt);
   });
 
   it("runs a command in the checkout and answers null for one that cannot start", async () => {
@@ -196,10 +209,7 @@ const cloudConfig = (
     controlPlaneUrl: CONTROL_PLANE,
     fetch: (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input);
-      if (
-        url.pathname.startsWith("/v1/executions") ||
-        url.pathname.startsWith("/v1/logs/")
-      ) {
+      if (url.pathname.startsWith("/v1/executions") || url.pathname.startsWith("/v1/logs/")) {
         api.push({ url, headers: new Headers(init.headers) });
         return controlPlane(url);
       }
@@ -637,7 +647,9 @@ describe("the cloud executor's agentic layers", () => {
       );
     expect(await read()).toMatchObject({ _tag: "Success", success: "accepted failure" });
     await db
-      .prepare("update mameko_placements set accepted_epoch = null where execution_id = 'reclaimed'")
+      .prepare(
+        "update mameko_placements set accepted_epoch = null where execution_id = 'reclaimed'",
+      )
       .bind()
       .run();
     expect(await read()).toMatchObject({
@@ -668,12 +680,22 @@ describe("triage-issues' setup-phase issue read", () => {
       labels: [{ name: "triage:needs-repro" }],
       state_reason: null,
     },
-    { number: 4, title: "PR", body: "", user: null, author_association: "MEMBER", labels: [], pull_request: {} },
+    {
+      number: 4,
+      title: "PR",
+      body: "",
+      user: null,
+      author_association: "MEMBER",
+      labels: [],
+      pull_request: {},
+    },
   ];
   const read = (file: string, repository: string) =>
     Effect.runPromise(
       Effect.result(
-        IssuesRead.use((r) => r.openIssues(repository)).pipe(Effect.provide(issuesFileReadLayer(file))),
+        IssuesRead.use((r) => r.openIssues(repository)).pipe(
+          Effect.provide(issuesFileReadLayer(file)),
+        ),
       ),
     );
 
@@ -688,7 +710,9 @@ describe("triage-issues' setup-phase issue read", () => {
     }) as unknown as typeof globalThis.fetch;
     await Effect.runPromise(prefetchIssues("acme/app", file, fetch));
     expect(requested).toHaveLength(1);
-    expect(requested[0]).toMatch(/^https:\/\/api\.github\.com\/repos\/acme\/app\/issues\?state=open/);
+    expect(requested[0]).toMatch(
+      /^https:\/\/api\.github\.com\/repos\/acme\/app\/issues\?state=open/,
+    );
     expect(await read(file, "acme/app")).toMatchObject({
       _tag: "Success",
       success: [
@@ -713,10 +737,14 @@ describe("triage-issues' setup-phase issue read", () => {
     const dir = await mkdtemp(join(tmpdir(), "fd-issues-"));
     dirs.push(dir);
     const file = join(dir, "issues.json");
-    const refused = (async () => new Response("{}", { status: 403 })) as unknown as typeof globalThis.fetch;
+    const refused = (async () =>
+      new Response("{}", { status: 403 })) as unknown as typeof globalThis.fetch;
     await Effect.runPromise(prefetchIssues("acme/app", file, refused));
     const failed = await read(file, "acme/app");
-    expect(failed).toMatchObject({ _tag: "Failure", failure: { _tag: "ReadFailed", source: "issues" } });
+    expect(failed).toMatchObject({
+      _tag: "Failure",
+      failure: { _tag: "ReadFailed", source: "issues" },
+    });
     expect(JSON.stringify(failed)).toContain("403");
     expect(await read(join(dir, "missing.json"), "acme/app")).toMatchObject({ _tag: "Failure" });
     await writeFile(file, "[]");
