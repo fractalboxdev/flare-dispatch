@@ -63,14 +63,17 @@ export type EditLoopKind = "claude" | "codex";
 /** The edit loop's timeout: 45 min. */
 export const EDIT_LOOP_TIMEOUT_MS = 2_700_000;
 
+/** What the edit loop never has: the web tools, and `git` in its shell, which Claude Code would otherwise approve read-only. */
+export const EDIT_LOOP_DENIED = ["WebFetch", "WebSearch", "Bash(git:*)"] as const;
+
 /** File tools: what the edit loop always has. */
 export const EDIT_LOOP_FILE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] as const;
 
 /**
  * The commands the edit loop may run where the issue's author is trusted: the check runner at `runner` alone or with one
  * of the check `names`, each an exact command, so no argument, redirection or second command rides along. The runner
- * runs the checks in the check sandbox; no command runs in the loop's own shell with the operator's user and files, git
- * included, whose `--output` writes any path.
+ * runs the checks in the check sandbox. Claude Code approves a read-only command with no rule, so `git`, whose
+ * `--output` writes any path, is denied outright by `EDIT_LOOP_DENIED`.
  */
 export const editLoopCommands = (runner: string, names: readonly string[]) => [
   `Bash(${runner})`,
@@ -116,7 +119,7 @@ export const editLoopCommand = (
         "none",
         ...(shell ? ["--allowedTools", editLoopCommands(runner.path, runner.names).join(" ")] : []),
         "--disallowedTools",
-        "WebFetch WebSearch",
+        EDIT_LOOP_DENIED.join(" "),
         "--no-session-persistence",
         "--output-format",
         "json",

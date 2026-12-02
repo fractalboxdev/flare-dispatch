@@ -502,7 +502,7 @@ describe("issue-pr's local workspace", () => {
       "--permission-prompts",
       "none",
       "--disallowedTools",
-      "WebFetch WebSearch",
+      "WebFetch WebSearch Bash(git:*)",
       "--no-session-persistence",
       "--output-format",
       "json",
@@ -533,7 +533,7 @@ describe("issue-pr's local workspace", () => {
       "--allowedTools",
       `Bash(${runner}) Bash(${runner} install) Bash(${runner} test)`,
       "--disallowedTools",
-      "WebFetch WebSearch",
+      "WebFetch WebSearch Bash(git:*)",
       "--no-session-persistence",
       "--output-format",
       "json",
@@ -544,8 +544,13 @@ describe("issue-pr's local workspace", () => {
   it("[FD-AGT-116] allows the trusted loop no command that writes outside the worktree: no git, no wildcard, no argument but a check's name", () => {
     const runner = "/state/executions/e1/bin/fd-check";
     const rules = editLoopCommands(runner, ["install", "lint", "typecheck", "test"]);
-    // `git diff --output=<path>` and `git log --output=<path>` write any path as the operator, so no git command is allowed.
+    // `git diff --output=<path>` and `git log --output=<path>` write any path as the operator, so no git command is
+    // allowed, and the argv denies git outright, since Claude Code approves a read-only command with no rule.
     expect(rules.join(" ")).not.toMatch(/\bgit\b/);
+    const argv =
+      editLoopCommand("claude", "m", true, undefined, { path: runner, names: ["test"] }) ??
+      ([] as readonly string[]);
+    expect(argv[argv.indexOf("--disallowedTools") + 1]?.split(" ")).toContain("Bash(git:*)");
     // No rule lets the loop's own shell run a package script or a build tool.
     expect(rules.join(" ")).not.toMatch(/pnpm|npm|cargo|node|npx|yarn|sh -c/);
     // Each rule is one exact command, so no argument, redirection or second command matches it.
