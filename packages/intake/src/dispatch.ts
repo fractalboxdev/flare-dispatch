@@ -8,7 +8,7 @@ import { Effect, Match, Option, Schema } from "effect";
 import { ClassResolver, IntakeConfig, intakeError } from "./config.ts";
 import type { Caller } from "./event.ts";
 import { readManifest, requiredCheckFact, viewOf } from "./triggers.ts";
-import { callerInputOf, checkName, type IntakeRun } from "./runs.ts";
+import { callerInputOf, checkName, type IntakeRun, type ListedEntry } from "./runs.ts";
 import { submission, submit } from "./submit.ts";
 
 /** The `signals/v1` caps (FD-INT-049, FD-IFC-030). */
@@ -76,6 +76,31 @@ const boundInputs = (
             400,
             "invalid_inputs",
             `${run.name} takes its commit from the dispatch; inputs.${field} names another`,
+          ),
+        ),
+    }),
+  );
+
+/**
+ * The inputs of a run that takes its manifest entry from the default branch's manifest and its commit from the
+ * dispatch, decoded against its caller schema: a field naming another value than the manifest's or the dispatch's
+ * answers 400 `invalid_inputs` (FD-GATE-145).
+ */
+const entryBoundInputs = (
+  run: IntakeRun,
+  bind: NonNullable<IntakeRun["bindEntry"]>,
+  inputs: unknown,
+  listed: ListedEntry,
+) =>
+  Match.value(bind(inputs, listed)).pipe(
+    Match.tagsExhaustive({
+      Bound: ({ inputs }) => decodeOr(callerInputOf(run), "invalid_inputs")(inputs),
+      Mismatch: ({ field }) =>
+        Effect.fail(
+          intakeError(
+            400,
+            "invalid_inputs",
+            `${run.name} takes inputs.${field} from the repository's manifest and the dispatch's commit; the dispatch names another`,
           ),
         ),
     }),
@@ -261,7 +286,7 @@ export const admitDispatch = (d: AuthenticatedDispatch) =>
     // against the run's caller schema, so a `release-notes` publish never starts from a dispatch or an MCP call: only a
     // release approval builds one (FD-INT-066).
     const early =
-      run.bindCommit === undefined
+      run.bindCommit === undefined && run.bindEntry === undefined
         ? yield* decodeOr(callerInputOf(run), "invalid_inputs")(d.inputs ?? {})
         : undefined;
     yield* checkSignals(d.signals, d.inputs);
@@ -273,7 +298,7 @@ export const admitDispatch = (d: AuthenticatedDispatch) =>
     // The App's own installation for the repository decides (FD-INT-042).
     const installation = yield* github.installation(repo);
     const defaultBranch = yield* github.defaultBranch(repo);
-    yield* listedEntry(run, repo, d.label, defaultBranch, d.trigger);
+    const view = yield* listedEntry(run, repo, d.label, defaultBranch, d.trigger);
     const ref = d.ref ?? `refs/heads/${defaultBranch}`;
     // A dispatch with no commit pins the head of its ref at intake (FD-INT-041).
     const sha = d.sha ?? (yield* github.branchHead(repo, branchOf(ref)));
@@ -293,9 +318,17 @@ export const admitDispatch = (d: AuthenticatedDispatch) =>
         );
     }
     const decoded =
-      run.bindCommit === undefined
-        ? early
-        : yield* boundInputs(run, run.bindCommit, d.inputs ?? {}, { repository: repo, sha, ref });
+      run.bindCommit !== undefined
+        ? yield* boundInputs(run, run.bindCommit, d.inputs ?? {}, { repository: repo, sha, ref })
+        : run.bindEntry !== undefined
+          ? yield* entryBoundInputs(run, run.bindEntry, d.inputs ?? {}, {
+              view,
+              repository: repo,
+              defaultBranch,
+              sha,
+              ref,
+            })
+          : early;
     const classInput =
       d.trigger === "mcp"
         ? yield* lowerOnlyClass({
