@@ -8,13 +8,26 @@
 # Otherwise it runs the run catalogue's runner entry (FD-RUN-063) under Node's type stripping. Arguments pass through to
 # `runnerMain` (`--journal <path>`, `--content-socket <path>`); `--version` prints the Node version the image's smoke
 # command checks.
+#
+# The entry starts as root and re-runs itself as `node` before it starts anything else (FD-EXEC-104): `no_new_privs`
+# set and the capability bounding, inheritable and ambient sets empty, which every process the device executor starts
+# inherits, a job's commands included. Root first creates the device executor's work directory, owned by `node` and
+# closed to listing and writing by every other user, the job user `fd-job` among them.
 set -eu
+work_dir=/tmp/fd-executor
+if [ "$(id -u)" = 0 ]; then
+  if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
+    install -d -o node -g node -m 0711 "$work_dir"
+  fi
+  exec setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all --inh-caps=-all \
+    --ambient-caps=-all env HOME=/home/node "$0" "$@"
+fi
 if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
   catalog=/opt/flare-dispatch/pool-catalog
   exec mameko-device-executor --listen 0.0.0.0:8080 \
     --executor-id "$MAMEKO_EXECUTOR_ID" \
     --node "$(command -v node)" \
-    --work-dir /tmp/fd-executor \
+    --work-dir "$work_dir" \
     --catalog-bundle "$catalog/bundle" \
     --catalog-sha256 "$(cat "$catalog/pin")" \
     --catalog-key "$(cat "$catalog/key")"

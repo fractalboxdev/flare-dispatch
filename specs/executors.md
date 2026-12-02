@@ -99,6 +99,15 @@ The runner workflow lives in the runner repository, not in this one. For a deplo
 - **FD-EXEC-091** · phase 4 · `V-DEPLOY` — The runner workflow must grant its `GITHUB_TOKEN` no permission except `id-token: write`.
 - **FD-EXEC-092** · phase 4 · `V-SIM` — When the control plane calls `cancel` on the `gha` launcher port, the GitHub Actions launcher must cancel the workflow run of that (execution, epoch) through the Actions API.
 
+### Container pools
+
+A Container pool starts the gate image's entry as root. The entry starts mameko's device executor in one-lease mode, and the device executor runs each job's commands through `host-process` with the Container as the job sandbox ([MAMEKO-EXEC-056](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executors.md)). Inside the Container, `node` runs the device executor and its runner child, and `fd-job`, a user and group of their own, runs the job's commands (FD-EXEC-106).
+
+- **FD-EXEC-104** · phase 0 · `V-UNIT` — When the gate image's entry starts as root, it must re-run itself as `node` with `no_new_privs` set and empty capability bounding, inheritable and ambient sets before it starts the device executor or the runner, so that no process the device executor starts, a job's commands included, gains a capability or another user's identity through a set-user-ID program or a file capability.
+- **FD-EXEC-105** · phase 0 · `V-UNIT` — When `sandbox-image` builds the gate image, its smoke commands must start the image's entry as root with `MAMEKO_EXECUTOR_ID` set, as a Container pool does, and must fail unless the device executor runs as `node` with `no_new_privs` set and every capability set empty, and unless a process of `fd-job` can neither signal the device executor, read its environment, nor list or create a file in its work directory.
+- **FD-EXEC-106** · phase 0 · `V-UNIT` — Where a Container pool runs a job, the device executor must run the job's commands as `fd-job` with `no_new_privs` set and every capability set empty, in a workspace `fd-job` owns, so that the job can neither signal the device executor or its runner child, nor list their work directory, nor change a file either of them reads later in the lease ([MAMEKO-EXEC-131](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executors.md)).
+
 ## Open items
 
 - TODO(operator): set the AWS launch cap and the GitHub Actions concurrency cap in the operator overlay before phase 3 and phase 4.
+- TODO(maintainer): FD-EXEC-106 waits on mameko's `host-process` launcher starting a job's commands under a uid and gid the device executor is given in one-lease mode. Until a mameko pin carries it, a job's commands run as `node` under the privileges of FD-EXEC-104.
