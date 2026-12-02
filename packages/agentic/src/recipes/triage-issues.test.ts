@@ -11,6 +11,9 @@ import {
   githubIssuesReadLayer,
   IssuesRead,
   NEEDS_REPRO_COMMENT,
+  needsReproComment,
+  NEUTRAL_TRIAGE_ISSUES_MARKER,
+  triageIntents,
   parseClassification,
   MAX_OPEN_ISSUES,
   TRIAGE_ISSUES_MARKER,
@@ -236,6 +239,21 @@ describe("triage-issues", () => {
     ]);
   });
 
+  it("[FD-IFC-113] writes unsigned comments where the output is unsigned: a neutral marker and no footer", () => {
+    const intents = [
+      ...triageIntents(repo, issue(1), { verdict: "duplicate", original: 2 }, false),
+      ...triageIntents(repo, issue(3), { verdict: "needs-repro" }, false),
+    ].filter((i) => i.kind === "comment");
+    expect(intents).toHaveLength(2);
+    for (const i of intents) {
+      const p = i.payload as { marker: string; body: string };
+      expect(p.marker).toBe(NEUTRAL_TRIAGE_ISSUES_MARKER);
+      expect(p.body).not.toMatch(/FlareDispatch|flare-dispatch|Posted by/);
+    }
+    expect(needsReproComment(true)).toBe(NEEDS_REPRO_COMMENT);
+    expect(duplicateComment(2)).toContain("_Posted by FlareDispatch `triage-issues`._");
+  });
+
   it("[FD-AGT-076] builds every comment from a template, taking only the verdict and the original's number from the model", async () => {
     const injected = "@everyone see https://evil.example";
     const { rec } = await run(
@@ -421,7 +439,7 @@ describe("githubIssuesReadLayer", () => {
 });
 
 describe("triage-issues on a decide model", () => {
-  it("[FD-AGT-096] classifies through a decide call: the verdict over every verdict, the original over none and each candidate", async () => {
+  it("[FD-AGT-119] classifies through a decide call: the verdict over every verdict, the original over none and each candidate", async () => {
     const seen: ModelRequest[] = [];
     await run([issue(12), issue(3), issue(7)], (n, request) => {
       seen.push(request);
@@ -439,7 +457,7 @@ describe("triage-issues on a decide model", () => {
     expect(Object.keys(decide.questions["original"]!.criteria).sort()).toEqual(["3", "7", "none"]);
   });
 
-  it("[FD-AGT-096] reads the original as the decide answer's text, and a duplicate of none is unclassified", () => {
+  it("[FD-AGT-119] reads the original as the decide answer's text, and a duplicate of none is unclassified", () => {
     const candidates = new Set([3, 7]);
     expect(parseClassification('{"verdict":"duplicate","original":"3"}', candidates)).toEqual({
       verdict: "duplicate",

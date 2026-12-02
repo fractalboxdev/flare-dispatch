@@ -133,7 +133,7 @@ const prReviewPullNumber = (inputs: unknown): number | null =>
   });
 
 /**
- * A repository-scoped agentic recipe on its schedule (FD-AGT-095): one execution for the manifest's repository, whose
+ * A repository-scoped agentic recipe on its schedule (FD-AGT-118): one execution for the manifest's repository, whose
  * base branch, where its input names one, is the branch the tick pinned the execution to (FD-INT-052). Its manifest
  * entry takes no parameters, and a dispatch decodes its own inputs.
  */
@@ -149,7 +149,7 @@ const scheduledRepoDecoder =
       Match.orElse(() => Option.none()),
     );
 
-/** The repository-scoped recipes the tick starts on a manifest entry's schedules (FD-AGT-095). */
+/** The repository-scoped recipes the tick starts on a manifest entry's schedules (FD-AGT-118). */
 const scheduledRepoRecipe = (withBaseBranch: boolean): ManifestRecipe =>
   recipe(Schema.Unknown, () => scheduledRepoDecoder(withBaseBranch));
 

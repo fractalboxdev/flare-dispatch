@@ -67,7 +67,11 @@ export const listedRepository = (
               apiError("forbidden", `the lease reads only the executions of ${repository}`),
             ),
       ),
-      Match.orElse(() => Effect.succeed(requested)),
+      Match.tag("Access", () => Effect.succeed(requested)),
+      // The listing admits an Access identity or a lease alone; any other identity reaching it lists nothing.
+      Match.orElse(() =>
+        Effect.fail(apiError("forbidden", "the listing serves an Access identity or a lease")),
+      ),
     );
   });
 
