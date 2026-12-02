@@ -10,6 +10,7 @@ import {
   placeholderOverlay,
   placeholdersOf,
   renderTemplate,
+  renderValuesOf,
   spendConfigOf,
   templateInvariants,
 } from "./index.ts";
@@ -314,8 +315,31 @@ describe("template invariants", () => {
       ] as Record<string, unknown>;
       return vars["SCAN_BUNDLE_DIGEST"];
     };
-    expect(pinOf({ bundleDigest: "a".repeat(64), bundleFile: "scan.dsse.json" })).toBe("a".repeat(64));
+    expect(pinOf({ bundleDigest: "a".repeat(64), bundleFile: "scan.dsse.json" })).toBe(
+      "a".repeat(64),
+    );
     expect(pinOf({ advisoryEcosystems: ["npm"] })).toBe("");
     expect(pinOf(undefined)).toBe("");
+  });
+});
+
+describe("the rendered provider registry", () => {
+  it("[FD-MDL-075] carries each entry's api, so the model route sends a decide call to its decide entry", () => {
+    const decide = {
+      providerId: "workers-ai",
+      routeKind: "workers-ai",
+      serves: ["transform"] as const,
+      upstreamModel: "@cf/cloudflare/clef",
+      api: "decide" as const,
+      inputPriceMicroUsdPerMTok: 240009,
+      outputPriceMicroUsdPerMTok: 0,
+    };
+    const chat = { ...decide, upstreamModel: "@cf/example/chat", api: undefined };
+    const registry = renderValuesOf({
+      ...placeholderOverlay,
+      models: { ...placeholderOverlay.models, registry: { clef: decide, chat } },
+    }).models?.registry as Record<string, { api?: string }>;
+    expect(registry["clef"]?.api).toBe("decide");
+    expect("api" in registry["chat"]!).toBe(false);
   });
 });

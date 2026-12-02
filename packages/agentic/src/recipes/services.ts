@@ -2,6 +2,7 @@
 // checkout's shell, the intents it returns, the artifact store and its staged write (specs/runs/agentic.md § Model).
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { assertNoCredentialInRequest, type ModelMessage } from "../boundary.ts";
+import type { DecideRequest } from "../model/decide.ts";
 import type { Tier } from "../declaration.ts";
 import type { Manifest, PullRequestFields } from "../staged-write/manifest.ts";
 
@@ -20,8 +21,14 @@ export class ModelCallError extends Schema.TaggedError<ModelCallError>()("ModelC
 export interface ModelRequest {
   readonly callSite: string;
   readonly tier: Tier;
+  /** The chat messages; for a decide call, the messages a chat entry answers it from. */
   readonly messages: readonly ModelMessage[];
   readonly maxTokens?: number;
+  /**
+   * A decide call's state and single-choice questions, which a decide entry answers natively; the completion text is
+   * then one JSON object from question id to the chosen option, whichever entry served it (FD-MDL-074).
+   */
+  readonly decide?: DecideRequest;
 }
 
 /** One model call; the answer is the completion text. */
@@ -76,6 +83,7 @@ export const modelGatewayClientLayer = (
                 tier: request.tier,
                 messages: request.messages,
                 ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
+                ...(request.decide === undefined ? {} : { decide: request.decide }),
               }),
             }),
           catch: (cause) => new ModelCallError({ kind: "unavailable", detail: String(cause) }),

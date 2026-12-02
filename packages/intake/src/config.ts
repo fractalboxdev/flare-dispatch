@@ -130,6 +130,11 @@ export interface IntakeAdmitInput {
   /** The serial group the request joins, for a run that declares `serialize`; null or absent joins none (MAMEKO-ADM-070). */
   readonly serialKey?: string | null;
   /**
+   * The schedule a scheduled request answers: its period and the scheduled minute, which time a `batch` run's
+   * staleness (FD-INT-074, MAMEKO-ADM-057). Null or absent for a request no schedule started.
+   */
+  readonly schedule?: { readonly periodMs: number; readonly instantMs: number } | null;
+  /**
    * The check run the execution owns, as the `checkOpenPayload` binding reads it: `flare-dispatch/<run>[:<checkLabel>]`
    * on the request's head SHA (FD-GH-005, FD-GH-006). Null or absent for a run that owns no check.
    */
@@ -373,7 +378,7 @@ export const d1Admission = (db: D1Like, profile: Profile, ports: AdmissionPorts 
             input.placement.params.kinds.map((kind) => [kind, runLabels]),
           ),
           limits: { maxDurationSec: input.maxDurationSec },
-          schedule: null,
+          schedule: input.schedule ?? null,
           defaults: { queueAgeSec: 3_600, bounds },
           estimatedCostMicroUsd: 0,
           // Admission can conclude an execution itself, or supersede/coalesce an older one. Keep the outcome

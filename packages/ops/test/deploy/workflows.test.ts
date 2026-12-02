@@ -544,7 +544,7 @@ describe("every deploy path renders through the one renderer", () => {
     );
     const script = readFileSync(join(ROOT, SCRIPT), "utf8");
     expect(script).toMatch(
-      /const service = makeOperability\(\{ fail: \(message\) => new Error\(message\) \}\);/,
+      /const service = makeOperability\(\{ fail: \(message\) => new Error\(message\), workers \}\);/,
     );
     expect(script).toMatch(
       /operabilityCommand\(service, process\.argv\.slice\(2\), \(message\) => new Error\(message\)\)/,

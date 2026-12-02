@@ -25,7 +25,8 @@ import {
   type PoolControllerSettings,
 } from "@fractalboxdev/mameko-host-cloudflare";
 import { LeaseStore } from "@fractalboxdev/mameko-ports";
-import { Effect, Option, Schema } from "effect";
+import { GithubApp, InstallationDirectory } from "@fractalboxdev/flare-dispatch-github";
+import { type Context, Effect, Option, Schema } from "effect";
 import type { ControlPlaneEnv } from "./config.ts";
 import {
   CONTROL_PLANE_READ_CREDENTIAL,
@@ -142,7 +143,7 @@ export const poolGrants = (env: Pick<ControlPlaneEnv, "PUBLIC_ORIGIN">): readonl
       headers: GIT_HEADERS,
     },
     {
-      name: "github-api-read",
+      name: GITHUB_API_READ_CREDENTIAL,
       host: "api.github.com",
       methods: ["GET"],
       pathPrefix: "/repos/",
@@ -239,7 +240,15 @@ export const RUN_GRANTS: PoolControllerSettings["runGrants"] = Object.fromEntrie
  * `control-plane-read`, whose credential is the lease's control-plane read token.
  */
 export const mintedGrants = (
-  env: Pick<ControlPlaneEnv, "PUBLIC_ORIGIN" | "MODEL_LEASE_SECRET" | "CONTROL_PLANE_READ_SECRET">,
+  env: Pick<
+    ControlPlaneEnv,
+    | "PUBLIC_ORIGIN"
+    | "MODEL_LEASE_SECRET"
+    | "CONTROL_PLANE_READ_SECRET"
+    | "GITHUB_APP_ID"
+    | "GITHUB_APP_SLUG"
+    | "GITHUB_APP_PRIVATE_KEY"
+  >,
 ): readonly string[] => {
   const granted = new Set(poolGrants(env).map((g) => g.name));
   const held = (secret: string | undefined) => secret !== undefined && secret !== "";
@@ -251,8 +260,70 @@ export const mintedGrants = (
     ...(granted.has(CONTROL_PLANE_READ_CREDENTIAL) && held(env.CONTROL_PLANE_READ_SECRET)
       ? [CONTROL_PLANE_READ_CREDENTIAL]
       : []),
+    ...(granted.has(GITHUB_API_READ_CREDENTIAL) &&
+    held(env.GITHUB_APP_ID) &&
+    held(env.GITHUB_APP_SLUG) &&
+    held(env.GITHUB_APP_PRIVATE_KEY)
+      ? [GITHUB_API_READ_CREDENTIAL]
+      : []),
   ];
 };
+
+/** The grant whose credential is an installation token for the lease's repository (FD-AGT-120). */
+export const GITHUB_API_READ_CREDENTIAL = "github-api-read";
+
+/**
+ * What a `github-api-read` token may read, per run: the routes that run calls and nothing else. `triage-issues` reads its
+ * open issues; `triage-prs` reads open pull requests, their check runs and reviews. A run absent here gets no token.
+ */
+export const GITHUB_READ_PERMISSIONS: Readonly<Record<string, Readonly<Record<string, "read">>>> = {
+  "triage-issues": { issues: "read" },
+  "triage-prs": { pull_requests: "read", checks: "read" },
+};
+
+/**
+ * The `github-api-read` grant's credential for one launch (FD-AGT-120): an App installation token scoped to the lease's
+ * repository with the read permissions its run needs alone, expiring at the token's expiry or the lease's `deadline_at`,
+ * whichever is sooner. GitHub refuses an unauthenticated read from the Containers' shared egress addresses once their
+ * hourly limit is spent. A run with no read scope, or a repository with no installation, fails the mint, and so the
+ * launch.
+ */
+export const mintGithubReadCredential =
+  (
+    services: () => Promise<Context.Context<GithubApp | InstallationDirectory>>,
+    runOf: (executionId: string) => Promise<string | null>,
+  ) =>
+  (lease: {
+    readonly executionId: string;
+    readonly scopeId: string;
+    readonly deadlineAt: number;
+  }): Promise<{ readonly credential: string; readonly expiresAt: number }> =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* Effect.promise(() => runOf(lease.executionId));
+        const permissions = run === null ? undefined : GITHUB_READ_PERMISSIONS[run];
+        if (permissions === undefined)
+          return yield* Effect.fail(new Error(`${run ?? lease.executionId}: no GitHub read scope`));
+        const context = yield* Effect.promise(services);
+        return yield* Effect.gen(function* () {
+          const directory = yield* InstallationDirectory;
+          const installation = yield* directory.installationFor(lease.scopeId);
+          if (installation === null)
+            return yield* Effect.fail(new Error(`${lease.scopeId}: no App installation`));
+          const github = yield* GithubApp;
+          const token = yield* github.token(installation, {
+            scope: {
+              repositories: [lease.scopeId.slice(lease.scopeId.indexOf("/") + 1)],
+              permissions,
+            },
+          });
+          return {
+            credential: `Bearer ${token.token}`,
+            expiresAt: Math.min(token.expiresAt, lease.deadlineAt),
+          };
+        }).pipe(Effect.provide(context));
+      }),
+    );
 
 const decodeWorkerDeploy = Schema.decodeUnknownOption(WorkerDeployInput);
 

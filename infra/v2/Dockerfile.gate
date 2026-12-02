@@ -125,5 +125,6 @@ RUN set -eu; \
 # (FD-EXEC-105).
 RUN /opt/flare-dispatch/privilege-smoke.sh
 
-# The entry starts as root and drops to `node` with no privilege to gain before it starts anything (FD-EXEC-104).
+# The entry starts as root to trust the Containers runtime's CA (FD-EXEC-103), then drops to `node` with no privilege to
+# gain before it starts anything (FD-EXEC-104).
 ENTRYPOINT ["/usr/local/bin/fd-runner"]

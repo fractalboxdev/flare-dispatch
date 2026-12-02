@@ -4,7 +4,12 @@
 // injected `fetch`, so the same code runs on workerd and under test.
 import { Clock, Context, Effect, Layer, Ref, Schema } from "effect";
 import { InstallationDirectory } from "./applier.ts";
-import { GithubHttpError, GithubNetworkError, type GithubError } from "./client.ts";
+import {
+  GITHUB_USER_AGENT,
+  GithubHttpError,
+  GithubNetworkError,
+  type GithubError,
+} from "./client.ts";
 
 /** The App private key is not an RSA key in a PEM encoding `crypto.subtle` can import. */
 export class AppKeyInvalid extends Schema.TaggedError<AppKeyInvalid>()("AppKeyInvalid", {
@@ -203,6 +208,7 @@ const appCall = (
             accept: "application/vnd.github+json",
             authorization,
             "x-github-api-version": "2022-11-28",
+            "user-agent": GITHUB_USER_AGENT,
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),

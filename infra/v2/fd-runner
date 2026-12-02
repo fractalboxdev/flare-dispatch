@@ -9,18 +9,27 @@
 # `runnerMain` (`--journal <path>`, `--content-socket <path>`); `--version` prints the Node version the image's smoke
 # command checks.
 #
-# The entry starts as root and re-runs itself as `node` before it starts anything else (FD-EXEC-104): `no_new_privs`
-# set and the capability bounding, inheritable and ambient sets `caps` names, which every process the device executor
-# starts inherits, a job's commands included. Until the device executor runs a job's commands as `fd-job`
-# (FD-EXEC-106), those sets are empty. Root first creates the device executor's work directory, owned by `node` and
-# closed to listing and writing by every other user, the job user `fd-job` among them. Started as any other user, the
-# entry runs only where its process already has `no_new_privs` set and every capability set equal to `held`, the mask
-# of `caps`, and otherwise exits without starting anything (FD-EXEC-107).
+# The entry starts as root to trust the Containers runtime's CA and to drop privileges. A pool Container's HTTPS passes
+# through the outbound handler (MAMEKO-ISO-018), which the runtime terminates under a CA it mounts at run time; root
+# adds the CA to the system trust store, which git and curl read (FD-EXEC-103). Root then creates the device
+# executor's work directory, owned by `node` and closed to listing and writing by every other user, the job user
+# `fd-job` among them, and re-runs the entry as `node` with `no_new_privs` set and the capability bounding, inheritable
+# and ambient sets `caps` names, which every process the device executor starts inherits, a job's commands included
+# (FD-EXEC-104). Until the device executor runs a job's commands as `fd-job` (FD-EXEC-106), those sets are empty.
+# Started as any other user, the entry runs only where its process already has `no_new_privs` set and every capability
+# set equal to `held`, the mask of `caps`, and otherwise exits without starting anything (FD-EXEC-107). As `node`, it
+# names the trusted CA in Node's extra CAs, which the runner and the device executor's runner child read.
 set -eu
 work_dir=/tmp/fd-executor
 caps=-all
 held=0000000000000000
+trusted_ca=/usr/local/share/ca-certificates/cloudflare-containers-ca.crt
 if [ "$(id -u)" = 0 ]; then
+  runtime_ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
+  if [ -f "$runtime_ca" ]; then
+    cp "$runtime_ca" "$trusted_ca"
+    update-ca-certificates > /dev/null 2>&1
+  fi
   if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
     install -d -o node -g node -m 0711 "$work_dir"
   fi
@@ -33,6 +42,9 @@ if ! awk -v held="$held" '
     END { exit !(nnp == 1 && sets == 5 && !other) }' "/proc/$$/status" 2> /dev/null; then
   echo "fd-runner: start as root; this process lacks no_new_privs or holds capabilities the entry does not grant" >&2
   exit 1
+fi
+if [ -f "$trusted_ca" ]; then
+  export NODE_EXTRA_CA_CERTS="$trusted_ca"
 fi
 if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
   catalog=/opt/flare-dispatch/pool-catalog
