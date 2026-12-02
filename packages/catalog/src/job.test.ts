@@ -7,7 +7,7 @@ import { validArtifactName } from "@fractalboxdev/flare-dispatch-cache/artifact-
 import { Effect, Layer, Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { runCheck } from "./check.ts";
-import { CommandExit } from "./command.ts";
+import { CommandExit, GateExec } from "./command.ts";
 import { ctx, fakeArtifacts, fakeExec, SHA } from "./gate.test-support.ts";
 import type { GateJobInput } from "./inputs.ts";
 import { runGateJob, writebackBranch } from "./job.ts";
@@ -15,7 +15,7 @@ import { isKey, KEY_PATTERN } from "./manifest.ts";
 import { checkDecoder } from "./triggers.ts";
 import { runOxlint, OXLINT_PINNED_VERSION } from "./oxlint.ts";
 import { GateCache, localContentArtifacts, type CacheEntry } from "./ports.ts";
-import { LocalContent, StoreUnavailable } from "@fractalboxdev/mameko-run";
+import { EgressPhaseFailed, LocalContent, StoreUnavailable } from "@fractalboxdev/mameko-run";
 
 const run = <A>(effect: Effect.Effect<A, never, never>): Promise<A> => Effect.runPromise(effect);
 
@@ -348,5 +348,47 @@ describe("oxlint", () => {
     const exec = fakeExec([{ match: "oxlint", output: "No files found to lint\n" }]);
     const outcome = await run(runOxlint({ ...ctx }).pipe(Effect.provide(withFakes(exec))));
     expect(outcome).toEqual({ _tag: "skipped", detail: "nothing-to-lint" });
+  });
+});
+
+describe("a gate run's setup egress phase", () => {
+  /** Each gate run whose commands run the commit's code, with a command after the checkout. */
+  const bodies = () => ({
+    check: runCheck({ ...ctx, steps: [{ label: "unit", command: "pnpm test" }] }),
+    oxlint: runOxlint({ ...ctx }),
+    "gate-job": runGateJob(job({ install: "pnpm install" })),
+  });
+
+  it("[FD-GATE-142] ends once the checkout is written and before any command of the commit, in check, oxlint and gate-job", async () => {
+    for (const [name, body] of Object.entries(bodies())) {
+      const exec = fakeExec();
+      expect(await run(body.pipe(Effect.provide(withFakes(exec)))), name).toEqual({
+        _tag: "success",
+      });
+      expect(exec.ran[0]!.command, name).toContain("git fetch");
+      expect(exec.setupEnded, name).toEqual([{ run: 1, argv: 0 }]);
+      expect(exec.ran.length, name).toBeGreaterThan(1);
+    }
+  });
+
+  it("[FD-GATE-142] records infra: EgressPhaseFailed and runs no command of the commit when the switch does not hold", async () => {
+    for (const [name, body] of Object.entries(bodies())) {
+      const exec = fakeExec();
+      const refusing = Layer.effect(
+        GateExec,
+        Effect.map(GateExec, (s) => ({
+          ...s,
+          endSetup: Effect.fail(new EgressPhaseFailed({ reason: "stale" })),
+        })),
+      ).pipe(Layer.provide(exec.layer));
+      expect(
+        await run(body.pipe(Effect.provide(Layer.mergeAll(refusing, fakeArtifacts().layer)))),
+        name,
+      ).toEqual({ _tag: "failure", reason: "infra: EgressPhaseFailed" });
+      expect(
+        exec.ran.map((r) => r.command),
+        name,
+      ).toEqual([expect.stringContaining("git fetch")]);
+    }
   });
 });

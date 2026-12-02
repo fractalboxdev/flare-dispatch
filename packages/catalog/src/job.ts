@@ -5,6 +5,7 @@ import {
   stagedBlobName,
   type Manifest,
 } from "@fractalboxdev/flare-dispatch-agentic";
+import type { EgressPhaseFailed } from "@fractalboxdev/mameko-run";
 import { Effect, Option, Schema, type Scope } from "effect";
 import { CommandExit, GateExec } from "./command.ts";
 import { redactLog } from "./egress.ts";
@@ -91,6 +92,26 @@ export const checkedOutWorkspace = (
     return dir;
   });
 
+/**
+ * A fresh workspace holding the execution's commit, with the job's setup egress phase ended once the checkout is
+ * written. The checkout is the last step that reaches the git host, so the commands that run the commit's code reach
+ * no `setup` grant (FD-GATE-142).
+ */
+export const jobWorkspace = (
+  ctx: GateContext,
+): Effect.Effect<string, CheckoutFailed | EgressPhaseFailed, GateExec | Scope.Scope> =>
+  Effect.gen(function* () {
+    const dir = yield* checkedOutWorkspace(ctx);
+    yield* (yield* GateExec).endSetup;
+    return dir;
+  });
+
+/** A job whose workspace never became ready records an infrastructure failure, not a finding about the commit. */
+export const JOB_WORKSPACE_FAILURES = {
+  CheckoutFailed: () => Effect.succeed(Outcome.failure("infra: CheckoutFailed")),
+  EgressPhaseFailed: () => Effect.succeed(Outcome.failure("infra: EgressPhaseFailed")),
+};
+
 /** One command's outcome and the text of its output. */
 export interface StepRun {
   readonly outcome: Outcome;
@@ -172,7 +193,7 @@ export const runGateJob = (input: GateJobInput) =>
     if (input.command.trim() === "") return Outcome.failure("config: no command");
     return yield* Effect.scoped(
       Effect.gen(function* () {
-        const dir = yield* checkedOutWorkspace(input);
+        const dir = yield* jobWorkspace(input);
         const logs: string[] = [];
         const step = withCache(
           input,
@@ -211,11 +232,7 @@ export const runGateJob = (input: GateJobInput) =>
         return outcome;
       }),
     );
-  }).pipe(
-    Effect.catchTag("CheckoutFailed", () =>
-      Effect.succeed(Outcome.failure("infra: CheckoutFailed")),
-    ),
-  );
+  }).pipe(Effect.catchTags(JOB_WORKSPACE_FAILURES));
 
 const hex = (bytes: ArrayBuffer) =>
   [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
