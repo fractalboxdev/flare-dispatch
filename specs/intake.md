@@ -217,6 +217,7 @@ The dispatch action (`actions/flare-dispatch-action`) is specified in [interface
 - **FD-INT-051** · phase 0 · `V-UNIT` — When the minute tick fires, the dispatcher Worker must submit every run whose manifest entry lists the `cron` trigger and whose `schedules[].cron` expression matches the tick's scheduled minute in UTC, once for each repository whose manifest lists that schedule.
 - **FD-INT-052** · phase 0 · `V-UNIT` — When the dispatcher Worker submits a scheduled run, it must pin the head SHA of the branch the schedule names, or of the default branch when it names none, at intake.
 - **FD-INT-053** · phase 0 · `V-UNIT` `V-SIM` — If the platform fires the tick for one scheduled minute more than once, the control plane must create at most one execution per (run, label, repository) for that minute.
+- **FD-INT-073** · phase 0 · `V-UNIT` — If the default branch of one repository of an installation has no readable head when the tick reads the installation's schedules, an empty repository among them, then the control plane must skip that repository and still read the schedules of the installation's other repositories.
 
 ### Containment hold
 

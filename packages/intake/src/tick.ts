@@ -256,7 +256,22 @@ const schedules = (unit: TickUnit & { readonly _tag: "schedules" }) =>
       const read = spent.spend(3, MANIFEST_D1_QUERIES);
       if (read !== null) return stop(read, i, skip);
       const defaultBranch = yield* github.defaultBranch(repo);
-      const manifest = yield* readManifest(repo, yield* github.branchHead(repo, defaultBranch));
+      // A repository whose default branch has no head, an empty repository among them, holds no manifest; the
+      // installation's other repositories still run their schedules (FD-INT-073).
+      const head = yield* Effect.result(github.branchHead(repo, defaultBranch));
+      if (head._tag === "Failure") {
+        const e = head.failure;
+        if (e._tag === "GithubHttpError" && (e.status === 404 || e.status === 409)) {
+          yield* Effect.logWarning("scheduled runs skipped: default branch head unreadable", {
+            repo,
+            branch: defaultBranch,
+            status: e.status,
+          });
+          continue;
+        }
+        return yield* Effect.fail(e);
+      }
+      const manifest = yield* readManifest(repo, head.success);
       if (Option.isNone(manifest)) continue;
       // `matched` counts the repository's schedules that match the minute, in manifest order; a continuation skips
       // the ones its predecessors submitted. Only an entry that lists the `cron` trigger runs on its schedules
