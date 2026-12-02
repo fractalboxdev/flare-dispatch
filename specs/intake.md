@@ -218,6 +218,7 @@ The dispatch action (`actions/flare-dispatch-action`) is specified in [interface
 - **FD-INT-052** · phase 0 · `V-UNIT` — When the dispatcher Worker submits a scheduled run, it must pin the head SHA of the branch the schedule names, or of the default branch when it names none, at intake.
 - **FD-INT-053** · phase 0 · `V-UNIT` `V-SIM` — If the platform fires the tick for one scheduled minute more than once, the control plane must create at most one execution per (run, label, repository) for that minute.
 - **FD-INT-073** · phase 0 · `V-UNIT` — If the default branch of one repository of an installation has no readable head when the tick reads the installation's schedules, an empty repository among them, then the control plane must skip that repository and still read the schedules of the installation's other repositories.
+- **FD-INT-074** · phase 0 · `V-UNIT` — When the tick submits a run for a schedule that fires again within 31 days, the control plane must admit it with the schedule's period, the time from the scheduled minute to the schedule's next firing, and the scheduled minute as the schedule's instant, so a `batch` run goes stale half that period after admission ([MAMEKO-ADM-057](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/admission-qos.md)).
 
 ### Containment hold
 
