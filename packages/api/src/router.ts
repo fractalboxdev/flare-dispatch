@@ -7,6 +7,7 @@
 // model's JSON (FD-IFC-009); a defect is logged under the request id and answers 500 `internal` (FD-IFC-008).
 import { Cause, Context, Effect, Layer, Match, Option } from "effect";
 import {
+  FindMyWay,
   HttpRouter,
   HttpServer,
   HttpServerError,
@@ -324,30 +325,82 @@ const boundedBody = async (request: Request, limit: number): Promise<Uint8Array 
 
 const BODYLESS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 
-const gate = (routes: readonly RouteSpec[]) =>
-  HttpRouter.middleware<{ provides: RequestId | CurrentIdentity }>()(
+/** Every method a route may declare, to tell a path no route serves (404) from one served under another method (405). */
+const METHODS: readonly Method[] = [
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "PROPFIND",
+  "MKCOL",
+];
+
+/**
+ * The routes in a FindMyWay router built and registered as `HttpRouter` builds and registers its own, from the same
+ * `RouterConfig`: a path ending in `/*` also under the path without it. The gate finds a request's route here, so it
+ * checks the identity against the route the router serves, with the params the router reads, for every path the router
+ * normalizes (case, percent-encoding, `;`, trailing and duplicate slashes, parameter length).
+ */
+export const routeFinder = (
+  routes: readonly RouteSpec[],
+  config: Partial<FindMyWay.RouterConfig>,
+): FindMyWay.Router<RouteSpec> => {
+  const router = FindMyWay.make<RouteSpec>(config);
+  for (const route of routes) {
+    router.on(route.method, route.path, route);
+    if (route.path.endsWith("/*")) router.on(route.method, route.path.slice(0, -2) as never, route);
+  }
+  return router;
+};
+
+/** The route `HttpRouter` serves for a request: its method's route, a `GET` route for `HEAD`, or none. */
+export const findRoute = (
+  router: FindMyWay.Router<RouteSpec>,
+  method: string,
+  url: string,
+): FindMyWay.FindResult<RouteSpec> | undefined =>
+  router.find(method, url) ?? (method === "HEAD" ? router.find("GET", url) : undefined);
+
+const gate = (routes: readonly RouteSpec[]) => {
+  let built: { readonly config: unknown; readonly router: FindMyWay.Router<RouteSpec> } | undefined;
+  return HttpRouter.middleware<{ provides: RequestId | CurrentIdentity }>()(
     (inner) =>
       Effect.gen(function* () {
         const serverRequest = yield* HttpServerRequest.HttpServerRequest;
+        const config = yield* HttpRouter.RouterConfig;
+        if (built?.config !== config) built = { config, router: routeFinder(routes, config) };
+        const finder = built.router;
         const request = serverRequest.source as Request;
         const requestId = crypto.randomUUID();
         const respond = (error: ApiError) => Effect.succeed(errorResponse(error, requestId));
         const run = Effect.gen(function* () {
           const url = new URL(request.url);
-          const matches = matchPath(routes, url.pathname);
+          const method = request.method.toUpperCase();
+          // The identity is checked against the route the router serves for this method and path, found the way the
+          // router finds it; another method's route on the path only decides between 401 and 405.
+          const matched = findRoute(finder, method, serverRequest.url);
+          const other =
+            matched === undefined
+              ? METHODS.map((m) => finder.find(m, serverRequest.url)).find((r) => r !== undefined)
+              : undefined;
+          const checked = matched ?? other;
+          const params = Object.fromEntries(
+            Object.entries(checked?.params ?? {}).filter(
+              (entry): entry is [string, string] => entry[1] !== undefined,
+            ),
+          );
           const surface =
-            matches[0]?.route.surface ??
+            checked?.handler.surface ??
             (url.pathname.startsWith("/v1/") || url.pathname === "/v1" ? UNCLAIMED_V1 : undefined);
           const outcome =
             surface === undefined
               ? ({ _tag: "Unidentified" } as const)
-              : yield* surfaceCheck(request, surface, matches[0]?.params ?? {});
+              : yield* surfaceCheck(request, surface, params);
           if (outcome._tag === "LoginRedirect") return redirectResponse(outcome);
-          if (matches.length === 0) return yield* apiError("not_found", "no such route");
-          const method = request.method.toUpperCase();
-          const route = matches.find(
-            (m) => m.route.method === method || (method === "HEAD" && m.route.method === "GET"),
-          )?.route;
+          if (checked === undefined) return yield* apiError("not_found", "no such route");
+          const route = matched?.handler;
           if (route === undefined)
             return yield* apiError("method_not_allowed", `${method} is not served on this path`);
           const limit = route.maxBodyBytes ?? DEFAULT_BODY_LIMIT;
@@ -410,6 +463,7 @@ const gate = (routes: readonly RouteSpec[]) =>
       }) as never,
     { global: true },
   );
+};
 
 // --- Groups and mounting ---------------------------------------------------------------------------------------------
 
