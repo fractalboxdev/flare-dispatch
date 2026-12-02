@@ -335,6 +335,33 @@ export class ExecutorChannel extends MamekoExecutorChannel<ChannelEnv> {
 type PoolEnv = ChannelEnv & PoolControllerEnv;
 
 /**
+ * The infrastructure failure an `exec.result` frame reports, or null for any other frame. The channel requeues such a
+ * result as `infra-retry` and keeps no reason (MAMEKO-ADM-083), so the control plane logs it as the frame arrives.
+ */
+export const infraFailureOf = (
+  message: string | ArrayBuffer,
+): { readonly executionId: unknown; readonly epoch: unknown; readonly reason: string } | null => {
+  if (typeof message !== "string" || !message.includes('"exec.result"')) return null;
+  try {
+    const frame = JSON.parse(message) as {
+      type?: unknown;
+      execution_id?: unknown;
+      epoch?: unknown;
+      outcome?: { status?: unknown; reason?: unknown };
+    };
+    const reason = frame.outcome?.reason;
+    return frame.type === "exec.result" &&
+      frame.outcome?.status !== "success" &&
+      typeof reason === "string" &&
+      reason.startsWith("infra:")
+      ? { executionId: frame.execution_id, epoch: frame.epoch, reason: reason.slice(0, 500) }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * One per pool, addressed by the pool's name (MAMEKO-HOST-061): mameko's `ControlPool`, the pool controller whose
  * `control` pool runs each lease's run program in an object of this namespace with no Container (MAMEKO-EXEC-057),
  * with the same hooks as `ExecutorChannel` and the settings `poolSettings` derives from the profile. Without a launch
@@ -370,6 +397,8 @@ export class PoolController extends MamekoControlPool<PoolEnv> {
   }
 
   override async webSocketMessage(ws: unknown, message: string | ArrayBuffer): Promise<void> {
+    const failure = infraFailureOf(message);
+    if (failure !== null) console.error("lease infrastructure failure", failure);
     if (await this.hooks.beforeFrame(ws, message)) return;
     await super.webSocketMessage(ws, message);
     await this.hooks.afterFrame(ws, message);

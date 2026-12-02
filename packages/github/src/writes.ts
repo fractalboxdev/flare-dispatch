@@ -5,6 +5,7 @@
 import { Clock, Context, Effect, Layer } from "effect";
 import {
   GithubHttpError,
+  GITHUB_USER_AGENT,
   GithubNetworkError,
   observeHeaders,
   restRequest,
@@ -402,6 +403,7 @@ export const githubWritesLayer = (options: WritesOptions) =>
                       authorization: `Bearer ${token}`,
                       "content-type": contentType,
                       "x-github-api-version": "2022-11-28",
+                      "user-agent": GITHUB_USER_AGENT,
                     },
                     body: bytes.slice().buffer,
                   },

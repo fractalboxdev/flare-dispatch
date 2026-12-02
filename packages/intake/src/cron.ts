@@ -68,5 +68,19 @@ export const cronMatches = (cron: CronExpression, at: number): boolean => {
   );
 };
 
+/** The longest gap `cronPeriodMs` scans for a schedule's next firing: 31 days, the longest month. */
+export const CRON_PERIOD_SCAN_MS = 31 * 24 * 60 * 60_000;
+
+/**
+ * The schedule's period at its firing in the minute containing `at` (epoch ms): the time from that minute to the
+ * schedule's next firing, in UTC, or null when the schedule does not fire again within 31 days (FD-INT-074).
+ */
+export const cronPeriodMs = (cron: CronExpression, at: number): number | null => {
+  const from = Math.floor(at / 60_000) * 60_000;
+  for (let t = from + 60_000; t <= from + CRON_PERIOD_SCAN_MS; t += 60_000)
+    if (cronMatches(cron, t)) return t - from;
+  return null;
+};
+
 /** The scheduled minute as ISO 8601 UTC, the form the cron dedup key carries (FD-INT-053). */
 export const minuteIso = (at: number) => new Date(Math.floor(at / 60_000) * 60_000).toISOString();

@@ -15,7 +15,12 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { parseJsonc, placeholderOverlay } from "../../src/index.ts";
-import { operabilityCommand, V2_WORKERS, type WorkerSpec } from "../../src/cli/index.ts";
+import {
+  operabilityCommand,
+  V2_WORKERS,
+  workersOfArgv,
+  type WorkerSpec,
+} from "../../src/cli/index.ts";
 import {
   API,
   COMPOSITION_SECRETS,
@@ -483,5 +488,20 @@ describe("the deploy and drift-check paths", () => {
         .filter((s) => !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(s.uses))
         .map((s) => `${s.file}: ${s.uses}`),
     ).toEqual([]);
+  });
+});
+
+describe("fd deploy --worker", () => {
+  const names = (argv: readonly string[]) => {
+    const picked = workersOfArgv(argv);
+    return "error" in picked ? picked : picked.map((w) => w.worker);
+  };
+
+  it("[FD-OPS-104] selects the named Worker alone, every Worker without the flag, and refuses an unknown name", () => {
+    expect(names(["deploy", "--overlay", "@o.json"])).toEqual(V2_WORKERS.map((w) => w.worker));
+    expect(names(["deploy", "--worker", "control-plane"])).toEqual(["control-plane"]);
+    expect(names(["deploy", "--worker", "nope"])).toEqual({
+      error: "--worker nope: no such Worker; the Workers are control-plane, docs",
+    });
   });
 });
