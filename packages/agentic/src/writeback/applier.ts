@@ -8,6 +8,7 @@ import { stagedWriteGate } from "../staged-write/gate.ts";
 import {
   BRANCH_PREFIX,
   DEFAULT_MAX_BYTES,
+  DEVICE_SIGNED_LABEL,
   Manifest,
   refusalReason,
   type GateVerdict,
@@ -84,13 +85,19 @@ export class WritebackRecords extends Context.Service<
     readonly issuedCredentials: (
       executionId: string,
     ) => Effect.Effect<readonly string[], StagedWriteReadFailed>;
+    /** The run of the execution, from the control plane's executions row; null for an execution with no row. */
+    readonly runOf: (executionId: string) => Effect.Effect<string | null, StagedWriteReadFailed>;
   }
 >()("@fractalboxdev/flare-dispatch-agentic/WritebackRecords") {}
 
-/** The catalogue's view a writeback needs: the run's `writeback` block and whether it declares a model call site. */
+/**
+ * The catalogue's view a writeback needs: the run's `writeback` block, whether it declares a model call site, and the
+ * labels its pull requests may carry.
+ */
 export interface WritebackDeclaration {
   readonly writeback: WritebackSpec;
   readonly declaresModel: boolean;
+  readonly labels: readonly string[];
 }
 
 export interface ApplierConfig {
@@ -131,6 +138,41 @@ const humanCommits = (repo: Repo, base: string, head: string, appLogin: string) 
     const git = yield* GitData;
     const commits = yield* git.commitsSince(repo, base, head);
     return commits.some((c) => c.authorLogin !== appLogin);
+  });
+
+/**
+ * Whether the manifest's branch is the recipe's declared branch, or that branch with a `-<suffix>` of one path segment,
+ * as a recipe that keeps one pull request per item names it (FD-GH-105).
+ */
+export const branchDeclared = (branch: string, declared: string): boolean => {
+  if (branch === declared) return true;
+  const suffix = branch.startsWith(`${declared}-`) ? branch.slice(declared.length + 1) : "";
+  return suffix !== "" && !suffix.includes("/");
+};
+
+/**
+ * Whether every label is one the recipe declares, or `device-signed` on a draft, the mark the writeback gate requires
+ * of a device's local writeback (FD-GH-105, FD-LOCAL-087).
+ */
+export const labelsDeclared = (pr: Manifest["pr"], declared: readonly string[]): boolean =>
+  pr.labels.every((l) => declared.includes(l) || (l === DEVICE_SIGNED_LABEL && pr.draft));
+
+/**
+ * The refusal of a base the recipe did not name, or none: the base branch must be the recipe's declared base branch or
+ * the repository's default branch, must exist, and must reach the base commit, which GitHub's compare of the commit
+ * against the branch head answers `identical` or `behind` (FD-GH-105).
+ */
+const baseRefusal = (repo: Repo, manifest: Manifest, declared: string, defaultBranch: string) =>
+  Effect.gen(function* () {
+    const git = yield* GitData;
+    if (manifest.baseBranch !== declared && manifest.baseBranch !== defaultBranch)
+      return "writeback: base-invalid";
+    const head = yield* git.refSha(repo, manifest.baseBranch);
+    if (head === null) return "writeback: base-invalid";
+    const status = yield* git.compareStatus(repo, head, manifest.baseCommit);
+    return status === "identical" || status === "behind"
+      ? null
+      : "writeback: base-commit-unreachable";
   });
 
 /** A write is model-authored when the recipe declares a model call site or the records hold a model call. */
@@ -199,9 +241,10 @@ export const gateStagedWrite = (input: {
   });
 
 /**
- * `apply` on a `pr.propose` row: decode, gate, then blobs, tree and commit on the base commit, the branch ref, and the
- * pull request reused or opened (FD-AGT-016, FD-AGT-018, FD-AGT-035, FD-GH-082 to FD-GH-084). A model-authored
- * pull request's title and body pass through `sanitizeModelText` first (FD-AGT-041).
+ * `apply` on a `pr.propose` row: decode, gate, the recipe's branch and labels, the base, then blobs, tree and commit on
+ * the base commit, the branch ref, and the pull request reused or opened (FD-AGT-016, FD-AGT-018, FD-AGT-035, FD-GH-082
+ * to FD-GH-084, FD-GH-105). A model-authored pull request's title and body pass through `sanitizeModelText` first
+ * (FD-AGT-041).
  */
 export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
   Effect.gen(function* () {
@@ -227,6 +270,11 @@ export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
     });
     if (verdict._tag === "reject")
       return { _tag: "refused", reason: refusalReason(verdict.reasons) } satisfies ApplyAnswer;
+    // The job sandbox wrote the manifest: the branch and labels it names stand only where the recipe declares them.
+    if (!branchDeclared(manifest.branch, declaration.writeback.branch))
+      return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+    if (!labelsDeclared(manifest.pr, declaration.labels))
+      return { _tag: "refused", reason: "writeback: label-not-declared" } satisfies ApplyAnswer;
 
     const defaultBranch = yield* git.defaultBranch(repo);
     if (
@@ -235,6 +283,13 @@ export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
       (yield* git.branchProtected(repo, manifest.branch))
     )
       return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+    const base = yield* baseRefusal(
+      repo,
+      manifest,
+      declaration.writeback.baseBranch,
+      defaultBranch,
+    );
+    if (base !== null) return { _tag: "refused", reason: base } satisfies ApplyAnswer;
 
     const existing = yield* git.refSha(repo, manifest.branch);
     if (
@@ -318,7 +373,8 @@ export const lookupPrPropose = (row: IntentRow) =>
 export const PrClosePayload = Schema.Struct({
   repo: RepoRef,
   branch: Schema.String,
-  base: Schema.String,
+  /** Not read: the applier takes the base from the pull request it closes. */
+  base: Schema.optionalKey(Schema.String),
   /** The pull request to close; when the branch's open pull request is another one, it stays open. */
   pull: Schema.optionalKey(Schema.Number),
 });
@@ -326,34 +382,57 @@ export const PrClosePayload = Schema.Struct({
 const decodeClose = Schema.decodeUnknownExit(PrClosePayload);
 
 /**
- * `apply` on a `pr.close` row: closes the open pull request only when its head branch is under `flare-dispatch/` and
- * carries no commit whose author is not the App (FD-GH-087). A row that names a pull request closes that one alone: a
- * branch with no open pull request, or whose open one is another, is left as it is.
+ * `apply` on a `pr.close` row: closes the open pull request only when its head branch is the row's recipe's declared
+ * branch, or that branch with one `-<suffix>` segment, under `flare-dispatch/`, and carries no commit since the pull
+ * request's own base whose author is not the App (FD-GH-087, FD-GH-107). The run comes from the control plane's
+ * executions row and the repository from the row's scope, never from the payload. A row that names a pull request
+ * closes that one alone: a branch with no open pull request, or whose open one is another, is left as it is.
  */
-export const applyPrClose = (config: Pick<ApplierConfig, "appLogin">) => (row: IntentRow) =>
-  Effect.gen(function* () {
-    const decoded = decodeClose(row.payload);
-    if (Exit.isFailure(decoded))
-      return { _tag: "refused", reason: "writeback: payload-invalid" } satisfies ApplyAnswer;
-    const { repo: r, branch, base, pull: named } = decoded.value;
-    const repo: Repo = { scopeId: row.scopeId, owner: r.owner, name: r.name };
-    const git = yield* GitData;
-    if (!branch.startsWith(BRANCH_PREFIX))
-      return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
-    const pull = yield* git.openPull(repo, branch);
-    if (pull === null || (named !== undefined && pull.number !== named))
-      return { _tag: "applied", externalRef: `closed:${branch}` } satisfies ApplyAnswer;
-    const head = yield* git.refSha(repo, branch);
-    const baseSha = yield* git.refSha(repo, base);
-    if (
-      head !== null &&
-      baseSha !== null &&
-      (yield* humanCommits(repo, baseSha, head, config.appLogin))
-    )
-      return { _tag: "refused", reason: "writeback: human-commits-present" } satisfies ApplyAnswer;
-    yield* git.closePull(repo, pull.number);
-    return { _tag: "applied", externalRef: pull.url } satisfies ApplyAnswer;
-  }).pipe(Effect.catchTag("GitDataError", (e) => Effect.succeed(fromGitError(e))));
+export const applyPrClose =
+  (config: Pick<ApplierConfig, "appLogin" | "writebackFor">) => (row: IntentRow) =>
+    Effect.gen(function* () {
+      const decoded = decodeClose(row.payload);
+      if (Exit.isFailure(decoded))
+        return { _tag: "refused", reason: "writeback: payload-invalid" } satisfies ApplyAnswer;
+      const { repo: r, branch, pull: named } = decoded.value;
+      // The run wrote the payload; the row's scope, which the control plane set, names the repository it may close in.
+      if (`${r.owner}/${r.name}`.toLowerCase() !== row.scopeId.toLowerCase())
+        return { _tag: "refused", reason: "writeback: repo-invalid" } satisfies ApplyAnswer;
+      const repo: Repo = { scopeId: row.scopeId, owner: r.owner, name: r.name };
+      const git = yield* GitData;
+      if (!branch.startsWith(BRANCH_PREFIX))
+        return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+      const records = yield* WritebackRecords;
+      const run = row.executionId === null ? null : yield* records.runOf(row.executionId);
+      const declaration = run === null ? undefined : config.writebackFor(run);
+      if (declaration === undefined)
+        return { _tag: "refused", reason: "writeback: no-writeback-block" } satisfies ApplyAnswer;
+      if (!branchDeclared(branch, declaration.writeback.branch))
+        return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+      const pull = yield* git.openPull(repo, branch);
+      if (pull === null || (named !== undefined && pull.number !== named))
+        return { _tag: "applied", externalRef: `closed:${branch}` } satisfies ApplyAnswer;
+      const head = yield* git.refSha(repo, branch);
+      const baseSha = yield* git.refSha(repo, pull.base);
+      if (baseSha === null)
+        return { _tag: "refused", reason: "writeback: base-invalid" } satisfies ApplyAnswer;
+      if (head !== null && (yield* humanCommits(repo, baseSha, head, config.appLogin)))
+        return {
+          _tag: "refused",
+          reason: "writeback: human-commits-present",
+        } satisfies ApplyAnswer;
+      yield* git.closePull(repo, pull.number);
+      return { _tag: "applied", externalRef: pull.url } satisfies ApplyAnswer;
+    }).pipe(
+      Effect.catchTags({
+        GitDataError: (e) => Effect.succeed(fromGitError(e)),
+        StagedWriteReadFailed: (e) =>
+          Effect.succeed({
+            _tag: "retryable",
+            reason: `writeback: read ${e.source}`,
+          } satisfies ApplyAnswer),
+      }),
+    );
 
 /** A refusal's reasons as the execution's dashboard page lists them (FD-AGT-018, FD-AGT-038). */
 export const refusalView = (

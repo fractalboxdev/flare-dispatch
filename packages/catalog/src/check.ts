@@ -2,7 +2,7 @@
 // (FD-GATE-019 to FD-GATE-021).
 import { Effect } from "effect";
 import type { GateExec } from "./command.ts";
-import { checkedOutWorkspace, runStep, uploadLog } from "./job.ts";
+import { JOB_WORKSPACE_FAILURES, jobWorkspace, runStep, uploadLog } from "./job.ts";
 import { isKey, pullRequestSkip, timeoutProblem } from "./manifest.ts";
 import type { GateArtifacts } from "./ports.ts";
 import { isSuccess, Outcome } from "./reasons.ts";
@@ -27,7 +27,7 @@ export const runCheck = (
     if (early !== undefined) return early;
     return yield* Effect.scoped(
       Effect.gen(function* () {
-        const dir = yield* checkedOutWorkspace(input);
+        const dir = yield* jobWorkspace(input);
         for (const step of input.steps) {
           const ran = yield* runStep({
             ctx: input,
@@ -42,8 +42,4 @@ export const runCheck = (
         return Outcome.success();
       }),
     );
-  }).pipe(
-    Effect.catchTag("CheckoutFailed", () =>
-      Effect.succeed(Outcome.failure("infra: CheckoutFailed")),
-    ),
-  );
+  }).pipe(Effect.catchTags(JOB_WORKSPACE_FAILURES));
