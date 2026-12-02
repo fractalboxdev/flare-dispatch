@@ -7,6 +7,7 @@ import {
   StagedWriteReadFailed,
   SuppressionLedger,
   suppressionLedgerD1,
+  TRIAGE_LABELS,
   WritebackRecords,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import { lookupRun } from "@fractalboxdev/flare-dispatch-catalog";
@@ -42,6 +43,7 @@ import { leaseCacheAt } from "../src/cache-execution.ts";
 import { isolateServices, type IsolateServices } from "../src/composition.ts";
 import type { ControlPlaneEnv } from "../src/config.ts";
 import { signControlPlaneReadToken } from "../src/control-plane-read.ts";
+import { executionRunOf } from "../src/github.ts";
 import { envOf } from "./conclude.test-support.ts";
 
 const row = (kind: string, payload: unknown): IntentRow =>
@@ -87,6 +89,7 @@ const unreadRecords = Layer.succeed(WritebackRecords, {
   modelCalls: () => Effect.fail(new StagedWriteReadFailed({ source: "gateway", detail: "unread" })),
   issuedCredentials: () =>
     Effect.fail(new StagedWriteReadFailed({ source: "credentials", detail: "unread" })),
+  runOf: () => Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "unread" })),
 });
 
 const applierWith = (seen: string[]) =>
@@ -533,5 +536,24 @@ describe("the control plane's local-store migration", () => {
       }).pipe(Effect.provide(suppressionLedgerD1(db))),
     );
     expect(entry).toBeNull();
+  });
+});
+
+describe("the side-output applier's execution run read", () => {
+  it("[FD-GH-106] answers an execution's run from mameko's executions row with the labels the recipe declares, and null for none", async () => {
+    const db = await migratedD1();
+    await db
+      .prepare(
+        `insert into mameko_executions (id, scope_id, run, class, status, enqueued_at)
+         values ('e-triage', 'acme/app', 'triage-issues', 'batch', 'running', 0)`,
+      )
+      .run();
+    const runOf = executionRunOf(db);
+    expect(await Effect.runPromise(runOf("e-triage"))).toEqual({
+      run: "triage-issues",
+      labels: Object.values(TRIAGE_LABELS),
+      closesDuplicates: true,
+    });
+    expect(await Effect.runPromise(runOf("e-none"))).toBeNull();
   });
 });

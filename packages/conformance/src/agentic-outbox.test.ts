@@ -239,7 +239,8 @@ const memoryGithub = () => {
   const git = Layer.succeed(GitData, {
     defaultBranch: () => Effect.succeed("main"),
     branchProtected: (_r, branch) => Effect.succeed(branch === "main"),
-    refSha: () => Effect.succeed(null),
+    refSha: (_r, branch) => Effect.succeed(branch === "main" ? MANIFEST.baseCommit : null),
+    compareStatus: () => Effect.succeed("identical" as const),
     commitsSince: () => Effect.succeed([]),
     commit: (_r, sha) =>
       Effect.succeed({ sha, message: "base", authorLogin: APP_LOGIN, tree: `tree-${sha}` }),
@@ -252,7 +253,7 @@ const memoryGithub = () => {
     openPull: (_r, head) =>
       Effect.succeed(
         head === SPEC_DRIFT_BRANCH
-          ? { number: 5, url: `https://github.com/${REPO}/pull/5`, head }
+          ? { number: 5, url: `https://github.com/${REPO}/pull/5`, head, base: "main" }
           : null,
       ),
     createPull: write("createPull", {
@@ -426,9 +427,10 @@ describe("an agentic result's repository writes on the composed control plane", 
     );
     for (const w of byActuator)
       expect(w.via).toBe(`actuator:${profile.intent_kinds[w.kind]!.actuator}`);
-    expect(github.writes.filter((w) => w.via.startsWith("git:")).map((w) => w.via)).toContain(
-      "git:closePull",
-    );
+    // pr.close reached the agentic applier, which takes the run from the executions row: a `check` run declares no
+    // writeback branch, so the row ends refused and closes nothing (FD-GH-107).
+    expect(after.find((r) => r.kind === "pr.close")?.state).toBe("refused");
+    expect(github.writes.map((w) => w.via)).not.toContain("git:closePull");
     expect(githubRequests).toEqual([]);
   }, 120_000);
 });

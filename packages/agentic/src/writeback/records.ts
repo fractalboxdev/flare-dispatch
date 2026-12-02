@@ -160,4 +160,14 @@ export const writebackRecordsLayer = (
     blobs: readBlobs(config),
     modelCalls: readModelCalls(config.db),
     issuedCredentials: config.issuedCredentials,
+    runOf: (executionId) =>
+      Effect.map(
+        rows<{ run: string }>(
+          config.db,
+          "executions",
+          "select run from mameko_executions where id = ?",
+          executionId,
+        ),
+        ([row]) => row?.run ?? null,
+      ),
   });
