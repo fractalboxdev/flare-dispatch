@@ -156,7 +156,7 @@ export class StackApprovals extends Context.Service<
   }
 >()("@fractalboxdev/flare-dispatch-catalog/StackApprovals") {}
 
-/** The durable wait between polls: `DurableClock.sleep` in the workflow body (MAMEKO-RUN-037). */
+/** The durable wait between polls: `DurableClock.sleep` in the workflow body (MAMEKO-ENG-067). */
 export class Pause extends Context.Service<
   Pause,
   { readonly sleep: (name: string, millis: number) => Effect.Effect<void> }

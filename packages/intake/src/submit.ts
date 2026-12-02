@@ -82,7 +82,7 @@ export interface Submission extends Omit<KeyedRequest, "run"> {
   readonly applyCooldown: boolean;
   /**
    * The schedule a `cron` submission answers: the schedule's period and the scheduled minute, from which admission
-   * times a `batch` run's staleness (FD-INT-074, MAMEKO-ADM-057). Null for any other trigger, and for a schedule that
+   * times a `batch` run's staleness (FD-INT-074, MAMEKO-ADM-058). Null for any other trigger, and for a schedule that
    * does not fire again within 31 days.
    */
   readonly schedule: { readonly periodMs: number; readonly instantMs: number } | null;
@@ -150,9 +150,9 @@ export interface Admitted {
   readonly className: string;
   readonly duplicate: boolean;
   /**
-   * Admission concluded the execution at once: its reason (`capacity: queue full`, MAMEKO-ADM-042), `expired` or
-   * `deferred` for a class whose terminal outcome is that and which concludes with no reason (MAMEKO-ADM-042,
-   * MAMEKO-ADM-044), or the reason of a `cancelled` conclusion (MAMEKO-ADM-065). Null when admission did not conclude it.
+   * Admission concluded the execution at once: its reason (`capacity: queue full`, MAMEKO-ADM-043), `expired` or
+   * `deferred` for a class whose terminal outcome is that and which concludes with no reason (MAMEKO-ADM-043,
+   * MAMEKO-ADM-045), or the reason of a `cancelled` conclusion (MAMEKO-ADM-066). Null when admission did not conclude it.
    */
   readonly concluded: string | null;
   readonly notBefore: number | null;
@@ -253,7 +253,7 @@ const SOURCE_DEFECTS: Readonly<Record<NonNullable<ReturnType<typeof sourceDefect
   "source.base": "is not a full commit id",
 };
 
-/** Records a request rejected before admission (MAMEKO-ADM-093). */
+/** Records a request rejected before admission (MAMEKO-ADM-094). */
 export const shed = (repo: string, run: string | null, reason: string) =>
   ShedRecorder.use((s) => s.record({ scopeId: repo, run, reason, estimatedCost: null }));
 
@@ -301,7 +301,7 @@ const placementRequest = (
   };
 };
 
-/** The facts and constraint parameters admission's placement binding answers for the request (MAMEKO-ADM-091). */
+/** The facts and constraint parameters admission's placement binding answers for the request (MAMEKO-ADM-092). */
 export const admissionPlacement = (
   profile: Profile,
   s: Submission,
@@ -485,7 +485,7 @@ export const submit = (
     };
     // mameko's `admit` writes the execution, dedup key and placement rows under this id in one transaction, with the
     // eligible kinds, the constraints, the isolation and the deadline it derives from the class and these facts
-    // (MAMEKO-ADM-023, MAMEKO-ADM-107, MAMEKO-LEASE-084).
+    // (MAMEKO-ADM-023, MAMEKO-ADM-108, MAMEKO-LEASE-086).
     const admitInput: IntakeAdmitInput = {
       executionId: id,
       scopeId: s.repo,
@@ -516,7 +516,7 @@ export const submit = (
       // A `release` execution's infrastructure retries are its run's declared `retries` (FD-PROF-009).
       runRetries: s.run.retries,
       ...(s.opsRun === true ? { opsRun: true } : {}),
-      // A run only the `control` pool serves is pinned to it and requires no job sandbox (MAMEKO-LEASE-101).
+      // A run only the `control` pool serves is pinned to it and requires no job sandbox (MAMEKO-LEASE-107).
       ...(s.run.pool === undefined ? {} : { pool: s.run.pool, sandbox: false }),
     };
 

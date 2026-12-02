@@ -2,7 +2,7 @@
 // over the control plane's D1 database: mameko's executor registry for the device key, the placement row and lease
 // records for the lease, `fd_local_registrations` for a registration, `lease_nonces` for a lease's nonce and
 // `consumed_nonces` for each nonce an accepted statement consumed. The composition binds the check over them as the
-// `result-acceptance-check` port (MAMEKO-LEASE-093).
+// `result-acceptance-check` port (MAMEKO-LEASE-095).
 import { LOCAL_STORE_MIGRATIONS } from "@fractalboxdev/flare-dispatch-agentic";
 import {
   type DeviceKeyRecord,
@@ -99,7 +99,7 @@ interface ExecutorRow {
 /**
  * `StatementRecords` over D1. A device key is the registry row of a device executor whose `device_public_key` has the
  * RFC 7638 thumbprint a signature's `keyid` names, revoked or not, with the code hash and attestation time recorded
- * at registration (MAMEKO-LEASE-092). An execution's lease at an epoch is its placement row while leased or accepted
+ * at registration (MAMEKO-LEASE-094). An execution's lease at an epoch is its placement row while leased or accepted
  * at that epoch, or the lease record mameko keeps once the lease ended; a registration is the `fd_local_registrations`
  * row at its capacity-lease epoch. The current epoch is the placement's epoch once the execution was leased, which a
  * reclaim advances, else the registration's. The metering records check 12 compares against are not kept yet, so

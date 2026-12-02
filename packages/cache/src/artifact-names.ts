@@ -3,7 +3,7 @@
 
 /**
  * An artifact name is one key segment of `artifact/<execution_id>/<epoch>/<name>`: 1 to 128 letters, digits, `.`, `_`
- * and `-`, not starting with `.` (FD-CACHE-070, MAMEKO-PROTO-061).
+ * and `-`, not starting with `.` (FD-CACHE-070, MAMEKO-PROTO-067).
  */
 export const ARTIFACT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
 

@@ -5,11 +5,11 @@
 //   expiring at its `deadline_at`, under the `MODEL_LEASE_SECRET` Worker secret (`lease-token.ts`). It checks the token
 //   before it reads the body (MAMEKO-MDL-041), and a token for an epoch that is not the execution's current one, for
 //   an execution that has ended, or for a lease whose credentials were revoked is `lease_stale` (MAMEKO-MDL-040,
-//   MAMEKO-ISO-054). A lease's end revokes its token at once (MAMEKO-ISO-053, MAMEKO-HOST-052).
+//   MAMEKO-ISO-068). A lease's end revokes its token at once (MAMEKO-ISO-067, MAMEKO-HOST-052).
 // - The token is minted into the lease's `credentials` under the grant name `model-gateway`, the credential the egress
 //   proxy attaches to a request to this route (FD-AGT-010); the run's input holds none. A Container pool's controller
 //   mints it for each launch as the `model-gateway` grant's credential, which the Container's outbound handler sends as
-//   the request's `authorization` (MAMEKO-ISO-052, MAMEKO-HOST-050).
+//   the request's `authorization` (MAMEKO-ISO-066, MAMEKO-HOST-050).
 // - A call routes by the repository's confidentiality mode: a scope that is not `non-confidential` reaches no hosted
 //   model (MAMEKO-MDL-008), so the call is `model_route_refused`. A hosted call goes to the first entry of the provider
 //   registry that serves its tier on a route kind this deploy holds: `workers-ai` through the `AI` binding, and

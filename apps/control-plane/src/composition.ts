@@ -156,8 +156,8 @@ export const startExecutionOf =
 
 /**
  * The cancel of an execution a supersession, a group cancel or a per-execution cancel recorded `cancelled`: its
- * `ExecutionEngine` records the cancel, which ends its wait for a lease or a result (MAMEKO-ADM-064), and a leased
- * execution's executor gets `exec.cancel` over its channel (MAMEKO-ADM-068).
+ * `ExecutionEngine` records the cancel, which ends its wait for a lease or a result (MAMEKO-ADM-065), and a leased
+ * execution's executor gets `exec.cancel` over its channel (MAMEKO-ADM-069).
  */
 export const cancelExecutionOf =
   (env: Pick<ControlPlaneEnv, "DB" | "EXECUTION" | "CHANNEL">) =>
@@ -324,7 +324,7 @@ export const presignerLayer = (env: ControlPlaneEnv) => {
 
 /**
  * The isolate's services: intake's and the GitHub services, the presigner, and the result-acceptance check over the
- * D1 statement records, which raises its quarantine alarm through the services' alarm port (MAMEKO-LEASE-093).
+ * D1 statement records, which raises its quarantine alarm through the services' alarm port (MAMEKO-LEASE-095).
  */
 const isolateLayer = (env: ControlPlaneEnv) =>
   Layer.merge(

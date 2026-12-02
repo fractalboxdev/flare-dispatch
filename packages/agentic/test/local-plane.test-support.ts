@@ -62,7 +62,7 @@ export interface PlaneEffect {
   readonly key: string;
 }
 
-/** A registration payload with the provenance fields `local.register` carries (MAMEKO-LOCAL-070). */
+/** A registration payload with the provenance fields `local.register` carries (MAMEKO-LOCAL-072). */
 export const registrationPayload = (
   reuseKey: string,
   wants: { readonly reuse: boolean; readonly writeback: boolean },
@@ -206,7 +206,7 @@ export const localPlane = async (opts: { readonly rate?: number } = {}) => {
 
   /**
    * `local.register` under the lease: mameko answers `lease_stale` for a lease that is not current and asks the
-   * registration port otherwise (MAMEKO-PROTO-090).
+   * registration port otherwise (MAMEKO-PROTO-097).
    */
   const register = async (
     leaseCurrent: boolean,
@@ -271,7 +271,7 @@ export const localPlane = async (opts: { readonly rate?: number } = {}) => {
   /**
    * The control plane receives one `local.writeback`: the `WritebackGate` port decides it, mameko's `onLocalWriteback`
    * answers the gate's decision for the request's intents, and mameko inserts the accepted intents as outbox rows of
-   * the execution (MAMEKO-PROTO-091).
+   * the execution (MAMEKO-PROTO-098).
    */
   const receive = async (request: WritebackRequest): Promise<WritebackAck> => {
     const accepted = await Effect.runPromise(
