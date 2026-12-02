@@ -11,6 +11,21 @@ const sorted = (xs: readonly string[]) => [...xs].sort();
 const byName = <T extends { name: string }>(xs: readonly T[]) =>
   [...xs].sort((a, b) => a.name.localeCompare(b.name));
 
+/**
+ * A JSON value with every object's keys in sorted order. A JSON var is compared by value: the Cloudflare API answers it
+ * with its keys sorted, whatever order the rendered configuration wrote them in.
+ */
+export const canonicalJson = (v: unknown): string =>
+  JSON.stringify(v, (_key, value: unknown) =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : value,
+  );
+
 /** The name of the Container application wrangler creates for a Worker's Container class. */
 export const containerApplicationName = (worker: string, className: string): string =>
   `${worker}-${className.toLowerCase()}`;
@@ -34,9 +49,12 @@ export const settingsFromConfig = (
   for (const s of arr(config["services"])) add(s["binding"], "service", s["service"]);
   const dobs = (config["durable_objects"] as { bindings?: unknown } | undefined)?.bindings;
   for (const b of arr(dobs)) add(b["name"], "durable_object_namespace", b["class_name"]);
+  // A Workers AI or Browser Rendering binding is a name alone, as the Cloudflare API reports it.
+  for (const type of ["ai", "browser"] as const)
+    add((config[type] as { binding?: unknown } | undefined)?.binding, type, undefined);
   const rawVars = (config["vars"] ?? {}) as Record<string, unknown>;
   const vars = Object.fromEntries(
-    Object.entries(rawVars).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]),
+    Object.entries(rawVars).map(([k, v]) => [k, typeof v === "string" ? v : canonicalJson(v)]),
   );
   const triggers = config["triggers"] as { crons?: unknown } | undefined;
   return {
@@ -103,7 +121,7 @@ export const settingsFromApi = (api: ApiWorker): DeployedSettings => {
     const type = str(b["type"]);
     if (name === undefined || type === undefined) continue;
     if (type === "plain_text") vars[name] = str(b["text"]) ?? "";
-    else if (type === "json") vars[name] = JSON.stringify(b["json"]);
+    else if (type === "json") vars[name] = canonicalJson(b["json"]);
     else if (type === "secret_text") secrets.push(name);
     else {
       const key = API_TARGET[type];
@@ -121,6 +139,27 @@ export const settingsFromApi = (api: ApiWorker): DeployedSettings => {
     compatibility_flags: sorted(api.settings.compatibility_flags ?? []),
     containers: [...api.containers].sort((a, b) => a.class_name.localeCompare(b.class_name)),
   };
+};
+
+/** One rollout of a Container application, as `GET .../containers/applications/{id}/rollouts` lists it. */
+export interface ApiRollout {
+  readonly created_at?: string;
+  readonly target_configuration?: { readonly image?: string };
+}
+
+/**
+ * The image a Container class runs as a deploy left it: the image its newest rollout targets, or the application's
+ * configured image when it has no rollout. The configured image changes only when a rollout completes, so read alone it
+ * names the previous deploy's image for as long as the rollout runs, and a record written then mismatches the next
+ * deploy's drift check.
+ */
+export const rolloutImage = (configured: string, rollouts: readonly ApiRollout[]): string => {
+  const newest = [...rollouts]
+    .filter((r) => r.created_at !== undefined && r.target_configuration?.image !== undefined)
+    .sort((a, b) =>
+      a.created_at! < b.created_at! ? 1 : a.created_at! > b.created_at! ? -1 : 0,
+    )[0];
+  return newest?.target_configuration?.image ?? configured;
 };
 
 /** The Durable Object migration tags a configuration declares, in order. */

@@ -390,6 +390,11 @@ export const world = (opts: { readonly access?: "committed" | "none" } = {}) => 
           name: b["name"],
           class_name: b["class_name"],
         })),
+        // The API reports a Workers AI or Browser Rendering binding by name.
+        ...(["ai", "browser"] as const).flatMap((type) => {
+          const binding = (config[type] as { binding?: unknown } | undefined)?.binding;
+          return typeof binding === "string" ? [{ type, name: binding }] : [];
+        }),
         ...vars,
       ],
       compatibility_date: (config["compatibility_date"] as string | undefined) ?? "",
