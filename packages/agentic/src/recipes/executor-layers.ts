@@ -3,7 +3,9 @@
 // APIs, so only the executor entry exports them.
 import { spawn } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { validArtifactName } from "@fractalboxdev/flare-dispatch-cache/artifact-names";
 import { Intents } from "@fractalboxdev/mameko-run";
 import { Effect, Layer, Match, Schema } from "effect";
@@ -104,22 +106,86 @@ export const sandboxEnv = (
   return { ...env, ...extra };
 };
 
+const commandResult = ({ exitCode, stdout, stderr }: CommandResult): CommandResult => ({
+  exitCode,
+  stdout,
+  stderr,
+});
+
+const shellRun =
+  (checkout: string, env?: NodeJS.ProcessEnv): Shell["Service"]["run"] =>
+  (command, options) =>
+    Effect.map(
+      runProcess("sh", ["-c", command], {
+        cwd: options?.cwd ?? checkout,
+        timeoutMs: options?.timeoutMs ?? 600_000,
+        ...(env === undefined ? {} : { env }),
+      }),
+      commandResult,
+    );
+
 /**
  * `Shell` in the checkout through `sh -c`, 10 min per command unless the call names another timeout. A command
  * inherits the runner's environment unless `env` is given.
  */
 export const shellLayer = (checkout: string, env?: NodeJS.ProcessEnv): Layer.Layer<Shell> =>
-  Layer.succeed(Shell, {
-    run: (command, options) =>
-      Effect.map(
-        runProcess("sh", ["-c", command], {
-          cwd: options?.cwd ?? checkout,
-          timeoutMs: options?.timeoutMs ?? 600_000,
-          ...(env === undefined ? {} : { env }),
-        }),
-        ({ exitCode, stdout, stderr }): CommandResult => ({ exitCode, stdout, stderr }),
-      ),
-  });
+  Layer.succeed(Shell, { run: shellRun(checkout, env) });
+
+/** The review lint's installed linter: oxlint's launcher, which Node runs, and the configuration file it runs with. */
+export interface ReviewLintTool {
+  /** oxlint's `bin/oxlint`. */
+  readonly executable: string;
+  /** The configuration the executor ships; the checkout's own configuration files are never read. */
+  readonly config: string;
+}
+
+/**
+ * The review lint this package installs: the oxlint its manifest pins at an exact version, which the lockfile
+ * resolves with its integrity, and `review-lint.json` beside this module. Local mode lints with it, and the gate image
+ * installs the same package and configuration (FD-AGT-111).
+ */
+export const installedReviewLint = (): ReviewLintTool => ({
+  executable: join(
+    dirname(createRequire(import.meta.url).resolve("oxlint/package.json")),
+    "bin",
+    "oxlint",
+  ),
+  config: join(dirname(fileURLToPath(import.meta.url)), "review-lint.json"),
+});
+
+/** The variables the review lint inherits: the locale and the temporary directories. */
+const REVIEW_LINT_ENV_KEYS = ["LANG", "LC_ALL", "SystemRoot", "WINDIR", "TMPDIR", "TMP", "TEMP"];
+
+/**
+ * One review lint over `paths` in the checkout: Node runs `tool.executable` with `tool.config` alone. `--config`
+ * replaces the checkout's root configuration file and `--disable-nested-config` its nested ones, so no configuration
+ * file in the checkout is read and none of its `jsPlugins` loads; `--no-ignore` keeps the checkout's ignore files from
+ * hiding a changed path. The process inherits only the locale and temporary-directory variables of `base`, so no
+ * `NODE_OPTIONS` or `PATH` of the runner reaches it (FD-AGT-111).
+ */
+export const reviewLintCommand = (
+  tool: ReviewLintTool,
+  paths: readonly string[],
+  base: NodeJS.ProcessEnv,
+) => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of REVIEW_LINT_ENV_KEYS) if (base[key] !== undefined) env[key] = base[key];
+  return {
+    command: process.execPath,
+    args: [
+      tool.executable,
+      "--config",
+      tool.config,
+      "--disable-nested-config",
+      "--no-ignore",
+      "--format=unix",
+      "--",
+      ...paths,
+    ],
+    env,
+    timeoutMs: 600_000,
+  };
+};
 
 const walk = async (root: string, dir: string): Promise<string[]> => {
   const out: string[] = [];
@@ -248,6 +314,8 @@ export interface CloudAgenticConfig {
   readonly stagingDir: string;
   /** The coding-agent command of the edit loop. */
   readonly editLoop: readonly [string, ...string[]];
+  /** The image's review lint, which `pr-review` grounds its review in (FD-AGT-111). */
+  readonly reviewLint: ReviewLintTool;
   /** The edit loop's timeout; 30 min when absent. */
   readonly editLoopTimeoutMs?: number;
   /** The model route's URL; the egress proxy attaches the per-lease token to a request to it (FD-AGT-010). */
@@ -285,8 +353,8 @@ export type CloudAgenticServices =
 /**
  * The agentic recipes' services on the cloud executor. The model client sends no credential and reaches the model
  * route through the egress proxy, which alone holds the per-lease token; the shell and the edit loop start with the
- * sandbox environment, so no runner variable reaches them (FD-AGT-010). The shell has no review lint, so `pr-review`
- * reviews without lint grounding and runs no linter the checkout resolves (FD-AGT-111). Artifacts go to the
+ * sandbox environment, so no runner variable reaches them (FD-AGT-010). The shell's review lint is `config.reviewLint`,
+ * run as local mode runs it, so nothing in the checkout chooses what lints a diff (FD-AGT-111). Artifacts go to the
  * execution's artifact store (FD-AGT-059). `ExecutionsRead` reads the control plane's executions and log routes, so the job holds no binding of the
  * executions table or the log store (FD-AGT-071). `IssuesRead` is `config.issuesRead` where set, else GitHub's issue
  * list through the egress proxy, and `PullRequestsRead` reads GitHub's open pull requests through it. The suppression ledger is the read the runner entry supplies.
@@ -302,7 +370,24 @@ export const cloudAgenticLayers = (
       fetch: config.fetch,
       forbidden: config.credentials,
     }),
-    shellLayer(config.checkout, env),
+    Layer.succeed(Shell, {
+      run: shellRun(config.checkout, env),
+      lint: (paths) => {
+        const lint = reviewLintCommand(config.reviewLint, paths, config.env);
+        return runProcess(lint.command, lint.args, {
+          cwd: config.checkout,
+          timeoutMs: lint.timeoutMs,
+          env: lint.env,
+        }).pipe(
+          Effect.tap((r) =>
+            r.started
+              ? Effect.void
+              : Effect.logWarning("the review lint did not start", { detail: r.stderr }),
+          ),
+          Effect.map(commandResult),
+        );
+      },
+    }),
     checkoutLayer(config.checkout),
     editLoopLayer(config.checkout, config.editLoop, config.editLoopTimeoutMs, env),
     stagedWritesLayer(config.checkout, config.baseCommit, config.stagingDir, config.artifacts),

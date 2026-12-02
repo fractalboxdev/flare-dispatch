@@ -2,16 +2,16 @@
 // directory under the state directory, executed in this process with local services, its intents written beside the
 // journal (specs/interfaces.md § `fd local`).
 import { randomBytes } from "node:crypto";
-import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import {
   artifactsLayer,
+  installedReviewLint,
   issuePrRun,
   nextStepsRun,
   prReviewRun,
+  reviewLintCommand,
   shellLayer,
   triageIssuesRun,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
@@ -178,7 +178,7 @@ const recipeRun = (recipe: LocalRecipe): AnyRun =>
     "pr-review": prReviewRun,
   })[recipe] as unknown as AnyRun;
 
-/** Local review lint loads only its installed executable and bundled configuration. */
+/** Local review lint: the agentic package's installed oxlint and configuration, as the gate image runs them. */
 const reviewShellLayer = (
   checkout: string,
   env: NodeJS.ProcessEnv,
@@ -188,32 +188,17 @@ const reviewShellLayer = (
     Effect.gen(function* () {
       const shell = yield* Shell;
       const processes = yield* LocalProcess;
-      const executable = join(
-        dirname(createRequire(import.meta.url).resolve("oxlint/package.json")),
-        "bin",
-        "oxlint",
-      );
-      const config = fileURLToPath(new URL("./review-lint.json", import.meta.url));
-      const lintEnv: NodeJS.ProcessEnv = {};
-      for (const key of ["LANG", "LC_ALL", "SystemRoot", "WINDIR", "TMPDIR", "TMP", "TEMP"])
-        if (env[key] !== undefined) lintEnv[key] = env[key];
+      const tool = installedReviewLint();
       return {
         ...shell,
-        lint: (paths: readonly string[]) =>
-          processes.run(
-            process.execPath,
-            [
-              executable,
-              "--config",
-              config,
-              "--disable-nested-config",
-              "--no-ignore",
-              "--format=unix",
-              "--",
-              ...paths,
-            ],
-            { cwd: checkout, timeoutMs: 600000, env: lintEnv },
-          ),
+        lint: (paths: readonly string[]) => {
+          const lint = reviewLintCommand(tool, paths, env);
+          return processes.run(lint.command, lint.args, {
+            cwd: checkout,
+            timeoutMs: lint.timeoutMs,
+            env: lint.env,
+          });
+        },
       };
     }),
   ).pipe(Layer.provide(shellLayer(checkout, gitEnv(workEnv(env)))));

@@ -21,6 +21,7 @@ import {
   prefetchIssues,
   type ArtifactSink,
   type CloudAgenticServices,
+  type ReviewLintTool,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import { Artifact, Exec, Workspace, type Intents } from "@fractalboxdev/mameko-run";
 import { Effect, Layer, Schema } from "effect";
@@ -149,6 +150,8 @@ export interface ContainerAgenticOptions {
   readonly env: NodeJS.ProcessEnv;
   /** The image's coding-agent command; an executable the image lacks ends the edit loop unstarted (FD-AGT-067). */
   readonly editLoop: readonly [string, ...string[]];
+  /** The oxlint and configuration the image installs, which `pr-review` lints the diff with (FD-AGT-111). */
+  readonly reviewLint: ReviewLintTool;
 }
 
 /**
@@ -185,6 +188,7 @@ export const containerAgenticLayers = (
         baseCommit: checkout.head,
         stagingDir,
         editLoop: options.editLoop,
+        reviewLint: options.reviewLint,
         modelGatewayUrl: config.modelGatewayUrl,
         controlPlaneUrl: config.controlPlaneUrl,
         fetch: options.fetch,
