@@ -473,4 +473,15 @@ describe("the deploy and drift-check paths", () => {
       Effect.runPromise(operabilityCommand(fd(w), ["rollback"], (m) => new Error(m))),
     ).rejects.toThrow("unknown command rollback; use deploy or doctor");
   });
+
+  it("every action a committed workflow or action uses from another repository is pinned to a full commit SHA", () => {
+    const remote = committedSteps().filter((s) => s.uses !== "" && !s.uses.startsWith("./"));
+    // The scan reads the steps it checks: every job's checkout is one.
+    expect(remote.some((s) => s.uses.startsWith("actions/checkout@"))).toBe(true);
+    expect(
+      remote
+        .filter((s) => !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(s.uses))
+        .map((s) => `${s.file}: ${s.uses}`),
+    ).toEqual([]);
+  });
 });
