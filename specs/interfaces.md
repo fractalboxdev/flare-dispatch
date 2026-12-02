@@ -279,6 +279,7 @@ stateDiagram-v2
 | Canonical checkout | `--checkout <dir>` or `FD_CHECKOUT`, for `issue-pr` and `pr-review` |
 | Edit loop credential | `--claude-api-key-helper <command>` or `FD_CLAUDE_API_KEY_HELPER`: the `apiKeyHelper` of `issue-pr`'s restricted Claude Code edit loop, which reads no user settings file; without one, the loop authenticates with `ANTHROPIC_API_KEY` or the operator's Claude Code login ([runs/agentic.md](runs/agentic.md) FD-AGT-116) |
 | State directory | `--state-dir <dir>`, `FD_STATE_DIR`, else `$XDG_STATE_HOME/flare-dispatch/local`; each execution's journal, intents and artifacts live in `executions/<id>/` |
+| Check sandbox | `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux, for a trusted author's `issue-pr` checks (FD-IFC-118); `--unsandboxed-checks` runs them as the operator with the environment of FD-IFC-114 alone |
 
 | Intent | Local write |
 | --- | --- |
@@ -290,7 +291,17 @@ stateDiagram-v2
 | `branch.local` | None: `issue-pr` keeps an untrusted author's change on the issue branch in its worktree, and `fd local` prints how to review and push it |
 | `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` the review comment does not already show, and the reviewed commit, are listed in the body |
 
-A trusted author's checks run as the operator, outside any sandbox: the allowlisted environment of FD-IFC-114 keeps the operator's credential variables and home directory from them, but a check can still read and write every file and reach every host the operator can. An untrusted author's change runs no check (FD-AGT-110).
+A trusted author's checks run in a sandbox (FD-IFC-118), with the allowlisted environment of FD-IFC-114:
+
+| Access | A check has |
+| --- | --- |
+| Read | The system directories, each `PATH` directory and the install prefix of `node`, `npm`, `pnpm`, `corepack`, `yarn` and `git`, the repository's git directories, `NODE_EXTRA_CA_CERTS`, and what it may write; never the operator's home directory beyond those paths |
+| Write | The worktree, the check's `HOME` under the execution's directory, which holds its package store, and a temporary directory of its own; never the worktree's `.git`, which names the git directory `fd local` uses after the check |
+| Network | A proxy `fd local` runs for the check, which tunnels to `registry.npmjs.org` and each HTTPS registry the base commit's `.npmrc` names, and refuses every other host |
+| macOS | No Mach service but the system's own, no `launchctl`, which would hand it the operator's `SSH_AUTH_SOCK`, no Unix socket outside the paths it may write, so no SSH or credential agent answers it, and no setuid binary such as `ps`; loopback ports stay open, since a test suite talks to the servers it starts and `sandbox-exec` cannot tell those from another process's |
+| Linux | Its own namespaces, the network one included, so its loopback is its own and the proxy is its only route out |
+
+Where the sandbox tool is missing or cannot start, the run fails `infra: workspace: check sandbox: …`, naming the tool, before the workspace opens. An untrusted author's change runs no check (FD-AGT-110).
 
 ### MCP tools
 
@@ -472,6 +483,7 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-115** · phase 2 · `V-UNIT` — The local applier must make no GitHub write for an execution that returns a `branch.local` intent, and must refuse its plan where it holds any other intent; `fd local run` must print, for each `branch.local` intent, the branch, its head and its worktree, the `git log -p` command that shows the change from the commit it starts at, and the `git push` command that publishes the branch, with opening a draft pull request into the base branch or, in revise mode, the pull request the push updates, each value shell-quoted. A `branch.local` whose start or head is not a 40-character commit ID, whose branch or base is not a branch name, or whose worktree holds a control character must have its plan refused and print nothing.
 - **FD-IFC-116** · phase 2 · `V-UNIT` — `fd local` must run every `git` and `wt` command of the `issue-pr` workspace, its staged write and edit loop, the `pr-review` worktree and the local applier with `core.hooksPath=/dev/null` and `core.fsmonitor=false` set through `GIT_CONFIG_*` environment variables or `-c`, which take precedence over every configuration file, so no hook and no fsmonitor command that a repository, a worktree or its git directory configures runs.
 - **FD-IFC-117** · phase 2 · `V-UNIT` — Before it pushes a branch or writes a comment for an `issue-pr` execution, the local applier must read from GitHub the issue the execution names, by its input or else its worktree `issue-<n>`, and must fail the write, pushing and posting nothing, where the issue's author's association is outside `OWNER`, `MEMBER` and `COLLABORATOR`, whatever the execution's intents hold; an execution that names no issue must have its plan refused.
+- **FD-IFC-118** · phase 2 · `V-UNIT` — `fd local` must run each check of a trusted author's `issue-pr` in a sandbox, `sandbox-exec` with a profile it generates on macOS and `bwrap` on Linux, that lets the check read only the system directories, the toolchain `PATH` names, the repository's git directories, `NODE_EXTRA_CA_CERTS` and the paths it may write; write only the worktree, its `HOME` of FD-IFC-114 and a temporary directory of its own, never the worktree's `.git`; on macOS, run no `launchctl` and connect to no Unix socket outside the paths it may write; and reach the network only through a proxy `fd local` runs for the check, which opens a `CONNECT` tunnel to `registry.npmjs.org:443` and each HTTPS registry that the `.npmrc` at the base commit names, and refuses every other target. Where the sandbox tool is missing or cannot start, an `issue-pr` workspace that runs checks must fail to open, and a check must fail, so the run concludes `infra: workspace: check sandbox: …` naming the tool and runs no check, unless the operator passes `--unsandboxed-checks`.
 
 ### MCP tools
 
