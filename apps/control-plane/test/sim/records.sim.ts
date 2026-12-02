@@ -163,6 +163,7 @@ export const simulateRecords = async (seedValue: number): Promise<RecordsOutcome
       rest: unused,
     }),
     Layer.succeed(SideOutputConfig, {
+      runOf: () => Effect.succeed(null),
       appBot: {
         login: "flare-dispatch[bot]",
         name: "flare-dispatch[bot]",

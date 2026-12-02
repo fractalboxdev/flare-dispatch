@@ -150,6 +150,7 @@ export const plane = async () => {
       rest: unused,
     }),
     Layer.succeed(SideOutputConfig, {
+      runOf: () => Effect.succeed(null),
       commentWrites: testCommentWrites(side),
       appBot: {
         login: "flare-dispatch[bot]",
