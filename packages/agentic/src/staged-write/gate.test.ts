@@ -161,6 +161,11 @@ describe("stagedWriteGate", () => {
       "JENKINSFILE",
       "azure-pipelines.yml",
       "requirements-dev.txt",
+      "CLAUDE.md",
+      "packages/x/AGENTS.md",
+      ".claude/settings.json",
+      "packages/x/.Claude/hooks/pre.sh",
+      ".codex/config.toml",
     ];
     for (const path of sensitive)
       expect(kinds(gate({ [path]: "x" })), path).toEqual(["sensitive-not-opted-in"]);
