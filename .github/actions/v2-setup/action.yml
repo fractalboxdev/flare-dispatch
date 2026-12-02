@@ -4,24 +4,31 @@ inputs:
   mameko-deploy-key:
     description: The read-only deploy key of the private mameko repository.
     required: true
+  cache:
+    description: >-
+      `true` restores and saves the pnpm store through actions/setup-node's cache. `false` for a job that holds
+      credentials, whose install must not read a store a pull request's job could have saved.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
     # vendor/mameko is a private submodule: a read-only deploy key on that repository fetches the pinned commit, so a
-    # fork's pull request, which receives no secrets, cannot install the workspace.
+    # fork's pull request, which receives no secrets, cannot install the workspace. The key file lives in the runner's
+    # temp directory for this step alone, so the install's dependency scripts and every later step find no key on disk.
     - name: Fetch vendor/mameko
       shell: bash
       env:
         MAMEKO_DEPLOY_KEY: ${{ inputs.mameko-deploy-key }}
       run: |
-        install -m 700 -d ~/.ssh
-        printf '%s\n' "$MAMEKO_DEPLOY_KEY" > ~/.ssh/mameko
-        chmod 600 ~/.ssh/mameko
-        GIT_SSH_COMMAND="ssh -i ~/.ssh/mameko -o IdentitiesOnly=yes" git submodule update --init vendor/mameko
-    - uses: pnpm/action-setup@v4
-    - uses: actions/setup-node@v4
+        key="$RUNNER_TEMP/mameko"
+        trap 'rm -f "$key"' EXIT
+        (umask 077 && printf '%s\n' "$MAMEKO_DEPLOY_KEY" > "$key")
+        GIT_SSH_COMMAND="ssh -i '$key' -o IdentitiesOnly=yes" git submodule update --init vendor/mameko
+    - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: 22
-        cache: pnpm
+        cache: ${{ inputs.cache == 'true' && 'pnpm' || '' }}
     - shell: bash
       run: pnpm install --frozen-lockfile
