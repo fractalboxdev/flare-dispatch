@@ -10,17 +10,29 @@
 # command checks.
 #
 # The entry starts as root and re-runs itself as `node` before it starts anything else (FD-EXEC-104): `no_new_privs`
-# set and the capability bounding, inheritable and ambient sets empty, which every process the device executor starts
-# inherits, a job's commands included. Root first creates the device executor's work directory, owned by `node` and
-# closed to listing and writing by every other user, the job user `fd-job` among them.
+# set and the capability bounding, inheritable and ambient sets `caps` names, which every process the device executor
+# starts inherits, a job's commands included. Until the device executor runs a job's commands as `fd-job`
+# (FD-EXEC-106), those sets are empty. Root first creates the device executor's work directory, owned by `node` and
+# closed to listing and writing by every other user, the job user `fd-job` among them. Started as any other user, the
+# entry runs only where its process already has `no_new_privs` set and every capability set equal to `held`, the mask
+# of `caps`, and otherwise exits without starting anything (FD-EXEC-107).
 set -eu
 work_dir=/tmp/fd-executor
+caps=-all
+held=0000000000000000
 if [ "$(id -u)" = 0 ]; then
   if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
     install -d -o node -g node -m 0711 "$work_dir"
   fi
-  exec setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all --inh-caps=-all \
-    --ambient-caps=-all env HOME=/home/node "$0" "$@"
+  exec setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set="$caps" --inh-caps="$caps" \
+    --ambient-caps="$caps" env HOME=/home/node "$0" "$@"
+fi
+if ! awk -v held="$held" '
+    $1 == "NoNewPrivs:" { nnp = $2 }
+    $1 ~ /^Cap(Inh|Prm|Eff|Bnd|Amb):$/ { sets++; if ($2 != held) other = 1 }
+    END { exit !(nnp == 1 && sets == 5 && !other) }' "/proc/$$/status" 2> /dev/null; then
+  echo "fd-runner: start as root; this process lacks no_new_privs or holds capabilities the entry does not grant" >&2
+  exit 1
 fi
 if [ "$#" -eq 0 ] && [ -n "${MAMEKO_EXECUTOR_ID:-}" ]; then
   catalog=/opt/flare-dispatch/pool-catalog
