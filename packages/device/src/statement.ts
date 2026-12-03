@@ -2,7 +2,7 @@
 // The device executor passes the lease, the outcome, each command's exit status and the digests it computed after the
 // job sandbox exited; the builder answers an unsigned DSSE envelope whose payload is an in-toto Statement v1, and the
 // device executor signs `dssePae(payloadType, payload)` through the key helper under the `statement` signing purpose
-// (MAMEKO-EXEC-144).
+// (MAMEKO-EXEC-162).
 import {
   CodeSigningHash,
   digestSet,
@@ -37,7 +37,7 @@ export const STATEMENT_SIGNING_PURPOSE = "statement";
 export const StatementInput = Schema.Struct({
   ...StatementBody.fields,
   /**
-   * The key helper's code-signing hash, in the form the device's registration record holds it (MAMEKO-LEASE-092):
+   * The key helper's code-signing hash, in the form the device's registration record holds it (MAMEKO-LEASE-094):
    * lowercase hex of 20 or 32 bytes, with no algorithm prefix, which check 11 of the acceptance table compares.
    */
   code_hash: CodeSigningHash,

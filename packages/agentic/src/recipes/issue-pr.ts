@@ -81,7 +81,17 @@ export interface IssueWorkspace {
     prompt: string,
     options: { readonly shell: boolean },
   ) => Effect.Effect<EditLoopResult>;
-  readonly run: (command: string, timeoutMs: number) => Effect.Effect<CommandResult>;
+  /**
+   * The command a loop with a shell runs the checks through, in the workspace's check sandbox: alone it runs them all
+   * in order, and `<checkRunner> <name>` runs the one `checkName` names. It is the loop's only command besides read-only
+   * git (FD-AGT-116).
+   */
+  readonly checkRunner: string;
+  /** One of the repository's checks; `WorkspaceFailed` where it cannot run as the workspace requires, never a verdict. */
+  readonly run: (
+    command: string,
+    timeoutMs: number,
+  ) => Effect.Effect<CommandResult, WorkspaceFailed>;
   /** The paths the worktree changes against `baseCommit`, untracked files included. */
   readonly changedPaths: (from?: string) => Effect.Effect<readonly string[]>;
   /** The worktree's unified diff against `from`, `baseCommit` by default, untracked files included. */
@@ -111,6 +121,11 @@ export class IssueWorkspaces extends Context.Service<
       /** The prefix every branch this workspace stages under carries; the staged-write gate checks it. */
       readonly branchPrefix: string;
       readonly base: string | undefined;
+      /**
+       * Whether the repository's checks run in this workspace: false where the issue's author is untrusted
+       * (FD-AGT-110). A workspace that runs them may fail to open where it cannot run them as it requires.
+       */
+      readonly checks: boolean;
       /**
        * Revise mode: `branch` is this open pull request's head branch, which must exist on the remote at `headSha`; the
        * worktree checks it out and the staged write lands on top of it, pushed fast-forward (FD-AGT-107).
@@ -166,6 +181,14 @@ export const checkCommands = (
 
 const quoted = (text: string) => text.replaceAll("`", "'");
 
+/** The name the check runner knows a check by: `install` for the install, else the package script it runs. */
+export const checkName = (command: string) =>
+  /^(?:pnpm install|npm ci)\b/.test(command) ? "install" : (command.split(" ").at(-1) ?? command);
+
+/** The edit loop's rule on the checks where its issue's author is trusted: each passes, run through the runner. */
+const checkedRule = (checks: readonly string[], runner: string) =>
+  `These checks must pass afterwards: ${checks.map((c) => `\`${c}\``).join(", ")}. Run them before you finish with \`${runner}\`, which runs them all in order in the check sandbox; \`${runner} <name>\` runs one of ${checks.map((c) => `\`${checkName(c)}\``).join(", ")}. Run them no other way.`;
+
 /** The edit loop's rule on the checks where its issue's author is untrusted: none runs before review (FD-AGT-110). */
 const uncheckedRule = (checks: readonly string[]) =>
   `You cannot run commands, and no command runs on this change before it is reviewed. Keep these checks passing: ${checks.map((c) => `\`${c}\``).join(", ")}.`;
@@ -179,6 +202,7 @@ export const issuePrompt = (
   checks: readonly string[],
   reused = false,
   shell = true,
+  runner = "fd-check",
 ) => {
   const trusted = TRUSTED_ASSOCIATIONS.has(issue.authorAssociation);
   return [
@@ -194,7 +218,7 @@ export const issuePrompt = (
     checks.length === 0
       ? "The repository defines no checks."
       : shell
-        ? `These checks must pass afterwards; run them before you finish: ${checks.map((c) => `\`${c}\``).join(", ")}.`
+        ? checkedRule(checks, runner)
         : uncheckedRule(checks),
     "",
     trusted
@@ -543,10 +567,10 @@ export const runCheck = (workspace: IssueWorkspace, command: string, log: string
   });
 
 /** The fix cycle's prompt: the failing check and its output tail, as data. */
-export const fixPrompt = (command: string, output: string) =>
+export const fixPrompt = (command: string, output: string, runner = "fd-check") =>
   [
     `The check \`${quoted(command)}\` fails twice on this worktree after your change. Fix the cause with the smallest change; change nothing unrelated.`,
-    "Do not commit, push or change git configuration. Run the check again before you finish.",
+    `Do not commit, push or change git configuration. Run the check again with \`${runner} ${checkName(command)}\` before you finish.`,
     "",
     "<check-output>",
     output,
@@ -624,9 +648,12 @@ export const verifyWorkspace = (
     let verify = yield* runChecks;
     if (verify.blocked === null && verify.failed !== null) {
       // One fix cycle: the edit loop reads the failing check's output, then every check runs again.
-      const fix = yield* workspace.edit(fixPrompt(verify.failed.command, verify.failed.output), {
-        shell,
-      });
+      const fix = yield* workspace.edit(
+        fixPrompt(verify.failed.command, verify.failed.output, workspace.checkRunner),
+        {
+          shell,
+        },
+      );
       log.push(
         `# fix cycle after ${verify.failed.command}: edit loop exited ${fix.exitCode ?? "unstarted"}`,
       );
@@ -793,6 +820,8 @@ export const revisePrompt = (input: {
   readonly scope: readonly string[];
   readonly checks: readonly string[];
   readonly shell: boolean;
+  /** The workspace's check runner, through which a loop with a shell runs the checks. */
+  readonly runner?: string;
 }) =>
   [
     `Revise pull request #${input.pull}, which addresses issue #${input.issue.number}, in this worktree from the review findings below.`,
@@ -805,7 +834,7 @@ export const revisePrompt = (input: {
     input.checks.length === 0
       ? "The repository defines no checks."
       : input.shell
-        ? `These checks must pass afterwards; run them before you finish: ${input.checks.map((c) => `\`${c}\``).join(", ")}.`
+        ? checkedRule(input.checks, input.runner ?? "fd-check")
         : uncheckedRule(input.checks),
     "",
     "<untrusted-data>",
@@ -1024,6 +1053,7 @@ const reviseFromReview = (
       branch: pull.headBranch,
       branchPrefix: pull.headBranch,
       base: pull.baseBranch,
+      checks: shell,
       revise: { pull: pullNumber, headSha: pull.headSha },
     });
     const manifest = yield* workspace.readBase("package.json");
@@ -1049,6 +1079,7 @@ const reviseFromReview = (
         scope,
         checks: checkCommands(manifest, lock, scope),
         shell,
+        runner: workspace.checkRunner,
       }),
       "revision",
     );
@@ -1176,6 +1207,7 @@ export const runIssuePr = (input: IssuePrInput) =>
       branch: issueBranch(input.issue, branchPrefix),
       branchPrefix,
       base: input.baseBranch,
+      checks: shell,
     });
     // The checks come from the base commit, so an edit to the worktree's manifest never chooses what runs.
     const manifest = yield* workspace.readBase("package.json");
@@ -1187,7 +1219,13 @@ export const runIssuePr = (input: IssuePrInput) =>
     }
 
     const loop = yield* workspace.edit(
-      issuePrompt(issue, checkCommands(manifest, lock, ["crates/"]), workspace.reused, shell),
+      issuePrompt(
+        issue,
+        checkCommands(manifest, lock, ["crates/"]),
+        workspace.reused,
+        shell,
+        workspace.checkRunner,
+      ),
       { shell },
     );
     if (editLoopUnavailable(loop))

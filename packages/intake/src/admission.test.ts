@@ -150,7 +150,7 @@ describe("the workflow start at admission", () => {
 });
 
 describe("a run's declared retries at admission", () => {
-  it("[FD-PROF-009] MAMEKO-ADM-083 records the run's declared retries on a release execution, whose class takes them, and none on a required one", async () => {
+  it("[FD-PROF-009] MAMEKO-ADM-084 records the run's declared retries on a release execution, whose class takes them, and none on a required one", async () => {
     const h = await harness({
       resolve: requested,
       settings: {
@@ -193,7 +193,7 @@ describe("placement at admission", () => {
     expect(h.recorded.started).toEqual([]);
   });
 
-  it("[FD-PROF-037] a fork pull request concludes placement: no eligible executor while no pool open to its class runs separated (MAMEKO-ADM-105)", async () => {
+  it("[FD-PROF-037] a fork pull request concludes placement: no eligible executor while no pool open to its class runs separated (MAMEKO-ADM-106)", async () => {
     const h = await harness();
     await h.run(
       handleIntake(
@@ -330,7 +330,7 @@ describe("a held request's release", () => {
     ).toHaveLength(0);
   });
 
-  it("[FD-INT-057] MAMEKO-ADM-044 concludes a held batch request released into the class's full global bound deferred, and arms no window", async () => {
+  it("[FD-INT-057] MAMEKO-ADM-045 concludes a held batch request released into the class's full global bound deferred, and arms no window", async () => {
     const { h, id } = await held();
     const [request] = await h.run(IntakeStore.use((s) => s.due(NOW + 60_000, 1)));
     expect(request!.admit.className).toBe("batch");
@@ -406,13 +406,13 @@ describe("supersession and serial groups at admission", () => {
       { status: "pending", reason: null, key: null, sha: HEAD },
       { status: "pending", reason: null, key: `${REPO}:12:check:ci`, sha: second },
     ]);
-    // The superseded member's workflow is cancelled with the cause its row records (MAMEKO-ADM-064).
+    // The superseded member's workflow is cancelled with the cause its row records (MAMEKO-ADM-065).
     const cancelledId = h.rows("select id from mameko_executions where status = 'cancelled'")[0]!.id;
     expect(h.recorded.workflowCancels).toEqual([{ executionId: cancelledId, cause: "superseded" }]);
   });
 
   it("[FD-PROF-029] a fork pull request's check re-run joins no supersession group and cancels no newer member", async () => {
-    // A separated `lean` pool places the fork requests, so the newer head's execution stays pending (MAMEKO-ADM-105).
+    // A separated `lean` pool places the fork requests, so the newer head's execution stays pending (MAMEKO-ADM-106).
     const production = buildProfile("production");
     const h = await harness({
       settings: {

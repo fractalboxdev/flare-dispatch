@@ -6,6 +6,7 @@ import {
   ModelCallFailed,
   ModelRequestInvalid,
   sendHostedCall,
+  type FailureReason,
   type HostedEntry,
   type HostedRoute,
   type RouteAnswer,
@@ -142,18 +143,32 @@ export const sendFdHostedCall = (
       });
 };
 
-/** The capacity reason a provider error text names, so a recipe can conclude on it. */
-export const failureKind = (text: string): "rate-limited" | "context-overflow" | "upstream" =>
+/**
+ * The failure reason a provider error text names, among the gateway's reasons: the capacity reasons a recipe concludes
+ * on, an authentication or timeout failure, and `bad-response` for any other.
+ */
+export const failureKind = (text: string): FailureReason =>
   /context window|context length|context limit|maximum context|prompt is too long|input is too long|too many tokens/i.test(
     text,
   )
     ? "context-overflow"
     : /\b429\b|rate[ _-]?limit|too many requests|quota exceeded/i.test(text)
       ? "rate-limited"
-      : "upstream";
+      : /\b40[13]\b|unauthori[sz]ed|forbidden|authentication|access ?denied/i.test(text)
+        ? "auth-failed"
+        : /timed? ?out|timeout/i.test(text)
+          ? "timeout"
+          : "bad-response";
 
-const fail = (text: string) =>
-  new ModelCallFailed({ reason: `${failureKind(text)}: ${text.slice(0, 300)}` });
+/**
+ * A failed upstream call. The gateway's failure carries the reason alone, so the provider's own text is logged here,
+ * the one record of why the call failed.
+ */
+export const fail = (text: string) => {
+  const reason = failureKind(text);
+  console.warn("model route failed", { reason, detail: text.slice(0, 300) });
+  return new ModelCallFailed({ reason });
+};
 
 /** The slice of the Workers AI binding the route calls. */
 export interface WorkersAiBinding {
@@ -236,8 +251,10 @@ const workersAiDecide = (ai: WorkersAiBinding, entry: HostedEntry, decide: Decid
       const answers = nativeAnswers(decide, output);
       if (answers === undefined) return Effect.fail(fail("the decide model answered no answers"));
       const usage = (output as WorkersAiOutput | null)?.usage;
+      const text = decideText(answers);
       return Effect.succeed<RouteAnswer>({
-        body: { text: decideText(answers), answers },
+        body: { text, answers },
+        completion: { text, toolCalls: [] },
         usage:
           typeof usage?.input_tokens === "number"
             ? { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens ?? 0 }
@@ -259,8 +276,10 @@ const workersAiChat = (
   }).pipe(
     Effect.map((output): RouteAnswer => {
       const usage = (output as WorkersAiOutput | null)?.usage;
+      const text = workersAiText(output);
       return {
-        body: { text: workersAiText(output) },
+        body: { text },
+        completion: { text, toolCalls: [] },
         usage:
           typeof usage?.prompt_tokens === "number" && typeof usage.completion_tokens === "number"
             ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens }
@@ -332,13 +351,13 @@ export const bedrockRoute = (config: BedrockRouteConfig): HostedRoute => ({
           },
         catch: () => fail("bedrock answered a body that is not JSON"),
       });
+      const answer = (parsed.content ?? [])
+        .filter((b) => b.type === "text")
+        .map((b) => b.text ?? "")
+        .join("");
       return {
-        body: {
-          text: (parsed.content ?? [])
-            .filter((b) => b.type === "text")
-            .map((b) => b.text ?? "")
-            .join(""),
-        },
+        body: { text: answer },
+        completion: { text: answer, toolCalls: [] },
         usage:
           typeof parsed.usage?.input_tokens === "number" &&
           typeof parsed.usage.output_tokens === "number"

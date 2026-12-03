@@ -94,7 +94,7 @@ const artifactName = (name: string) =>
 
 /**
  * The one-lease device executor's side of one execution's socket, where the Container is the job sandbox: it serves
- * the lease's grants (`job.grants`, MAMEKO-EXEC-055), the job's commands run in `workspace`, `job.egress` ends the
+ * the lease's grants (`job.grants`, MAMEKO-EXEC-056), the job's commands run in `workspace`, `job.egress` ends the
  * setup phase (answered by `egress`), and an artifact upload reads the workspace file. Every request is recorded in
  * `events` in arrival order.
  */
@@ -185,7 +185,7 @@ const device = (
   };
 };
 
-/** The run payload the device executor writes on the runner child's stdin for a lease of `run` (MAMEKO-EXEC-152). */
+/** The run payload the device executor writes on the runner child's stdin for a lease of `run` (MAMEKO-EXEC-170). */
 const leasePayload = (run: string, inputs: unknown) => ({
   workflow_version: 1,
   execution_id: EXECUTION,

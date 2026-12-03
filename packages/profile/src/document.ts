@@ -468,7 +468,7 @@ const baseProfile = (deployment: Deployment, phase: Phase, options: ProfileOptio
     { name: "agent", classes: [cap("batch", 6), cap("interactive", 6), cap("required", 8, 2)] },
     { name: "browser", classes: [cap("batch", 4), cap("interactive", 10), cap("required", 16, 2)] },
     { name: "release", classes: [], reserved_for: "release" },
-    // The `control` pool claims only runs that require no job sandbox (MAMEKO-LEASE-101): the canary at `required`,
+    // The `control` pool claims only runs that require no job sandbox (MAMEKO-LEASE-107): the canary at `required`,
     // `deploy-smoke` at `release`, and the `offload-test` parent at any class it resolves to.
     {
       name: "control",
@@ -571,7 +571,7 @@ const baseProfile = (deployment: Deployment, phase: Phase, options: ProfileOptio
   },
   /**
    * The result-acceptance check rejects a result with `provenance: <check>`, and the execution concludes `failure`
-   * with that reason (MAMEKO-LEASE-093).
+   * with that reason (MAMEKO-LEASE-095).
    */
   reason_kinds: { provenance: "policy" },
 });
@@ -582,7 +582,7 @@ export const DEVICE_CLASSES = ["required", "interactive", "batch"] as const;
 /**
  * The fields FD-PROF-065 adds for `development`: `development_runtime: true` and `isolation: none` on each device
  * class, so one operator's own runs execute under mameko's `host-process` development runtime with no sandbox
- * (MAMEKO-PROF-028, MAMEKO-LEASE-083). `production` adds none.
+ * (MAMEKO-PROF-028, MAMEKO-LEASE-085). `production` adds none.
  */
 export const developmentRuntimeFields = (
   deployment: Deployment,

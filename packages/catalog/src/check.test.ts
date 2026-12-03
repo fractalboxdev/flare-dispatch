@@ -23,7 +23,7 @@ let jobSocket: Server;
 
 /**
  * The device executor's side of the execution socket under the host-process job runtime: the runner asks it to prepare
- * the job's workspace before the run program and to stop the job's commands after it (MAMEKO-ISO-044).
+ * the job's workspace before the run program and to stop the job's commands after it (MAMEKO-ISO-058).
  */
 const startJobSocket = (path: string) =>
   new Promise<Server>((resolve) => {

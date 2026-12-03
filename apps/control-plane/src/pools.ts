@@ -42,7 +42,7 @@ import {
 
 /**
  * Each Container pool's Container binding and `max_instances`, as `wrangler.jsonc` declares its Container class. The
- * admission cap is the profile's (FD-PROF-033), strictly below `max_instances` (MAMEKO-ADM-048).
+ * admission cap is the profile's (FD-PROF-033), strictly below `max_instances` (MAMEKO-ADM-049).
  */
 const POOL_CONTAINERS: Readonly<
   Record<string, { readonly container: string; readonly maxInstances: number }>
@@ -55,8 +55,8 @@ const POOL_CONTAINERS: Readonly<
 
 /**
  * The `control` pool's declaration: its `container` is the pool controller's own binding, whose objects run each
- * lease's run program with no Container (MAMEKO-EXEC-057). No Container class backs it, so `max_instances` bounds
- * nothing but the admission cap's validation (MAMEKO-ADM-048).
+ * lease's run program with no Container (MAMEKO-EXEC-058). No Container class backs it, so `max_instances` bounds
+ * nothing but the admission cap's validation (MAMEKO-ADM-049).
  */
 const CONTROL_DECLARATION = { container: "POOL_CONTROLLER", maxInstances: 32 } as const;
 
@@ -114,7 +114,7 @@ export const CF_API_GRANT = "cf-api";
 export const CONTROL_PLANE_READ_PATHS = ["/v1/executions", "/v1/logs/"] as const;
 
 /**
- * The grant catalogue each Container's outbound handler decides over (MAMEKO-ISO-021): `git-remote`, the repository's
+ * The grant catalogue each Container's outbound handler decides over (MAMEKO-ISO-025): `git-remote`, the repository's
  * git host for the checkout of the `setup` phase, with no `authorization` header (FD-GATE-110, FD-GATE-143); `cf-api`,
  * the Cloudflare API, whose credential the controller mints for each launch (FD-GATE-066, FD-GATE-144); `deploy-claim`,
  * `POST` to the dispatcher's deploy-claim route alone, where `worker-deploy` presents its lease's deploy-claim token
@@ -233,7 +233,7 @@ export const RUN_GRANTS: PoolControllerSettings["runGrants"] = Object.fromEntrie
 );
 
 /**
- * The grants whose credential the controller mints for each launch (MAMEKO-ISO-052, MAMEKO-HOST-050): `cf-api` on every
+ * The grants whose credential the controller mints for each launch (MAMEKO-ISO-066, MAMEKO-HOST-050): `cf-api` on every
  * deploy, whose credential is the deploy token where the deploy holds it and the execution's manifest grants it, and an
  * empty one otherwise, so the job's own `authorization` never passes (FD-GATE-144); and, each on a deploy with its
  * dispatcher grant and its secret, `model-gateway`, whose credential is the lease's model-lease token, and

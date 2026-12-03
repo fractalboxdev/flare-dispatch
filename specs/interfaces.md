@@ -4,14 +4,14 @@ This file specifies the surfaces people, workflows and coding agents use to reac
 
 ## Scope
 
-The HTTP API is declared once with `effect/http-api`: every route, request schema, response schema and error union is a `Schema`, and every error is a `Schema.TaggedError` class. The dispatcher implements the declaration; the `fd-<subcommand>` executables, built with `effect/cli`, and the MCP tools derive their clients and tool schemas from it. `fd` itself is mameko's `<cli>` built with the command name `fd` ([mameko releases.md § Device command](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/releases.md#device-command)). In Effect 4.0.6, `effect/http-api`, `effect/cli` and the `effect/ai` MCP server are `@stability unstable`, and the upgrade gate of FD-IFC-082 covers them.
+The HTTP API is declared once with `effect/http-api`: every route, request schema, response schema and error union is a `Schema`, and every error is a `Schema.TaggedError` class. The dispatcher implements the declaration; the `fd-<subcommand>` executables, built with `effect/cli`, and the MCP tools derive their clients and tool schemas from it. `fd` itself is mameko's `<cli>` built with the command name `fd` ([mameko releases.md § Device command](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/releases.md#device-command)). In Effect 4.0.6, `effect/http-api`, `effect/cli` and the `effect/ai` MCP server are `@stability unstable`, and the upgrade gate of FD-IFC-082 covers them.
 
 This file depends on:
 
 - [intake.md](intake.md) for webhook signature checks, atomic dedup, repo manifests and the installation lookup behind a dispatch;
-- [profile.md](profile.md) for `resolveClass`, and mameko's [admission-qos.md § Supersession](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/admission-qos.md#supersession) for cancellation and supersession;
+- [profile.md](profile.md) for `resolveClass`, and mameko's [admission-qos.md § Supersession](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/admission-qos.md#supersession) for cancellation and supersession;
 - [operability.md](operability.md) for the operator operations each `/v1/ops/*` route surfaces, the dashboard, `fd deploy` and `fd doctor`;
-- mameko's [executor-protocol.md](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executor-protocol.md) for the executor connect route;
+- mameko's [executor-protocol.md](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executor-protocol.md) for the executor connect route;
 - [local-scheduler.md](local-scheduler.md) for the local MCP endpoint, its tools and the submit port;
 - [provenance.md](provenance.md) for the statements and policy the provenance routes serve;
 - [run-model.md](run-model.md) for `RunResult` and the verdict union;
@@ -32,12 +32,12 @@ Every surface passes exactly one identity check before any route logic runs.
 | `GET /v1/executions` | Dispatcher | People, `fd`, automation; a `ci-triage-pr` job through its Container's egress proxy | Access JWT, or the lease's control-plane read token, which reads its own repository's executions alone (FD-IFC-102) | 0 |
 | `POST /v1/dispatch/:run` | Dispatcher | A GitHub Actions workflow step, or a member or service token through `fd` | GitHub Actions OIDC token, or Access JWT of an identity in `dispatchers` or `dispatch.scoped` | 0 |
 | `POST /v1/webhooks/github` | Dispatcher | GitHub | HMAC-SHA256 over the raw body ([intake.md](intake.md)) | 0 |
-| `/v1/executors/connect` | Dispatcher, then the `ExecutorChannel` Durable Object | Device executors and `gha` runners | A `connect` signature by the device key on the upgrade, verified against the executor row's `device_public_key` ([MAMEKO-PROTO-002](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executor-protocol.md)); for a `gha` runner, the launcher port's `verify` of its OIDC token ([executors.md](executors.md)) | 1 |
+| `/v1/executors/connect` | Dispatcher, then the `ExecutorChannel` Durable Object | Device executors and `gha` runners | A `connect` signature by the device key on the upgrade, verified against the executor row's `device_public_key` ([MAMEKO-PROTO-002](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executor-protocol.md)); for a `gha` runner, the launcher port's `verify` of its OIDC token ([executors.md](executors.md)) | 1 |
 | `POST /v1/executors/register` | Dispatcher | An operator enrolling a device | Access JWT of an identity in `operators` | 1 |
 | `/v1/logs/:id`, `/v1/logs/:id/:file`, `/v1/artifacts/:artifact_id/*` | Dispatcher | Anyone holding a link; for `GET /v1/logs/:id`, a `ci-triage-pr` job through its Container's egress proxy | Link token, or Access JWT; for `GET /v1/logs/:id`, also the lease's control-plane read token for an execution of its own repository (FD-IFC-103) | 0 |
 | `/v1/compile-cache/*` | Dispatcher | `sccache` in a job | Compile-cache token ([cache-artifacts.md](cache-artifacts.md) FD-CACHE-057) | 0 |
 | `POST /v1/deploy-claims/:id` | Dispatcher | A `worker-deploy` run in a Container | Deploy-claim token bound to the execution and its current epoch ([runs/gate.md](runs/gate.md) FD-GATE-067) | 0 |
-| `POST /v1/model/completions` | Dispatcher | An executor's egress proxy, a local scheduler's host proxy | The execution's per-lease token with its epoch, or a capacity-lease proof of possession ([MAMEKO-MDL-040](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/model-gateway.md), [MAMEKO-MDL-041](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/model-gateway.md), [MAMEKO-MDL-043](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/model-gateway.md)) | 0 |
+| `POST /v1/model/completions` | Dispatcher | An executor's egress proxy, a local scheduler's host proxy | The execution's per-lease token with its epoch, or a capacity-lease proof of possession ([MAMEKO-MDL-040](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/model-gateway.md), [MAMEKO-MDL-041](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/model-gateway.md), [MAMEKO-MDL-043](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/model-gateway.md)) | 0 |
 | `/.well-known/*`, `/health` | Dispatcher | Anyone | None | 0 |
 | `/v1/provenance/executions/*`, `/v1/provenance/subjects/*` | Dispatcher | Verifiers | None for public repositories, Access JWT otherwise | 4 |
 | `/v1/provenance/log/*` | Dispatcher | Verifiers of the private log | Access JWT | 4 |
@@ -90,9 +90,9 @@ flowchart LR
 
 ### Device connection and enrollment
 
-A device has one credential for this control plane, its device key, and mameko specifies the check: the executor route verifies the `connect` signature on each upgrade before any executor channel runs ([mameko executor-protocol.md § Connection and authentication](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executor-protocol.md#connection-and-authentication)). FlareDispatch supplies the route's path, its plane id and the registry row the signature is verified against.
+A device has one credential for this control plane, its device key, and mameko specifies the check: the executor route verifies the `connect` signature on each upgrade before any executor channel runs ([mameko executor-protocol.md § Connection and authentication](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executor-protocol.md#connection-and-authentication)). FlareDispatch supplies the route's path, its plane id and the registry row the signature is verified against.
 
-A device reaches the registry through `POST /v1/executors/register`, which mameko leaves to the application. The operator runs `fd identity` on the device ([MAMEKO-EXEC-166](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executors.md)) and sends its JSON output, with the executor id and the device's labels, to this route through `fd`. The dispatcher builds the slots from [profile.md](profile.md) § Device slot defaults and calls mameko's `registerDevice` with the profile's `registration`, FlareDispatch's attestation verifier and its posture source ([architecture.md](architecture.md) § Application ports). `registerDevice` answers `Registered`, or `Refused` with one of the reasons `key-store`, `attestation`, `public-key` and `posture`. A key from a store the deployment's profile omits is refused with `key-store`: `production` admits only `software` keys in phase 0 and only attested `secure-enclave` keys from phase 1, and `development` only `software` ([profile.md](profile.md) FD-PROF-052).
+A device reaches the registry through `POST /v1/executors/register`, which mameko leaves to the application. The operator runs `fd identity` on the device ([MAMEKO-EXEC-184](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executors.md)) and sends its JSON output, with the executor id and the device's labels, to this route through `fd`. The dispatcher builds the slots from [profile.md](profile.md) § Device slot defaults and calls mameko's `registerDevice` with the profile's `registration`, FlareDispatch's attestation verifier and its posture source ([architecture.md](architecture.md) § Application ports). `registerDevice` answers `Registered`, or `Refused` with one of the reasons `key-store`, `attestation`, `public-key` and `posture`. A key from a store the deployment's profile omits is refused with `key-store`: `production` admits only `software` keys in phase 0 and only attested `secure-enclave` keys from phase 1, and `development` only `software` ([profile.md](profile.md) FD-PROF-052).
 
 **A device enrolls once through an operator, then signs every upgrade with the device key**
 
@@ -127,7 +127,7 @@ sequenceDiagram
 
 ### Error model
 
-Every error response is a JSON object `{ "error": <code>, "message": <text>, "request_id": <id> }`. The codes form a closed set. Four codes carry an error mameko's coordinator raises: `conflict` (an `Idempotency-Key` reused with a different body, [MAMEKO-ADM-027](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/admission-qos.md)), `intake_unavailable` ([MAMEKO-ADM-028](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/admission-qos.md)), `spend_unreadable` ([MAMEKO-SPD-061](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/spend.md)) and `misconfigured` ([MAMEKO-OPS-002](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/operability.md)).
+Every error response is a JSON object `{ "error": <code>, "message": <text>, "request_id": <id> }`. The codes form a closed set. Four codes carry an error mameko's coordinator raises: `conflict` (an `Idempotency-Key` reused with a different body, [MAMEKO-ADM-027](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/admission-qos.md)), `intake_unavailable` ([MAMEKO-ADM-028](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/admission-qos.md)), `spend_unreadable` ([MAMEKO-SPD-061](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/spend.md)) and `misconfigured` ([MAMEKO-OPS-002](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/operability.md)).
 
 | Status | Codes |
 | --- | --- |
@@ -234,7 +234,7 @@ stateDiagram-v2
   class done ok
 ```
 
-*Reported status · `queued` covers an execution before its first lease and after a reclaim; `done` carries the verdict `success`, `failure(reason)`, `cancelled` or `skipped`, or no verdict for an execution that ended `deferred` or `expired` ([MAMEKO-ARCH-063](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/architecture.md) to [MAMEKO-ARCH-065](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/architecture.md)).*
+*Reported status · `queued` covers an execution before its first lease and after a reclaim; `done` carries the verdict `success`, `failure(reason)`, `cancelled` or `skipped`, or no verdict for an execution that ended `deferred` or `expired` ([MAMEKO-ARCH-063](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/architecture.md) to [MAMEKO-ARCH-065](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/architecture.md)).*
 
 ### `fd` commands
 
@@ -252,7 +252,7 @@ stateDiagram-v2
 | `fd ops delivery-keys` | `GET /v1/ops/delivery-keys` | 2 |
 | `fd deploy`, `fd doctor` | As [operability.md](operability.md) specifies | 0 |
 | `fd rehearse <run>`, `fd queue`, `fd lease` | The local scheduler socket; commands mameko's `<cli>` defines | 1 |
-| `fd identity` | The key helper socket; a command mameko's `<cli>` defines ([MAMEKO-EXEC-166](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executors.md)) | 1 |
+| `fd identity` | The key helper socket; a command mameko's `<cli>` defines ([MAMEKO-EXEC-184](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executors.md)) | 1 |
 | `fd mcp` | Stdio MCP shim over both | 1 |
 | `fd verify <artifact>` | Offline, with a policy and a statement bundle | 4 |
 | `fd local run <recipe>`, `fd local apply <id>` | mameko's local runner in-process, GitHub with the operator's token ([§ `fd local`](#fd-local)) | 2 |
@@ -269,7 +269,7 @@ stateDiagram-v2
 
 ### `fd local`
 
-`fd local run <recipe> --repo <owner/name> [--input <json>] [--apply]` runs one agentic recipe on the operator's machine with no control plane, no Cloudflare account and no GitHub App. It registers the recipe's run on mameko's local runner ([MAMEKO-LOCAL-010](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/local-scheduler.md)) over a SQLite journal in the execution's directory, executes it in the `fd-local` process and prints its verdict, its intents and the GitHub writes they map to. With `--apply`, or later with `fd local apply <id>`, the local applier makes those writes with the operator's token.
+`fd local run <recipe> --repo <owner/name> [--input <json>] [--apply]` runs one agentic recipe on the operator's machine with no control plane, no Cloudflare account and no GitHub App. It registers the recipe's run on mameko's local runner ([MAMEKO-LOCAL-010](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/local-scheduler.md)) over a SQLite journal in the execution's directory, executes it in the `fd-local` process and prints its verdict, its intents and the GitHub writes they map to. With `--apply`, or later with `fd local apply <id>`, the local applier makes those writes with the operator's token.
 
 | Input | Source |
 | --- | --- |
@@ -279,6 +279,7 @@ stateDiagram-v2
 | Canonical checkout | `--checkout <dir>` or `FD_CHECKOUT`, for `issue-pr` and `pr-review` |
 | Edit loop credential | `--claude-api-key-helper <command>` or `FD_CLAUDE_API_KEY_HELPER`: the `apiKeyHelper` of `issue-pr`'s restricted Claude Code edit loop, which reads no user settings file; without one, the loop authenticates with `ANTHROPIC_API_KEY` or the operator's Claude Code login ([runs/agentic.md](runs/agentic.md) FD-AGT-116) |
 | State directory | `--state-dir <dir>`, `FD_STATE_DIR`, else `$XDG_STATE_HOME/flare-dispatch/local`; each execution's journal, intents and artifacts live in `executions/<id>/` |
+| Check sandbox | For a trusted author's `issue-pr` checks: a Linux container through the `docker` CLI on macOS (Docker Desktop or OrbStack), in `--check-image <image>` or `FD_CHECK_IMAGE`, else the pinned official Node 24 image; `bwrap` (bubblewrap) on Linux (FD-IFC-118). `--unsandboxed-checks` runs them as the operator with the environment of FD-IFC-114 alone, and is the only way a trusted author's run takes the `codex` edit loop, which runs commands outside the sandbox (FD-AGT-116) |
 
 | Intent | Local write |
 | --- | --- |
@@ -290,7 +291,18 @@ stateDiagram-v2
 | `branch.local` | None: `issue-pr` keeps an untrusted author's change on the issue branch in its worktree, and `fd local` prints how to review and push it |
 | `pr-review`'s marked `comment` | Update the token user's review that carries the marker, else post one review with event `COMMENT`; its `check.annotations` the review comment does not already show, and the reviewed commit, are listed in the body |
 
-A trusted author's checks run as the operator, outside any sandbox: the allowlisted environment of FD-IFC-114 keeps the operator's credential variables and home directory from them, but a check can still read and write every file and reach every host the operator can. An untrusted author's change runs no check (FD-AGT-110).
+A trusted author's checks, and the checks its edit loop runs through the check runner, the loop's only command (FD-AGT-116), run in a sandbox (FD-IFC-118), with the allowlisted environment of FD-IFC-114:
+
+| Access | macOS: a container | Linux: bubblewrap |
+| --- | --- | --- |
+| Processes | Its own PID namespace in the engine's Linux VM: no process of this machine, so no other process's environment, which `sysctl(KERN_PROCARGS2)` hands any process the operator owns on macOS | Its own PID namespace: no process of the operator's, so no `/proc/<pid>/environ` |
+| Read | The image, the worktree and the `HOME` volume; nothing else of this machine | The system directories, each `PATH` directory and the install prefix of `node`, `npm`, `pnpm`, `corepack`, `yarn` and `git`, the repository's git directories, `NODE_EXTRA_CA_CERTS`, and what it may write |
+| Write | The worktree, the run's `HOME` volume, which holds the package store, and a private `/tmp`; never the worktree's `.git` or the image | The worktree, the check's `HOME` under the execution's directory, which holds the package store, and a temporary directory of its own; never the worktree's `.git` or any other path |
+| Privilege | A non-root user with no capability and `no-new-privileges` | The operator's user with no capability |
+| Network | An internal network with no route out and no route to this machine, where a proxy container, also on an egress network, tunnels to `registry.npmjs.org` and each HTTPS registry the base commit's `.npmrc` names | Its own network namespace, whose loopback is its own; the same proxy, run by `fd local` on a Unix socket, is its only route out |
+| After the check | The container is removed, with whatever it started; the proxy, the networks and the volume are removed when the execution ends | The PID namespace ends with the check, and `fd local` ends the check's process group |
+
+A check in the container sees the worktree but not the repository's git directory, so `git` in a check finds no repository. Where the sandbox tool is missing or cannot start, the run fails `infra: workspace: check sandbox: …`, naming the tool, before the workspace opens.
 
 ### MCP tools
 
@@ -339,7 +351,7 @@ flowchart LR
 - **FD-IFC-006** · phase 0 · `V-UNIT` — If a request body exceeds its route's limit (1 MiB by default, 25 MiB on `POST /v1/webhooks/github` as [intake.md](intake.md) FD-INT-023 specifies), then the dispatcher must answer 413 `payload_too_large` without parsing it.
 - **FD-IFC-007** · phase 0 · `V-UNIT` — If a request body fails its schema, then the dispatcher must answer 400 `invalid_body` naming the first failing path.
 - **FD-IFC-008** · phase 0 · `V-UNIT` — If a handler fails with a defect, then the dispatcher must record the defect under a request id and answer 500 `internal` with that id and no stack trace or exception text.
-- **FD-IFC-009** · phase 0 · `V-UNIT` — The dispatcher must answer every error with the JSON shape and a code from the error-model table, except the `403` of a refused device upgrade, whose plain-text body mameko's executor route writes ([MAMEKO-PROTO-003](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executor-protocol.md)).
+- **FD-IFC-009** · phase 0 · `V-UNIT` — The dispatcher must answer every error with the JSON shape and a code from the error-model table, except the `403` of a refused device upgrade, whose plain-text body mameko's executor route writes ([MAMEKO-PROTO-003](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executor-protocol.md)).
 
 ### Identity gate
 
@@ -392,10 +404,10 @@ flowchart LR
 
 ### Operator API
 
-- **FD-IFC-047** · phase 0 · `V-UNIT` — If the coordinator rejects a `/v1/ops/*` request for its `reason` ([MAMEKO-OPS-031](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/operability.md)), then the dispatcher must answer 400 `reason_required`.
+- **FD-IFC-047** · phase 0 · `V-UNIT` — If the coordinator rejects a `/v1/ops/*` request for its `reason` ([MAMEKO-OPS-031](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/operability.md)), then the dispatcher must answer 400 `reason_required`.
 - **FD-IFC-049** · phase 0 · `V-UNIT` — If the store transaction of an operator operation fails, then the dispatcher must answer 503 `unavailable`, and the control state stays unchanged.
-- **FD-IFC-050** · phase 0 · `V-UNIT` — If the coordinator rejects a force-admit or top-up request for its `expires_at` ([MAMEKO-OPS-033](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/operability.md)), then the dispatcher must answer 400 `invalid_body`.
-- **FD-IFC-083** · phase 0 · `V-UNIT` — The dispatcher must pass the request id it assigns to every `/v1/ops/*` call, the operator's Access identity and the `reason` to the coordinator's operation, which writes them on the audit row ([MAMEKO-OPS-032](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/operability.md)).
+- **FD-IFC-050** · phase 0 · `V-UNIT` — If the coordinator rejects a force-admit or top-up request for its `expires_at` ([MAMEKO-OPS-033](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/operability.md)), then the dispatcher must answer 400 `invalid_body`.
+- **FD-IFC-083** · phase 0 · `V-UNIT` — The dispatcher must pass the request id it assigns to every `/v1/ops/*` call, the operator's Access identity and the `reason` to the coordinator's operation, which writes them on the audit row ([MAMEKO-OPS-032](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/operability.md)).
 - **FD-IFC-104** · phase 2 · `V-UNIT` — When an `operators` identity posts `{ "execution_id", "decision", "reason" }` to `POST /v1/ops/stack-approvals`, with `decision` `approve` or `reject`, the dispatcher must record the decision with the execution id, the execution's commit SHA and stack, the identity, the `reason`, the request id and the time, and answer 200 with the record.
 - **FD-IFC-105** · phase 2 · `V-UNIT` — If the named execution does not exist, then the dispatcher must answer 404 `execution_not_found`; if it is not a `stack-deploy` execution whose entry sets `approval: required`, or it has ended, then the dispatcher must answer 409 `not_awaiting_approval`.
 - **FD-IFC-106** · phase 2 · `V-UNIT` — If the execution already has a recorded decision, then the dispatcher must answer 409 `conflict` and keep the first decision.
@@ -424,8 +436,8 @@ A `containment` identity tightens controls and does not release them. The order 
 
 ### Executor connection and enrollment
 
-- **FD-IFC-085** · phase 1 · `V-CONF` `V-E2E-LOCAL` — The dispatcher must pass every `device` upgrade on `/v1/executors/connect` to mameko's executor route with the overlay's `executors.planeId` as the plane id ([MAMEKO-PROTO-002](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executor-protocol.md), [MAMEKO-PROTO-003](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/executor-protocol.md)), and must accept no other device credential.
-- **FD-IFC-086** · phase 1 · `V-UNIT` `V-CONF` — When `POST /v1/executors/register` receives a device's identity, the dispatcher must write the device's executor row only through mameko's `registerDevice`, under the profile's `registration` ([MAMEKO-LEASE-091](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/placement-leases.md)).
+- **FD-IFC-085** · phase 1 · `V-CONF` `V-E2E-LOCAL` — The dispatcher must pass every `device` upgrade on `/v1/executors/connect` to mameko's executor route with the overlay's `executors.planeId` as the plane id ([MAMEKO-PROTO-002](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executor-protocol.md), [MAMEKO-PROTO-003](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/executor-protocol.md)), and must accept no other device credential.
+- **FD-IFC-086** · phase 1 · `V-UNIT` `V-CONF` — When `POST /v1/executors/register` receives a device's identity, the dispatcher must write the device's executor row only through mameko's `registerDevice`, under the profile's `registration` ([MAMEKO-LEASE-093](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/placement-leases.md)).
 - **FD-IFC-087** · phase 1 · `V-UNIT` — If `registerDevice` refuses a registration, then the dispatcher must answer 403 `registration_refused` naming the refusal reason and must write no executor row.
 - **FD-IFC-088** · phase 1 · `V-UNIT` — If the identity on a `POST /v1/executors/register` request is not in the operator overlay's `operators`, then the dispatcher must answer 403 `forbidden`.
 
@@ -449,8 +461,8 @@ A `containment` identity tightens controls and does not release them. The order 
 
 ### `fd`
 
-- **FD-IFC-063** · phase 1 · `V-UNIT` `V-DEPLOY` — `fd` must be mameko's `<cli>` built with the command name `fd` from the source archive of `crates/` of the mameko release FlareDispatch pins, with that release's embedded version, and installed in the same device bundle as that release's device executor, local scheduler and key helper ([MAMEKO-REL-036](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/releases.md), [MAMEKO-REL-037](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/releases.md), [MAMEKO-REL-038](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/releases.md), [MAMEKO-REL-049](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/releases.md)).
-- **FD-IFC-084** · phase 0 · `V-UNIT` — Every `fd` command that mameko's `<cli>` does not define must be an `fd-<subcommand>` executable on `PATH` that `fd` runs with the remaining arguments ([MAMEKO-REL-039](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/releases.md)), each mapped to the one route the `fd` commands table names.
+- **FD-IFC-063** · phase 1 · `V-UNIT` `V-DEPLOY` — `fd` must be mameko's `<cli>` built with the command name `fd` from the source archive of `crates/` of the mameko release FlareDispatch pins, with that release's embedded version, and installed in the same device bundle as that release's device executor, local scheduler and key helper ([MAMEKO-REL-036](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/releases.md), [MAMEKO-REL-037](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/releases.md), [MAMEKO-REL-038](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/releases.md), [MAMEKO-REL-049](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/releases.md)).
+- **FD-IFC-084** · phase 0 · `V-UNIT` — Every `fd` command that mameko's `<cli>` does not define must be an `fd-<subcommand>` executable on `PATH` that `fd` runs with the remaining arguments ([MAMEKO-REL-039](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/releases.md)), each mapped to the one route the `fd` commands table names.
 - **FD-IFC-064** · phase 0 · `V-UNIT` — When a command runs with `--json`, `fd` must write exactly one JSON document matching the route's response schema to stdout and every diagnostic to stderr.
 - **FD-IFC-065** · phase 0 · `V-UNIT` — `fd` must exit with the code the exit-code table assigns to the outcome.
 - **FD-IFC-066** · phase 0 · `V-UNIT` — `fd dispatch` must retry a 5xx or network failure up to 3 attempts in total with a backoff of attempt × 5 s, and must treat every 4xx as final.
@@ -472,6 +484,7 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-115** · phase 2 · `V-UNIT` — The local applier must make no GitHub write for an execution that returns a `branch.local` intent, and must refuse its plan where it holds any other intent; `fd local run` must print, for each `branch.local` intent, the branch, its head and its worktree, the `git log -p` command that shows the change from the commit it starts at, and the `git push` command that publishes the branch, with opening a draft pull request into the base branch or, in revise mode, the pull request the push updates, each value shell-quoted. A `branch.local` whose start or head is not a 40-character commit ID, whose branch or base is not a branch name, or whose worktree holds a control character must have its plan refused and print nothing.
 - **FD-IFC-116** · phase 2 · `V-UNIT` — `fd local` must run every `git` and `wt` command of the `issue-pr` workspace, its staged write and edit loop, the `pr-review` worktree and the local applier with `core.hooksPath=/dev/null` and `core.fsmonitor=false` set through `GIT_CONFIG_*` environment variables or `-c`, which take precedence over every configuration file, so no hook and no fsmonitor command that a repository, a worktree or its git directory configures runs.
 - **FD-IFC-117** · phase 2 · `V-UNIT` — Before it pushes a branch or writes a comment for an `issue-pr` execution, the local applier must read from GitHub the issue the execution names, by its input or else its worktree `issue-<n>`, and must fail the write, pushing and posting nothing, where the issue's author's association is outside `OWNER`, `MEMBER` and `COLLABORATOR`, whatever the execution's intents hold; an execution that names no issue must have its plan refused.
+- **FD-IFC-118** · phase 2 · `V-UNIT` — `fd local` must run each check of a trusted author's `issue-pr`, and each check its edit loop runs through the check runner, in a sandbox that shows the check no process outside it: on macOS a Linux container through the `docker` CLI, on an internal network with no route out, as a non-root user with every capability dropped, `no-new-privileges` and a read-only root, mounting only the worktree read-write, its `.git` read-only and a `HOME` volume of the execution's, and removed when the check ends; on Linux `bwrap` with every namespace unshared, the system and toolchain directories and the repository's git directories read-only and only the worktree, its `HOME` of FD-IFC-114 and a temporary directory of its own writable, never the worktree's `.git`, ending the check's process group when the check exits. Either sandbox must reach the network only through a proxy that opens a `CONNECT` tunnel to `registry.npmjs.org:443` and each HTTPS registry the `.npmrc` at the base commit names, and refuses every other target. Where the sandbox tool is missing or cannot start, an `issue-pr` workspace that runs checks must fail to open, and a check must fail, so the run concludes `infra: workspace: check sandbox: …` naming the tool and runs no check, unless the operator passes `--unsandboxed-checks`.
 
 ### MCP tools
 
@@ -479,7 +492,7 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-073** · phase 2 · `V-UNIT` — If an `/mcp` request carries no valid Access JWT, then the dispatcher must answer 401 `unauthenticated`.
 - **FD-IFC-074** · phase 2 · `V-UNIT` — The dispatcher must apply to the MCP `dispatch` tool the same identity, dedup, class and catalog rules as `POST /v1/dispatch/:run`.
 - **FD-IFC-075** · phase 1 · `V-UNIT` `V-E2E-LOCAL` — `fd mcp` must serve the union of the dispatcher's and the local scheduler's tools over stdio, routing `rehearse`, `lease_status` and `local-` ids to the local scheduler socket and every other call to the HTTP API with the developer's own Access token.
-- **FD-IFC-076** · phase 0 · `V-UNIT` — The local scheduler must issue local execution ids as `local-` followed by a ULID; control-plane execution ids follow [MAMEKO-ADM-032](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/admission-qos.md).
+- **FD-IFC-076** · phase 0 · `V-UNIT` — The local scheduler must issue local execution ids as `local-` followed by a ULID; control-plane execution ids follow [MAMEKO-ADM-032](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/admission-qos.md).
 - **FD-IFC-077** · phase 1 · `V-UNIT` — Every MCP tool must take its input and output schemas from the `Schema` of the route or local scheduler operation it wraps.
 - **FD-IFC-078** · phase 1 · `V-UNIT` — If `wait_seconds` exceeds 60 on `get_verdict` or `dispatch`, or 600 on `rehearse`, then the MCP tool must return the `invalid_wait` tool error.
 - **FD-IFC-079** · phase 1 · `V-UNIT` — Every MCP tool must keep its serialized result at or below 16 KiB.
@@ -488,7 +501,7 @@ A `containment` identity tightens controls and does not release them. The order 
 
 ### Upgrade gate
 
-- **FD-IFC-082** · phase 0 · `V-UNIT` `V-E2E-LOCAL` — A change to the `effect` version must merge only when the HTTP API, `fd-<subcommand>` and MCP test suites pass over the `@stability unstable` modules they use ([MAMEKO-ENG-084](https://github.com/fractalboxdev/mameko/blob/92634b64cee2ffbd0e0e4b5ecb698783ba132d67/specs/engine.md)).
+- **FD-IFC-082** · phase 0 · `V-UNIT` `V-E2E-LOCAL` — A change to the `effect` version must merge only when the HTTP API, `fd-<subcommand>` and MCP test suites pass over the `@stability unstable` modules they use ([MAMEKO-ENG-084](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/engine.md)).
 
 ## Open items
 

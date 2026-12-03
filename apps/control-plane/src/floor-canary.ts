@@ -144,7 +144,7 @@ export const admitFloorCanary = (
       requiresWorkspace: false,
       check: null,
       opsRun: true,
-      // The canary tests its own pool's image, so only that pool claims it (MAMEKO-LEASE-101).
+      // The canary tests its own pool's image, so only that pool claims it (MAMEKO-LEASE-107).
       pool,
     };
     if (known === null) yield* store.put(record);

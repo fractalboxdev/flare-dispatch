@@ -84,7 +84,7 @@ describe("fd deploy and the control plane's components", () => {
       "release",
     ]);
     // The `control` pool's container is the pool controller's own binding, a mameko `ControlPool` with no Container
-    // class (MAMEKO-EXEC-057).
+    // class (MAMEKO-EXEC-058).
     expect(doBindings[POOL_DECLARATIONS["control"]!.container]).toBe("PoolController");
     expect(containers).not.toContain("PoolController");
     expect(
@@ -96,7 +96,7 @@ describe("fd deploy and the control plane's components", () => {
       expect(containers, pool).toContain(className);
       expect(declaration.max_instances, pool).toBe(instances[className]);
       expect(declaration.admission_cap, pool).toBeLessThan(declaration.max_instances);
-      // `PoolContainer` sets `enableInternet` false, no allowed host and HTTPS interception (MAMEKO-ISO-018).
+      // `PoolContainer` sets `enableInternet` false, no allowed host and HTTPS interception (MAMEKO-ISO-022).
       const cls = exported[className] as { prototype: object };
       expect(cls.prototype instanceof PoolContainer, className).toBe(true);
     }

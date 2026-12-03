@@ -7,7 +7,7 @@ export class LocalStoreFailed extends Schema.TaggedError<LocalStoreFailed>()("Lo
   detail: Schema.String,
 }) {}
 
-/** What a rehearsal tested, as `local.register` carries it (MAMEKO-LOCAL-070, FD-LOCAL-072). */
+/** What a rehearsal tested, as `local.register` carries it (MAMEKO-LOCAL-072, FD-LOCAL-072). */
 export const Provenance = Schema.Struct({
   treeHash: Schema.String,
   baseCommit: Schema.String,
@@ -71,7 +71,7 @@ export class LocalStore extends Context.Service<
       at: number,
       since: number,
     ) => Effect.Effect<{ readonly count: number; readonly oldest: number }, LocalStoreFailed>;
-    /** The intent keys mameko's outbox holds as rows of the execution (MAMEKO-PROTO-091). */
+    /** The intent keys mameko's outbox holds as rows of the execution (MAMEKO-PROTO-098). */
     readonly heldIntents: (
       executionId: string,
     ) => Effect.Effect<ReadonlySet<string>, LocalStoreFailed>;

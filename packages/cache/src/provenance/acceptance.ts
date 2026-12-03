@@ -1,5 +1,5 @@
 // FlareDispatch's result-acceptance check (specs/provenance.md § Acceptance): the application port mameko calls before
-// the accept compare-and-set (MAMEKO-LEASE-093). It runs the twelve checks of the acceptance table on the device
+// the accept compare-and-set (MAMEKO-LEASE-095). It runs the twelve checks of the acceptance table on the device
 // statement a result submission carries, in table order, and stops at the first failure; a rejection concludes the
 // execution `failure` with the reason `provenance: <reason>`. An accepted statement consumes its nonce. A rejection that shows the signing executor or its key
 // compromised (`bad-signature`, `revoked-key`, `wrong-executor`, `code-hash-mismatch`) also quarantines that executor
@@ -40,7 +40,7 @@ export const PROVENANCE_QUARANTINE_ALARM = "provenance-quarantine";
 /** `attestation_max_age`'s default: 10 days (FD-PROV-016). */
 export const DEFAULT_ATTESTATION_MAX_AGE_MS = 10 * 24 * 3_600_000;
 
-/** One device key in the registry mameko keeps at registration, attestation and revocation (MAMEKO-LEASE-092). */
+/** One device key in the registry mameko keeps at registration, attestation and revocation (MAMEKO-LEASE-094). */
 export interface DeviceKeyRecord {
   readonly executorId: string;
   readonly publicKey: JsonWebKey;
