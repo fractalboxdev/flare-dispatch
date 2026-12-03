@@ -4,7 +4,7 @@
 // sandbox, so it imports Node APIs and the control plane never loads it.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { Effect, Schema } from "effect";
 import {
@@ -101,8 +101,10 @@ export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, 
         deleted.push(path);
         continue;
       }
+      // A symbolic link is staged as git stores it, its target path, never the file it points to.
       const bytes = yield* Effect.tryPromise({
-        try: () => readFile(absolute),
+        try: () =>
+          stat.isSymbolicLink() ? readlink(absolute, { encoding: "buffer" }) : readFile(absolute),
         catch: (cause) => new StagingFailed({ step: "read", detail: `${path}: ${String(cause)}` }),
       });
       const digest = sha256Hex(bytes);

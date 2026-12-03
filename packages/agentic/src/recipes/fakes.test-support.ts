@@ -59,9 +59,7 @@ export const recorder = (files: Record<string, string> = {}): Recorder => ({
 });
 
 const lintOf = (lint: FakeOptions["lint"]) =>
-  lint === undefined
-    ? {}
-    : { lint: (paths: readonly string[]) => Effect.sync(() => lint(paths)) };
+  lint === undefined ? {} : { lint: (paths: readonly string[]) => Effect.sync(() => lint(paths)) };
 
 export const fakeServices = (rec: Recorder, options: FakeOptions = {}) =>
   Layer.mergeAll(

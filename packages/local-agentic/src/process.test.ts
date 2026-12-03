@@ -36,6 +36,28 @@ describe.skipIf(process.platform === "win32")("local process trees", () => {
     await waitFor(() => !running(pid));
   });
 
+  it("[FD-IFC-118] ends what a check left running in the background once it exits, and only where asked", async () => {
+    const background = (reapGroup: boolean) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const local = yield* LocalProcess;
+          return yield* local.run("sh", ["-c", "sleep 30 >/dev/null 2>&1 & echo $!"], {
+            cwd: tmpdir(),
+            timeoutMs: 60000,
+            reapGroup,
+          });
+        }).pipe(Effect.provide(LocalProcessLive)),
+      ).then((r) => Number(r.stdout.trim()));
+    const kept = await background(false);
+    try {
+      expect(running(kept)).toBe(true);
+    } finally {
+      process.kill(kept, "SIGKILL");
+    }
+    const reaped = await background(true);
+    await waitFor(() => !running(reaped));
+  });
+
   it("[FD-IFC-108] waits for descendant termination when an execution is interrupted", async () => {
     const root = mkdtempSync(join(tmpdir(), "fd-process-"));
     const pidFile = join(root, "child.pid");

@@ -1,4 +1,6 @@
 export * from "./applier.ts";
+export * from "./check-container.ts";
+export * from "./check-runner.ts";
 export * from "./contextful.ts";
 export * from "./github.ts";
 export * from "./github-reads.ts";
@@ -6,4 +8,5 @@ export * from "./intents.ts";
 export * from "./model.ts";
 export * from "./process.ts";
 export * from "./runner.ts";
+export * from "./sandbox.ts";
 export * from "./workspace.ts";

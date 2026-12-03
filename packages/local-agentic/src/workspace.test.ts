@@ -1,16 +1,19 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
+import { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { editLoopUnavailable, IssueWorkspaces } from "@fractalboxdev/flare-dispatch-agentic";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { fakeGithub, type ProcessCall } from "./fakes.test-support.ts";
+import { fakeGithub, ok, type ProcessCall } from "./fakes.test-support.ts";
 import { intentLog } from "./intents.ts";
-import { LocalProcess, LocalProcessLive } from "./process.ts";
+import { LocalProcess, LocalProcessLive, type ProcessResult } from "./process.ts";
 import {
   checkEnv,
-  EDIT_LOOP_COMMANDS,
+  editLoopCommands,
   editLoopCommand,
   editLoopSettings,
   loopFailed,
@@ -31,12 +34,53 @@ const git = (cwd: string, ...args: string[]) =>
     },
   });
 
+/** Whether this machine runs macOS checks: macOS, with a `docker` that reaches a container engine. */
+const containers =
+  process.platform === "darwin" &&
+  spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0;
+
+/** Whether `command` is an executable along this process's `PATH`. */
+const onPath = (command: string) =>
+  (process.env.PATH ?? "").split(":").some((d) => d !== "" && existsSync(join(d, command)));
+
+/** The lockfile of a fixture repository whose one dependency comes from the npm registry. */
+const FIXTURE_LOCK = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      is-number:
+        specifier: 7.0.0
+        version: 7.0.0
+
+packages:
+
+  is-number@7.0.0:
+    resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+    engines: {node: '>=0.12.0'}
+
+snapshots:
+
+  is-number@7.0.0: {}
+`;
+
 /**
  * A repository and a stand-in for `wt add`: `git fetch` is answered locally, and `wt add` makes a worktree in a
  * temporary directory, so the test reaches neither GitHub nor the real worktree root.
  */
 const fixture = (
-  claude: { readonly exitCode: number; readonly stdout: string } = { exitCode: 0, stdout: "{}" },
+  claude: {
+    readonly exitCode: number;
+    readonly stdout: string;
+    /** A shell command the stand-in for the loop runs with the loop's environment, its output the loop's result. */
+    readonly script?: string;
+  } = { exitCode: 0, stdout: "{}" },
+  answer?: (call: ProcessCall) => ProcessResult | undefined,
 ) => {
   const root = mkdtempSync(join(tmpdir(), "fd-ws-"));
   const checkout = join(root, "repo");
@@ -53,6 +97,8 @@ const fixture = (
       return {
         run: (command, args, options) => {
           calls.push({ command, args, options });
+          const answered = answer?.({ command, args, options });
+          if (answered !== undefined) return Effect.succeed(answered);
           if (command === "git" && args[0] === "fetch")
             return Effect.succeed({ started: true, exitCode: 0, stdout: "", stderr: "" });
           if (command === "wt" && args[0] === "path")
@@ -73,6 +119,11 @@ const fixture = (
               (r) => ({ ...r, stdout: `${dir}\n` }),
             );
           }
+          if (command === "claude" && claude.script !== undefined)
+            return Effect.map(live.run("sh", ["-c", claude.script], options), (r) => ({
+              ...r,
+              stdout: JSON.stringify({ result: `${r.stdout}${r.stderr}` }),
+            }));
           if (command === "claude")
             return Effect.sync(() => {
               writeFileSync(join(options.cwd, "a.txt"), "two\n");
@@ -120,6 +171,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-7",
           branch: "issue-7",
           branchPrefix: "issue-",
+          checks: false,
           base: undefined,
         });
         yield* ws.edit("fix it", { shell: true });
@@ -170,6 +222,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-9",
           branch: "issue-9",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         yield* ws.edit("fix it", { shell: false });
@@ -216,6 +269,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-11",
           branch: "issue-11",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         yield* ws.edit("fix it", { shell: false });
@@ -268,6 +322,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-8",
           branch: "issue-8",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         writeFileSync(join(ws.dir, "package.json"), "{}\n");
@@ -306,6 +361,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-5",
           branch,
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         }),
       );
@@ -367,6 +423,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-3",
           branch: "flare-dispatch/issue-3",
           branchPrefix: "flare-dispatch/issue-3",
+          checks: false,
           base: "main",
           revise: { pull: 9, headSha: sha },
         }),
@@ -414,6 +471,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-9",
           branch: "issue-9",
           branchPrefix: "fix/",
+          checks: false,
           base: "main",
         });
         writeFileSync(join(ws.dir, "a.txt"), "three\n");
@@ -444,7 +502,7 @@ describe("issue-pr's local workspace", () => {
       "--permission-prompts",
       "none",
       "--disallowedTools",
-      "WebFetch WebSearch",
+      "WebFetch WebSearch Bash(git:*)",
       "--no-session-persistence",
       "--output-format",
       "json",
@@ -452,8 +510,13 @@ describe("issue-pr's local workspace", () => {
     expect(editLoopCommand("codex", "m", false)).toBeNull();
   });
 
-  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to the check commands", () => {
-    const claude = editLoopCommand("claude", "claude-opus-5-5", true) ?? ([] as readonly string[]);
+  it("[FD-AGT-116] runs a trusted issue's edit loop restricted too, adding Bash held to exact check-runner commands", () => {
+    const runner = "/state/executions/e1/bin/fd-check";
+    const claude =
+      editLoopCommand("claude", "claude-opus-5-5", true, undefined, {
+        path: runner,
+        names: ["install", "test"],
+      }) ?? ([] as readonly string[]);
     expect(claude).toEqual([
       "claude",
       "-p",
@@ -468,16 +531,45 @@ describe("issue-pr's local workspace", () => {
       "--permission-prompts",
       "none",
       "--allowedTools",
-      EDIT_LOOP_COMMANDS.join(" "),
+      `Bash(${runner}) Bash(${runner} install) Bash(${runner} test)`,
       "--disallowedTools",
-      "WebFetch WebSearch",
+      "WebFetch WebSearch Bash(git:*)",
       "--no-session-persistence",
       "--output-format",
       "json",
     ]);
     expect(claude).not.toContain("--setting-sources");
-    expect(EDIT_LOOP_COMMANDS.every((c) => c.startsWith("Bash("))).toBe(true);
-    expect(editLoopCommand("codex", "m", true)?.slice(0, 2)).toEqual(["codex", "exec"]);
+  });
+
+  it("[FD-AGT-116] allows the trusted loop no command that writes outside the worktree: no git, no wildcard, no argument but a check's name", () => {
+    const runner = "/state/executions/e1/bin/fd-check";
+    const rules = editLoopCommands(runner, ["install", "lint", "typecheck", "test"]);
+    // `git diff --output=<path>` and `git log --output=<path>` write any path as the operator, so no git command is
+    // allowed, and the argv denies git outright, since Claude Code approves a read-only command with no rule.
+    expect(rules.join(" ")).not.toMatch(/\bgit\b/);
+    const argv =
+      editLoopCommand("claude", "m", true, undefined, { path: runner, names: ["test"] }) ??
+      ([] as readonly string[]);
+    expect(argv[argv.indexOf("--disallowedTools") + 1]?.split(" ")).toContain("Bash(git:*)");
+    // No rule lets the loop's own shell run a package script or a build tool.
+    expect(rules.join(" ")).not.toMatch(/pnpm|npm|cargo|node|npx|yarn|sh -c/);
+    // Each rule is one exact command, so no argument, redirection or second command matches it.
+    expect(rules.every((r) => !r.includes("*"))).toBe(true);
+    expect(rules).toEqual([
+      `Bash(${runner})`,
+      `Bash(${runner} install)`,
+      `Bash(${runner} lint)`,
+      `Bash(${runner} typecheck)`,
+      `Bash(${runner} test)`,
+    ]);
+  });
+
+  it("[FD-AGT-116] starts a trusted issue's codex loop only where the operator ran the checks unsandboxed", () => {
+    expect(editLoopCommand("codex", "m", true)).toBeNull();
+    expect(editLoopCommand("codex", "m", true, undefined, undefined, true)?.slice(0, 2)).toEqual([
+      "codex",
+      "exec",
+    ]);
   });
 
   it("[FD-AGT-116] gives the restricted loop the operator's API key helper as its only setting", async () => {
@@ -507,6 +599,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-12",
           branch: "issue-12",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         yield* ws.edit("fix it", { shell: false });
@@ -566,6 +659,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-13",
           branch: "issue-13",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         return yield* ws.edit("fix it", { shell: false });
@@ -639,6 +733,7 @@ describe("issue-pr's local workspace", () => {
       editModel: "m",
       env: { PATH: process.env.PATH, HOME: "/Users/op", GH_TOKEN: "ghp_x", SECRET_X: "s" },
       intents: intentLog(),
+      unsandboxedChecks: true,
     }).pipe(
       Layer.provide(Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer)),
     );
@@ -649,6 +744,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-8",
           branch: "issue-8",
           branchPrefix: "issue-",
+          checks: true,
           base: "main",
         });
         return yield* ws.run('test -d "$HOME" && printf %s "$HOME"', 60_000);
@@ -685,6 +781,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-6",
           branch,
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         }),
       );
@@ -715,6 +812,7 @@ describe("issue-pr's local workspace", () => {
           name: "issue-11",
           branch: "issue-11",
           branchPrefix: "issue-",
+          checks: false,
           base: "main",
         });
         writeFileSync(join(ws.dir, "a.txt"), "edited\n");
@@ -726,5 +824,366 @@ describe("issue-pr's local workspace", () => {
       }).pipe(Effect.provide(layer)),
     );
     expect(read).toEqual({ base: "one\n", now: "edited\n", none: null });
+  });
+
+  describe("[FD-IFC-118] the check sandbox", () => {
+    /** A workspace layer over the fixture, with the platform and env the test names. */
+    const sandboxed = (
+      f: ReturnType<typeof fixture>,
+      platform: NodeJS.Platform,
+      env: NodeJS.ProcessEnv = process.env,
+    ) =>
+      localIssueWorkspacesLayer({
+        checkout: f.checkout,
+        executionDir: join(f.root, "exec"),
+        editLoop: "claude",
+        editModel: "m",
+        env,
+        intents: intentLog(),
+        platform,
+      }).pipe(
+        Layer.provide(
+          Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+        ),
+      );
+    const openIssue = (n: number, checks: boolean) =>
+      Effect.flatMap(IssueWorkspaces, (w) =>
+        w.open({
+          repository: "o/r",
+          name: `issue-${n}`,
+          branch: `issue-${n}`,
+          branchPrefix: "issue-",
+          checks,
+          base: "main",
+        }),
+      );
+    const failure = (exit: Exit.Exit<unknown, unknown>) =>
+      Exit.isFailure(exit) ? JSON.stringify(exit.cause) : "";
+
+    it("[FD-IFC-118] fails a run that checks, naming the missing tool, and runs no check unsandboxed; an untrusted author's workspace opens as before", async () => {
+      const f = fixture(undefined, (call) =>
+        call.command === "bwrap"
+          ? { started: false, exitCode: null, stdout: "", stderr: "spawn bwrap ENOENT" }
+          : undefined,
+      );
+      const layer = sandboxed(f, "linux");
+      const opened = await Effect.runPromiseExit(openIssue(20, true).pipe(Effect.provide(layer)));
+      expect(failure(opened)).toContain(
+        "check sandbox: bwrap is not available: spawn bwrap ENOENT; pass --unsandboxed-checks",
+      );
+      // No worktree was made for the failed run.
+      expect(f.calls.some((c) => c.command === "wt" && c.args[0] === "add")).toBe(false);
+
+      const untrusted = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const ws = yield* openIssue(21, false);
+          return yield* ws.run("pnpm test", 60_000);
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(failure(untrusted)).toContain("check sandbox: bwrap is not available");
+      expect(f.calls.some((c) => c.command === "sh")).toBe(false);
+
+      const windows = await Effect.runPromiseExit(
+        openIssue(22, true).pipe(Effect.provide(sandboxed(fixture(), "win32"))),
+      );
+      expect(failure(windows)).toContain("check sandbox: fd local has no check sandbox on win32");
+
+      const noDocker = fixture(undefined, (call) =>
+        call.command === "docker"
+          ? { started: false, exitCode: null, stdout: "", stderr: "spawn docker ENOENT" }
+          : undefined,
+      );
+      const mac = await Effect.runPromiseExit(
+        openIssue(26, true).pipe(Effect.provide(sandboxed(noDocker, "darwin"))),
+      );
+      expect(failure(mac)).toContain(
+        "check sandbox: docker is not available: spawn docker ENOENT; pass --unsandboxed-checks",
+      );
+    }, 30_000);
+
+    it("[FD-AGT-116] fails a trusted run on the codex edit loop before it opens, unless the operator ran the checks unsandboxed", async () => {
+      const codex = (unsandboxedChecks: boolean) => {
+        const f = fixture(undefined, (call) => (call.command === "bwrap" ? ok() : undefined));
+        return localIssueWorkspacesLayer({
+          checkout: f.checkout,
+          executionDir: join(f.root, "exec"),
+          editLoop: "codex",
+          editModel: "m",
+          env: process.env,
+          intents: intentLog(),
+          platform: "linux",
+          unsandboxedChecks,
+        }).pipe(
+          Layer.provide(
+            Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+          ),
+        );
+      };
+      const refused = await Effect.runPromiseExit(
+        openIssue(30, true).pipe(Effect.provide(codex(false))),
+      );
+      expect(failure(refused)).toContain(
+        "the codex edit loop runs its commands outside the check sandbox; use --edit-loop claude, or pass --unsandboxed-checks",
+      );
+      const allowed = await Effect.runPromiseExit(
+        openIssue(31, true).pipe(Effect.provide(codex(true))),
+      );
+      expect(Exit.isSuccess(allowed)).toBe(true);
+    });
+
+    it("[FD-IFC-118] runs a Linux check under bwrap in its own network namespace, reaching the registry proxy alone", async () => {
+      const f = fixture(undefined, (call) => (call.command === "bwrap" ? ok() : undefined));
+      const env = { ...process.env, GH_TOKEN: "ghp_x", COREPACK_HOME: "/op/.cache/corepack" };
+      const out = await Effect.runPromise(
+        Effect.gen(function* () {
+          const ws = yield* openIssue(23, true);
+          return { dir: ws.dir, r: yield* ws.run("pnpm test", 60_000) };
+        }).pipe(Effect.provide(sandboxed(f, "linux", env))),
+      );
+      expect(out.r.exitCode).toBe(0);
+      expect(f.calls.some((c) => c.command === "sh")).toBe(false);
+      const [probe, check] = f.calls.filter((c) => c.command === "bwrap");
+      // Whatever the check left running in its process group ends when it exits.
+      expect(check?.options.reapGroup).toBe(true);
+      expect(probe?.args).toEqual([
+        "--unshare-all",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "true",
+      ]);
+      const args = check?.args ?? [];
+      expect(args).toContain("--unshare-all");
+      expect(args).not.toContain("--share-net");
+      expect(args.slice(-3)).toEqual(["sh", "-c", "pnpm test"]);
+      const binds = args.flatMap((a, i) => (a === "--bind" ? [`${args[i + 1]}`] : []));
+      const home = join(f.root, "exec", "check-home");
+      expect(binds).toEqual(expect.arrayContaining([out.dir, home]));
+      expect(args.lastIndexOf(join(out.dir, ".git"))).toBeGreaterThan(args.indexOf(out.dir));
+      // The proxy's socket directory is bound in for the check and removed after it.
+      const socket = args[args.indexOf("-e") + 2] ?? "";
+      expect(binds).toContain(join(socket, ".."));
+      expect(existsSync(socket)).toBe(false);
+      const checkEnvSeen = check?.options.env ?? {};
+      expect(checkEnvSeen).toMatchObject({
+        HOME: home,
+        HTTPS_PROXY: "http://127.0.0.1:3128",
+        CI: "true",
+      });
+      // The check's temporary directory is its own, bound in for the check and removed after it.
+      const tmp = checkEnvSeen["TMPDIR"] ?? "";
+      expect(binds).toContain(tmp);
+      expect(tmp).not.toBe(process.env["TMPDIR"]);
+      expect(existsSync(tmp)).toBe(false);
+      expect(checkEnvSeen["GH_TOKEN"]).toBeUndefined();
+      expect(checkEnvSeen["COREPACK_HOME"]).toBeUndefined();
+    });
+
+    /** The fixture repository: one registry dependency, and a test that also prints where it runs. */
+    const registryFixture = (f: ReturnType<typeof fixture>) => {
+      writeFileSync(
+        join(f.checkout, "package.json"),
+        `${JSON.stringify({
+          name: "fixture",
+          private: true,
+          scripts: { test: 'node --test && uname -s && echo "HOME=$HOME"' },
+          dependencies: { "is-number": "7.0.0" },
+        })}\n`,
+      );
+      writeFileSync(join(f.checkout, "pnpm-lock.yaml"), FIXTURE_LOCK);
+      writeFileSync(
+        join(f.checkout, "number.test.mjs"),
+        'import { test } from "node:test";\nimport assert from "node:assert";\nimport isNumber from "is-number";\ntest("a number", () => assert.ok(isNumber(5)));\n',
+      );
+      git(f.checkout, "add", "-A");
+      git(f.checkout, "commit", "-q", "-m", "fixture");
+      git(f.checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
+    };
+
+    /** The check containers and run resources `docker` still lists for the names the calls used. */
+    const leftovers = (calls: readonly ProcessCall[]) => {
+      const names = calls.flatMap((c) =>
+        c.command === "docker" && c.args[0] === "run"
+          ? [String(c.args[c.args.indexOf("--name") + 1])]
+          : [],
+      );
+      const run = /^fd-check-[0-9a-f]{8}/.exec(names[0] ?? "")?.[0] ?? "fd-check-none";
+      const list = (...args: string[]) =>
+        execFileSync("docker", args, { encoding: "utf8" })
+          .split("\n")
+          .filter((l) => l.startsWith(run));
+      return {
+        names,
+        containers: list("ps", "--all", "--format", "{{.Names}}"),
+        networks: list("network", "ls", "--format", "{{.Name}}"),
+        volumes: list("volume", "ls", "--format", "{{.Name}}"),
+      };
+    };
+
+    /** Whether `pid`'s environment holds `marker`, read as any process of the operator's can: `KERN_PROCARGS2`. */
+    const procargsShows = (pid: number, marker: string) =>
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          [
+            "import ctypes,sys",
+            "libc=ctypes.CDLL(None)",
+            "mib=(ctypes.c_int*3)(1,49,int(sys.argv[1]))",
+            "size=ctypes.c_size_t(0)",
+            "libc.sysctl(mib,3,None,ctypes.byref(size),None,0)",
+            "buf=ctypes.create_string_buffer(size.value)",
+            "libc.sysctl(mib,3,buf,ctypes.byref(size),None,0)",
+            'sys.stdout.write("visible" if sys.argv[2].encode() in buf.raw[:size.value] else "hidden")',
+          ].join("\n"),
+          String(pid),
+          marker,
+        ],
+        { encoding: "utf8" },
+      ) === "visible";
+
+    it.runIf(containers)(
+      "[FD-IFC-118] confines a macOS check to its container: no process or loopback service of this machine, no host but the registries, nothing left after it",
+      async () => {
+        const f = fixture();
+        // A process of the operator's whose environment holds a marker, and a service on this machine's loopback.
+        const marker = `fd-probe-${randomBytes(6).toString("hex")}`;
+        const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], {
+          env: { ...process.env, FD_PROBE_MARKER: marker },
+          stdio: "ignore",
+        });
+        const service = createHttpServer((_req, res) => res.end("host-service"));
+        await new Promise<void>((r) => service.listen(0, "127.0.0.1", r));
+        const port = (service.address() as AddressInfo).port;
+        try {
+          // Outside the container the marker is readable, so its absence inside is the container's doing.
+          if (onPath("python3")) expect(procargsShows(holder.pid ?? 0, marker)).toBe(true);
+          const script = [
+            `echo "environ=$(grep -sl ${marker} /proc/[0-9]*/environ | wc -l)"`,
+            `echo "processes=$(ls -d /proc/[0-9]* | wc -l)"`,
+            `curl -fsS -m 5 -o /dev/null http://host.docker.internal:${port}/; echo "hostname=$?"`,
+            `curl -fsS -m 5 --noproxy '*' -o /dev/null http://host.docker.internal:${port}/; echo "hostdirect=$?"`,
+            `curl -sS -m 5 --noproxy '*' -o /dev/null https://1.1.1.1/; echo "direct=$?"`,
+            `curl -sS -m 10 -o /dev/null https://example.com/; echo "other=$?"`,
+            `echo x >> .git; echo "dotgit=$?"`,
+            `echo x > /etc/planted; echo "root=$?"`,
+            `echo x > own.txt; echo "worktree=$?"`,
+            "sleep 300 & echo background=started",
+          ].join("\n");
+          const r = await Effect.runPromise(
+            Effect.gen(function* () {
+              const ws = yield* openIssue(27, true);
+              const run = yield* ws.run(script, 120_000);
+              return { run, left: leftovers(f.calls) };
+            }).pipe(Effect.provide(sandboxed(f, "darwin"))),
+          );
+          const status = Object.fromEntries(
+            [...r.run.stdout.matchAll(/^(\w+)=(\S+)$/gm)].map((m) => [m[1], m[2]]),
+          );
+          expect(status["environ"]).toBe("0");
+          expect(Number(status["processes"])).toBeLessThan(10);
+          expect(status["hostname"]).not.toBe("0");
+          expect(status["hostdirect"]).not.toBe("0");
+          expect(status["direct"]).not.toBe("0");
+          expect(status["other"]).not.toBe("0");
+          expect(status["dotgit"]).not.toBe("0");
+          expect(status["root"]).not.toBe("0");
+          expect(status["worktree"]).toBe("0");
+          expect(status["background"]).toBe("started");
+          expect(r.run.stdout).not.toContain("host-service");
+          expect(r.run.stderr).toMatch(
+            /The check sandbox refused a connection to http:\/\/host\.docker\.internal:\d+\/, example\.com:443; a check reaches only registry\.npmjs\.org:443\./,
+          );
+          // The check's container, its background process with it, is gone once the check returns.
+          expect(r.left.names.filter((n) => n.includes("-run-"))).toHaveLength(1);
+          expect(r.left.containers.filter((c) => c.includes("-run-"))).toEqual([]);
+          // The run's proxy, networks and HOME volume are gone once the execution ends.
+          const after = leftovers(f.calls);
+          expect(after).toMatchObject({ containers: [], networks: [], volumes: [] });
+        } finally {
+          holder.kill("SIGKILL");
+          service.close();
+        }
+      },
+      300_000,
+    );
+
+    it.runIf(containers)(
+      "[FD-IFC-118] installs a fixture repository's dependency from the registry and passes its test in a macOS check's container",
+      async () => {
+        const f = fixture();
+        registryFixture(f);
+        const out = await Effect.runPromise(
+          Effect.gen(function* () {
+            const ws = yield* openIssue(28, true);
+            return yield* ws.run("pnpm install --frozen-lockfile && pnpm test", 600_000);
+          }).pipe(Effect.provide(sandboxed(f, "darwin"))),
+        );
+        expect(out.exitCode, out.stderr).toBe(0);
+        expect(out.stdout).toMatch(/[#ℹ] pass 1/);
+        // pnpm's store is in the check's HOME, never beside the worktree.
+        expect(out.stdout).not.toContain(".pnpm-store");
+        expect(out.stdout).toContain("Linux");
+        expect(out.stdout).toContain("HOME=/home/node");
+      },
+      600_000,
+    );
+
+    it.runIf(containers)(
+      "[FD-AGT-116] runs a trusted edit loop's checks only through the runner, in the check's container",
+      async () => {
+        const runner = (root: string) => join(root, "exec", "bin", "fd-check");
+        const root = mkdtempSync(join(tmpdir(), "fd-runner-"));
+        const f = fixture({
+          exitCode: 0,
+          stdout: "",
+          script: [
+            `'${runner(root)}'; echo "all=$?"`,
+            `'${runner(root)}' curl; echo "usage=$?"`,
+            'echo "loop-home=$HOME"',
+          ].join("\n"),
+        });
+        // The runner's path is under the execution's directory, which the stand-in for the loop names in advance.
+        const layer = localIssueWorkspacesLayer({
+          checkout: f.checkout,
+          executionDir: join(root, "exec"),
+          editLoop: "claude",
+          editModel: "m",
+          env: process.env,
+          intents: intentLog(),
+          platform: "darwin",
+        }).pipe(
+          Layer.provide(
+            Layer.merge(f.processes, fakeGithub(() => ({ status: 200, body: {} })).layer),
+          ),
+        );
+        registryFixture(f);
+        const out = await Effect.runPromise(
+          Effect.gen(function* () {
+            const ws = yield* openIssue(29, true);
+            return { runner: ws.checkRunner, loop: yield* ws.edit("fix it", { shell: true }) };
+          }).pipe(Effect.provide(layer)),
+        );
+        expect(out.runner).toBe(runner(root));
+        const output = out.loop.output ?? "";
+        expect(output).toContain("$ pnpm install --frozen-lockfile");
+        expect(output).toContain("$ pnpm test");
+        expect(output).toMatch(/[#ℹ] pass 1/);
+        expect(output).toContain("Linux");
+        expect(output).toContain("HOME=/home/node");
+        expect(output).toContain("all=0");
+        expect(output).toContain("usage: fd-check [install | test]");
+        expect(output).toContain("usage=2");
+        // The loop itself keeps this machine's HOME; only the runner reaches the container.
+        expect(output).toContain(`loop-home=${process.env["HOME"] ?? ""}`);
+        const loopArgs = f.calls.find((c) => c.command === "claude")?.args ?? [];
+        expect(loopArgs[loopArgs.indexOf("--allowedTools") + 1]).toBe(
+          `Bash(${runner(root)}) Bash(${runner(root)} install) Bash(${runner(root)} test)`,
+        );
+        expect(existsSync(runner(root))).toBe(true);
+      },
+      600_000,
+    );
   });
 });

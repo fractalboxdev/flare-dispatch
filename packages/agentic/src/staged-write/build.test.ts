@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -69,6 +69,36 @@ describe("buildStagedWrite", () => {
     ]);
     expect(deleted).toEqual(["removed.txt"]);
     expect(manifest.baseCommit).toBe(base);
+  });
+
+  it("[FD-AGT-013] stores a symbolic link as its target path, never the file it points to", async () => {
+    const { dir, base } = await repo();
+    const outside = await mkdtemp(join(tmpdir(), "fd-outside-"));
+    dirs.push(outside);
+    await writeFile(join(outside, "private.txt"), "outside the checkout\n");
+    await symlink(join(outside, "private.txt"), join(dir, "link.txt"));
+    const staging = await mkdtemp(join(tmpdir(), "fd-staging-"));
+    dirs.push(staging);
+    const { manifest } = await Effect.runPromise(
+      buildStagedWrite({
+        checkout: dir,
+        baseCommit: base,
+        stagingDir: staging,
+        branch: "flare-dispatch/x",
+        baseBranch: "main",
+        message: "m",
+        pr: { title: "t", body: "b", draft: true, labels: [] },
+      }),
+    );
+    const link = manifest.entries.find((e) => e.path === "link.txt");
+    expect(link).toEqual({
+      path: "link.txt",
+      mode: "120000",
+      digest: sha(join(outside, "private.txt")),
+    });
+    expect(await readFile(join(staging, "blobs", link?.digest as string), "utf8")).toBe(
+      join(outside, "private.txt"),
+    );
   });
 
   it("[FD-AGT-013] stores each blob byte for byte under its SHA-256 digest, with its mode", async () => {

@@ -19,6 +19,8 @@ export interface ProcessOptions {
   readonly stdin?: string;
   /** The environment; the local process's own when absent. */
   readonly env?: NodeJS.ProcessEnv;
+  /** On POSIX, ends the command's process group once the command exits too, so nothing it started outlives it. */
+  readonly reapGroup?: boolean;
 }
 
 export class LocalProcess extends Context.Service<
@@ -35,7 +37,10 @@ export class LocalProcess extends Context.Service<
 /** Output past 16 MiB per stream is dropped. */
 const OUTPUT_CAP = 16 * 1024 * 1024;
 
-/** `LocalProcess` terminates the command's process group on POSIX and its process tree on Windows. */
+/**
+ * `LocalProcess` terminates the command's process group on POSIX and its process tree on Windows on a timeout or an
+ * interruption, and after the command exits where `reapGroup` asks for it.
+ */
 export const LocalProcessLive = Layer.succeed(LocalProcess, {
   run: (command, args, options) =>
     Effect.callback<ProcessResult>((resume) => {
@@ -51,8 +56,8 @@ export const LocalProcessLive = Layer.succeed(LocalProcess, {
         env: options.env ?? process.env,
         detached: process.platform !== "win32",
       });
-      const terminate = () => {
-        if (finished || child.pid === undefined) return;
+      const terminate = (force = false) => {
+        if ((finished && !force) || child.pid === undefined) return;
         if (process.platform === "win32") {
           const killer = spawn(
             join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "taskkill.exe"),
@@ -68,7 +73,7 @@ export const LocalProcessLive = Layer.succeed(LocalProcess, {
           }
         }
       };
-      const timer = setTimeout(terminate, options.timeoutMs);
+      const timer = setTimeout(() => terminate(), options.timeoutMs);
       child.stdout.on("data", (c: Buffer) => {
         if (stdout.length < OUTPUT_CAP) stdout += c.toString("utf8");
       });
@@ -85,6 +90,8 @@ export const LocalProcessLive = Layer.succeed(LocalProcess, {
         finished = true;
         closed();
         clearTimeout(timer);
+        // The group outlives its leader while a member lives; on Windows the exited PID may already name another tree.
+        if (options.reapGroup === true && process.platform !== "win32") terminate(true);
         resume(Effect.succeed({ started: true, exitCode: code, stdout, stderr }));
       });
       child.stdin.on("error", () => {});
