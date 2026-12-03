@@ -6,7 +6,7 @@
 // `gate-job` recipe on a scripted host; a requeued child that cannot be placed ends with no verdict.
 //
 // Two layers restart a job, and for each class exactly one of them does. The control plane requeues a child execution
-// whose result is an `infra:` failure under a new epoch up to its class's retry bound (mameko MAMEKO-ADM-083,
+// whose result is an `infra:` failure under a new epoch up to its class's retry bound (mameko MAMEKO-ADM-084,
 // FD-PROF-009): once for `required`, `interactive` and `batch` (on a device), and for `release` the `gate-job` run's
 // own declared retries, which are none. The parent restarts a `release` job as a new child up to the job's declared
 // `retries` (default 2, FD-GATE-060), and no job of another class. A child that cannot start or ends with no verdict
@@ -74,7 +74,7 @@ interface JobPlan {
 export interface Plan {
   readonly className: string;
   readonly release: boolean;
-  /** The control plane's requeues of one child execution after an `infra:` result (MAMEKO-ADM-083). */
+  /** The control plane's requeues of one child execution after an `infra:` result (MAMEKO-ADM-084). */
   readonly requeues: number;
   readonly window: number;
   readonly jobs: readonly JobPlan[];

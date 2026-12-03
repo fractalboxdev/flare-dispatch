@@ -161,7 +161,7 @@ describe("load", () => {
     ]);
   });
 
-  it("MAMEKO-LEASE-093 the profile declares provenance, the acceptance check's reason kind, in category policy", () => {
+  it("MAMEKO-LEASE-095 the profile declares provenance, the acceptance check's reason kind, in category policy", () => {
     expect(profile.reason_kinds).toEqual({ provenance: "policy" });
     expect(acceptanceReasonKinds).toEqual(["provenance"]);
   });
@@ -437,11 +437,11 @@ describe("class catalogue", () => {
     expect(cls("interactive").terminal_outcome).toEqual({ outcome: "failure", reason: "budget" });
   });
 
-  it("MAMEKO-ADM-060 batch ends deferred", () => {
+  it("MAMEKO-ADM-061 batch ends deferred", () => {
     expect(cls("batch").terminal_outcome).toBe("deferred");
   });
 
-  it("MAMEKO-ADM-079 only interactive and batch are sheddable", () => {
+  it("MAMEKO-ADM-080 only interactive and batch are sheddable", () => {
     expect(profile.classes.filter((c) => c.sheddable === true).map((c) => c.name)).toEqual([
       "interactive",
       "batch",

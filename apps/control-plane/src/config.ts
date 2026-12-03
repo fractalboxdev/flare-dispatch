@@ -393,7 +393,7 @@ export const channelConfig = (profile: Profile): ExecutorChannelEnv["MAMEKO_CHAN
   ),
   notApplicableDetails: [...profile.outcome_mapping.not_applicable_details],
   // Each class's retry bound after an infrastructure failure: `release` the run's declared retries, `required` and
-  // `interactive` 1, `batch` one retry on a device (FD-PROF-009, MAMEKO-ADM-083).
+  // `interactive` 1, `batch` one retry on a device (FD-PROF-009, MAMEKO-ADM-084).
   classRetries: Object.fromEntries(
     profile.classes.flatMap((c) => (c.retries === undefined ? [] : [[c.name, c.retries]])),
   ),
@@ -409,7 +409,7 @@ export const channelConfig = (profile: Profile): ExecutorChannelEnv["MAMEKO_CHAN
 
 /**
  * The stage configuration. A device execution has no container rate and the channel takes no hold at claim, so each
- * class's hold terms are zero. A staged intent is written only for an outcome its kind is applied for (MAMEKO-RUN-078).
+ * class's hold terms are zero. A staged intent is written only for an outcome its kind is applied for (MAMEKO-RUN-081).
  */
 export const executionConfig = (
   profile: Profile,

@@ -1,5 +1,5 @@
 // The pool controller logs the reason of an infrastructure failure a lease reports: the channel requeues the execution
-// as `infra-retry` and keeps no reason (MAMEKO-ADM-083).
+// as `infra-retry` and keeps no reason (MAMEKO-ADM-084).
 import { describe, expect, it } from "vitest";
 import { infraFailureOf } from "../src/durable-objects.ts";
 
@@ -7,7 +7,7 @@ const result = (outcome: unknown) =>
   JSON.stringify({ type: "exec.result", id: "1", execution_id: "01JEX", epoch: 4, outcome });
 
 describe("an infrastructure failure's log line", () => {
-  it("MAMEKO-ADM-083 names the execution, epoch and reason of an `infra:` failure, and nothing else", () => {
+  it("MAMEKO-ADM-084 names the execution, epoch and reason of an `infra:` failure, and nothing else", () => {
     expect(
       infraFailureOf(result({ status: "failure", reason: "infra: CheckoutFailed: 403" })),
     ).toEqual({ executionId: "01JEX", epoch: 4, reason: "infra: CheckoutFailed: 403" });

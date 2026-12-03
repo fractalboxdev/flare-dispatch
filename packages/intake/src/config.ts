@@ -63,7 +63,7 @@ export interface IntakeSettings {
    */
   readonly canaryRepo?: string;
   /**
-   * A repository's confidentiality mode, which the placement's isolation reads (MAMEKO-LEASE-084): the mode its synced
+   * A repository's confidentiality mode, which the placement's isolation reads (MAMEKO-LEASE-086): the mode its synced
    * policy rules set (FD-PROF-025), else `unclassified`, mameko's fail-closed default, for every repository the
    * deployment does not know to be `non-confidential`.
    */
@@ -87,7 +87,7 @@ export class IntakeConfig extends Context.Service<IntakeConfig, IntakeSettings>(
 /**
  * One request as intake hands it to mameko's `admit`: the id intake writes its record under, the class and labels
  * intake's class resolution returned, the dedup key, the placement facts and the run's limits. It is plain data, so a
- * request held for its cooldown window is admitted later from the stored value under the same id (MAMEKO-ADM-107).
+ * request held for its cooldown window is admitted later from the stored value under the same id (MAMEKO-ADM-108).
  */
 export interface IntakeAdmitInput {
   readonly executionId: string;
@@ -101,7 +101,7 @@ export interface IntakeAdmitInput {
     /** The SHA-256 of `canonical`, as `dedupKey` computes it and admission stores it (MAMEKO-ADM-036). */
     readonly sha256: string;
     readonly canonical: string;
-    /** The SHA-256 of the dispatch body's canonical JSON, as admission stores it beside the key (MAMEKO-ADM-096). */
+    /** The SHA-256 of the dispatch body's canonical JSON, as admission stores it beside the key (MAMEKO-ADM-097). */
     readonly requestDigest: string | null;
     /** The dispatch body the digest covers; admission hashes its canonical JSON itself, so it gets the body, not the digest. */
     readonly digestBody: unknown;
@@ -124,14 +124,14 @@ export interface IntakeAdmitInput {
   readonly requiresWorkspace?: boolean;
   /**
    * The supersession group the request joins, from the profile's `supersessionKey` binding; null or absent joins none
-   * (MAMEKO-ADM-063, FD-PROF-027).
+   * (MAMEKO-ADM-064, FD-PROF-027).
    */
   readonly supersessionKey?: string | null;
-  /** The serial group the request joins, for a run that declares `serialize`; null or absent joins none (MAMEKO-ADM-070). */
+  /** The serial group the request joins, for a run that declares `serialize`; null or absent joins none (MAMEKO-ADM-071). */
   readonly serialKey?: string | null;
   /**
    * The schedule a scheduled request answers: its period and the scheduled minute, which time a `batch` run's
-   * staleness (FD-INT-074, MAMEKO-ADM-057). Null or absent for a request no schedule started.
+   * staleness (FD-INT-074, MAMEKO-ADM-058). Null or absent for a request no schedule started.
    */
   readonly schedule?: { readonly periodMs: number; readonly instantMs: number } | null;
   /**
@@ -152,22 +152,22 @@ export interface IntakeAdmitInput {
   readonly opsRun?: boolean;
   /**
    * The run's declared `retries`. Admission records them only for a class whose retry bound is `run` (`release`), which
-   * the control plane takes as the execution's infrastructure retries (FD-PROF-009, MAMEKO-ADM-083). Absent counts as 0.
+   * the control plane takes as the execution's infrastructure retries (FD-PROF-009, MAMEKO-ADM-084). Absent counts as 0.
    */
   readonly runRetries?: number;
   /**
    * The parent execution of a child execution. Admission reads the parent's class, root `enqueued_at`, `deadline_at`
    * and `untrusted-input` label from its row, clamps the child to them, and records the child under the parent, whose
-   * end cancels it (MAMEKO-ADM-006, MAMEKO-ADM-056, MAMEKO-ADM-097, MAMEKO-RUN-088). Null or absent admits a root.
+   * end cancels it (MAMEKO-ADM-006, MAMEKO-ADM-057, MAMEKO-ADM-098, MAMEKO-RUN-091). Null or absent admits a root.
    */
   readonly parentExecutionId?: string | null;
   /**
    * The pool whose executor alone may claim the execution, for a run only that pool serves; null or absent lets any
-   * eligible executor claim it (MAMEKO-LEASE-101).
+   * eligible executor claim it (MAMEKO-LEASE-107).
    */
   readonly pool?: string | null;
   /**
-   * Whether the run requires a job sandbox, which the `control` pool never serves; true when absent (MAMEKO-ADM-050).
+   * Whether the run requires a job sandbox, which the `control` pool never serves; true when absent (MAMEKO-ADM-051).
    */
   readonly sandbox?: boolean;
 }
@@ -203,7 +203,7 @@ export class Admission extends Context.Service<
     /** Runs after a request is queued, for the caller to wake standing claims. */
     readonly queued: (className: string) => Effect.Effect<void>;
     /**
-     * Cancels every live member of one supersession group with `cause`, and answers their ids (MAMEKO-ADM-066). A cause
+     * Cancels every live member of one supersession group with `cause`, and answers their ids (MAMEKO-ADM-067). A cause
      * outside the profile's closed set is `misconfigured`.
      */
     readonly cancelGroup: (
@@ -212,7 +212,7 @@ export class Admission extends Context.Service<
     ) => Effect.Effect<readonly string[], IntakeUnavailable | IntakeError>;
     /**
      * Cancels one execution, queued or claimed, with `cause`, and answers whether it was live; a terminal execution is
-     * left unchanged (MAMEKO-ADM-067). A cause outside the profile's closed set is `misconfigured`.
+     * left unchanged (MAMEKO-ADM-068). A cause outside the profile's closed set is `misconfigured`.
      */
     readonly cancel: (
       executionId: string,
@@ -232,11 +232,11 @@ export interface AdmissionPorts {
   readonly alarms?: Layer.Layer<AlarmPort>;
   /**
    * Records the cancel of an execution's workflow and its lease, for a member a supersession, a group cancel or a
-   * per-execution cancel ended (MAMEKO-ADM-064, MAMEKO-ADM-068); absent, the member's workflow ends at its deadline.
+   * per-execution cancel ended (MAMEKO-ADM-065, MAMEKO-ADM-069); absent, the member's workflow ends at its deadline.
    */
   readonly cancelExecution?: (executionId: string, cause: string) => Effect.Effect<void>;
   /**
-   * Whether an operator has quarantined the repository (MAMEKO-ADM-039). The operator operations are not served yet,
+   * Whether an operator has quarantined the repository (MAMEKO-ADM-040). The operator operations are not served yet,
    * so no repository is quarantined while this is absent.
    */
   readonly quarantined?: (scopeId: string) => Effect.Effect<boolean>;
@@ -327,7 +327,7 @@ export const d1Admission = (db: D1Like, profile: Profile, ports: AdmissionPorts 
         const runLabels = input.placement.facts.runLabels;
         const limitKey =
           ports.limitKey === undefined ? undefined : yield* ports.limitKey(input.scopeId);
-        // A parent whose row cannot be read admits no child (MAMEKO-ADM-099).
+        // A parent whose row cannot be read admits no child (MAMEKO-ADM-100).
         const parent =
           input.parentExecutionId === undefined || input.parentExecutionId === null
             ? null

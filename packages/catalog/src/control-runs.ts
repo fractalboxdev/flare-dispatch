@@ -1,5 +1,5 @@
 // The run catalogue of the `control` pool, whose runner runs each run program in a Durable Object of the control plane
-// with no Container (MAMEKO-EXEC-057). This module imports no process or file API, so the control plane's Worker binds
+// with no Container (MAMEKO-EXEC-058). This module imports no process or file API, so the control plane's Worker binds
 // it as the pool controller's `runs()`.
 //
 // - `deploy-smoke` probes over the Worker's `fetch` (FD-GATE-075).
@@ -48,7 +48,7 @@ export const offloadTestRun = defineGateRun(offloadTestSpec, OffloadTestInput, (
   runOffloadTest(i),
 );
 
-/** Each wait is a `DurableClock.sleep` of the execution's workflow, in scope where the body runs (MAMEKO-RUN-037). */
+/** Each wait is a `DurableClock.sleep` of the execution's workflow, in scope where the body runs (MAMEKO-ENG-067). */
 export const imagePublishRun = defineGateRun(imagePublishSpec, ImagePublishInput, (i) =>
   runImagePublish(i).pipe(Effect.provide(durablePause)),
 );

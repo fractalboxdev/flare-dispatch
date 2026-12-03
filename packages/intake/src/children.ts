@@ -1,9 +1,9 @@
 // A job matrix parent's child executions (specs/runs/gate.md § Job matrix): `MatrixChildren` over the admission intake
 // uses, for a parent that runs in the control plane. Each job is admitted through mameko's one admission function under
-// the parent (MAMEKO-RUN-080), keyed by its dedup key `<parent dedup key>/<job key>` (FD-GATE-031), at the job's class
+// the parent (MAMEKO-RUN-083), keyed by its dedup key `<parent dedup key>/<job key>` (FD-GATE-031), at the job's class
 // or the parent's, with its job check where the matrix sets `checkPerJob` (FD-GATE-046). The parent waits for each
 // child's terminal row in mameko's store, the row mameko's terminal write sets once the child's class has no retry left
-// (MAMEKO-ADM-083), and cancels a job through mameko's cancel path (FD-GATE-042).
+// (MAMEKO-ADM-084), and cancels a job through mameko's cancel path (FD-GATE-042).
 import {
   ChildStartFailed,
   ExecutionLease,
@@ -38,7 +38,7 @@ import {
 /** How often the parent reads its awaited children's rows. */
 export const CHILD_POLL_MS = 5_000;
 
-/** The cause a job carries when its parent cancels it: the parent ended before the job did (MAMEKO-RUN-088). */
+/** The cause a job carries when its parent cancels it: the parent ended before the job did (MAMEKO-RUN-091). */
 export const CHILD_CANCEL_CAUSE = "parent-ended";
 
 /** The rows one status read names; mameko's store reads them in one statement. */
@@ -58,7 +58,7 @@ const shaOf = (inputs: unknown, parent: IntakeRecord): string => {
 };
 
 /**
- * Admits one job as a child of `parentExecutionId` through intake's admission (MAMEKO-RUN-080). The child takes the
+ * Admits one job as a child of `parentExecutionId` through intake's admission (MAMEKO-RUN-083). The child takes the
  * parent's trigger, repository, labels and data classes, its own run and inputs, the request's class or else the
  * parent's, which admission clamps to the parent's rank (MAMEKO-ADM-006), and the request's check. Its intake record
  * carries the parent's run and the job key as its label, so the check concludes under the name it opened with,
@@ -211,7 +211,7 @@ interface ChildRow {
 /**
  * The verdict a child's terminal row records (FD-GATE-041): its run's `success`, `failure` with the reason, `cancelled`
  * with the cause or `skipped` with the detail, and no recorded verdict for a `failure` without a reason or a class
- * outcome, `deferred` or `expired`, which no run returns (MAMEKO-RUN-086).
+ * outcome, `deferred` or `expired`, which no run returns (MAMEKO-RUN-089).
  */
 export const childVerdictOf = (status: string, reason: string | null): ChildVerdict =>
   Match.value(status).pipe(
@@ -265,7 +265,7 @@ export interface MatrixChildrenOptions {
  * - `start` admits the job as a child of the execution (`admitChild`); a failed admission is `ChildStartFailed`.
  * - `await` answers once the child's row is terminal. One fiber reads every awaited child's row each `pollMs`; a read
  *   that fails is logged and read again at the next poll, so a store outage never reports a child as missing
- *   (MAMEKO-RUN-087). The parent's deadline bounds the wait (MAMEKO-RUN-085).
+ *   (MAMEKO-RUN-090). The parent's deadline bounds the wait (MAMEKO-RUN-088).
  * - `cancel` cancels the child through mameko's cancel path with cause `parent-ended` (FD-GATE-042).
  * - `discover` answers `infra: DiscoveryUnavailable`: mameko's store keeps no job output the parent could read.
  */

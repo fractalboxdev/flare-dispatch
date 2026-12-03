@@ -1,10 +1,10 @@
 // `GateExec`: the one interface through which a gate job reaches a workspace and a command. mameko's `Exec` and
-// `Workspace` Layers (MAMEKO-RUN-040 to MAMEKO-RUN-043) replace `processGateExec` once they exist; every recipe
+// `Workspace` Layers (MAMEKO-RUN-043 to MAMEKO-RUN-046) replace `processGateExec` once they exist; every recipe
 // depends on the interface only.
 //
 // `processGateExec` runs a command, through `/bin/sh -c` or as an argv with no shell, as a supervised child process. The child leads its own process group, so a timeout
 // or a stopped runner kills everything the command started. Its output reaches the runner's stderr: the runner's
-// stdout carries only the result line, and any other line there loses the result (MAMEKO-EXEC-157).
+// stdout carries only the result line, and any other line there loses the result (MAMEKO-EXEC-175).
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -92,7 +92,7 @@ export class GateExec extends Context.Service<
     ) => Effect.Effect<void, WorkspaceWriteFailed>;
     /**
      * Ends the job's setup egress phase: every later command runs under the run's `agent` grants and reaches no `setup`
-     * grant again (MAMEKO-ISO-025). It returns once the switch holds, and fails where the switch does not hold.
+     * grant again (MAMEKO-ISO-029). It returns once the switch holds, and fails where the switch does not hold.
      */
     readonly endSetup: Effect.Effect<void, EgressPhaseFailed>;
   }
@@ -217,7 +217,8 @@ const workspace: Effect.Effect<string, never, Scope.Scope> = Effect.acquireRelea
 /** This host's processes and file system, as `GateExec` serves them. */
 const hostGateExec: GateExec["Service"] = {
   workspace,
-  // A device's job runtime serves no grant in either phase, so the setup phase ends at once (MAMEKO-EXEC-054).
+  // A device runs a gate run only as a host execution, under the `host-process` development runtime, which runs no
+  // egress proxy whose `setup` profile could close, so the setup phase ends at once (MAMEKO-EXEC-055).
   endSetup: Effect.void,
   run: runCommand,
   runArgv,

@@ -26,7 +26,7 @@ describe("checkConclusion", () => {
       });
   });
 
-  it("MAMEKO-LEASE-093 an acceptance-check rejection concludes failure with the reason kind it returns", () => {
+  it("MAMEKO-LEASE-095 an acceptance-check rejection concludes failure with the reason kind it returns", () => {
     expect(
       checkConclusion({
         _tag: "failure",
@@ -61,7 +61,7 @@ describe("checkConclusion", () => {
       });
   });
 
-  it("[FD-GH-027] MAMEKO-ADM-061, MAMEKO-PROF-018 no capacity reason concludes neutral", () => {
+  it("[FD-GH-027] MAMEKO-ADM-062, MAMEKO-PROF-018 no capacity reason concludes neutral", () => {
     for (const category of CAPACITY)
       expect(
         checkConclusion({ _tag: "failure", category, reason: `${category}: context overflow` })
