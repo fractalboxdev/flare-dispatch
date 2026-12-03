@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTriageIssues, TRIAGE_LABELS } from "@fractalboxdev/flare-dispatch-agentic";
+import { installedReviewLint } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
 import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
 import { egressOutbound } from "@fractalboxdev/mameko-host-cloudflare/containers";
@@ -130,7 +131,12 @@ const triage = async (c: ReturnType<typeof container>) => {
     cloudLease: { modelGatewayUrl: MODEL_ROUTE, controlPlaneUrl: ORIGIN },
   };
   const intents = intentList();
-  const layers = containerAgenticLayers({ fetch: c.fetch, env: {}, editLoop: ["true"] }).pipe(
+  const layers = containerAgenticLayers({
+    fetch: c.fetch,
+    env: {},
+    editLoop: ["true"],
+    reviewLint: installedReviewLint(),
+  }).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(ExecutionLease, {

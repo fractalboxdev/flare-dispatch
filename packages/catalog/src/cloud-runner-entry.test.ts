@@ -19,7 +19,7 @@ import {
 import { jobServices, runnerMain } from "@fractalboxdev/mameko-runner";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cloudRuns, runs } from "./cloud-runner-entry.ts";
+import { cloudRuns, REVIEW_LINT, runs } from "./cloud-runner-entry.ts";
 import { GateExec } from "./command.ts";
 import { containerAgenticLayers, containerScanLayers } from "./container-layers.ts";
 import { ExecutionLease } from "./execution-lease.ts";
@@ -377,6 +377,7 @@ describe("the staged write on a Container", () => {
       fetch: globalThis.fetch,
       env: process.env,
       editLoop: ["true"],
+      reviewLint: REVIEW_LINT,
     }).pipe(
       Layer.provide(
         Layer.mergeAll(

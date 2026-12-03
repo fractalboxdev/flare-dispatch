@@ -1,9 +1,11 @@
 // The job sandbox's Layers for the recipe services: the shell, the checkout's files, the edit loop, the staged write,
 // the artifact store, the intents and the model gateway, and the cloud executor's composition of them. They import Node
 // APIs, so only the executor entry exports them.
-import { spawn } from "node:child_process";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { validArtifactName } from "@fractalboxdev/flare-dispatch-cache/artifact-names";
 import { Intents } from "@fractalboxdev/mameko-run";
 import { Effect, Layer, Match, Schema } from "effect";
@@ -15,6 +17,7 @@ import {
   type ArtifactSink,
 } from "../staged-write/build.ts";
 import { ExecutionsRead } from "./ci-triage-pr.ts";
+import { reviewPathInvalid } from "./pr-review.ts";
 import { executionsApiReadLayer } from "./executions-read.ts";
 import { ReadFailed } from "./spec-drift-pr.ts";
 import { githubIssuesReadLayer, IssuesRead } from "./triage-issues.ts";
@@ -29,6 +32,7 @@ import {
   type EditLoopResult,
   ModelClient,
   RecipeIntents,
+  ReviewLintFailed,
   Shell,
   StagedWrites,
   StageFailed,
@@ -38,6 +42,13 @@ import {
 
 const OUTPUT_CAP = 8 * 1024 * 1024;
 
+/** What a finished process answers. `started` is false when the executable could not start. */
+export type ProcessResult = CommandResult & { readonly started: boolean };
+
+/**
+ * Starts a process and answers its result. A spawn that throws, such as an argument list past the system's limit
+ * (`E2BIG`), answers `started: false` with the error's message, as an executable that is missing does.
+ */
 const runProcess = (
   command: string,
   args: readonly string[],
@@ -47,11 +58,17 @@ const runProcess = (
     readonly stdin?: string;
     readonly env?: NodeJS.ProcessEnv;
   },
-): Effect.Effect<CommandResult & { readonly started: boolean }> =>
-  Effect.callback<CommandResult & { readonly started: boolean }>((resume) => {
+): Effect.Effect<ProcessResult> =>
+  Effect.callback<ProcessResult>((resume) => {
     let stdout = "";
     let stderr = "";
-    const child = spawn(command, [...args], { cwd: options.cwd, env: options.env ?? process.env });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(command, [...args], { cwd: options.cwd, env: options.env ?? process.env });
+    } catch (e) {
+      resume(Effect.succeed({ started: false, exitCode: null, stdout, stderr: String(e) }));
+      return;
+    }
     const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
     child.stdout.on("data", (c: Buffer) => {
       if (stdout.length < OUTPUT_CAP) stdout += c.toString("utf8");
@@ -104,22 +121,162 @@ export const sandboxEnv = (
   return { ...env, ...extra };
 };
 
+const commandResult = ({ exitCode, stdout, stderr }: CommandResult): CommandResult => ({
+  exitCode,
+  stdout,
+  stderr,
+});
+
+const shellRun =
+  (checkout: string, env?: NodeJS.ProcessEnv): Shell["Service"]["run"] =>
+  (command, options) =>
+    Effect.map(
+      runProcess("sh", ["-c", command], {
+        cwd: options?.cwd ?? checkout,
+        timeoutMs: options?.timeoutMs ?? 600_000,
+        ...(env === undefined ? {} : { env }),
+      }),
+      commandResult,
+    );
+
 /**
  * `Shell` in the checkout through `sh -c`, 10 min per command unless the call names another timeout. A command
  * inherits the runner's environment unless `env` is given.
  */
 export const shellLayer = (checkout: string, env?: NodeJS.ProcessEnv): Layer.Layer<Shell> =>
-  Layer.succeed(Shell, {
-    run: (command, options) =>
-      Effect.map(
-        runProcess("sh", ["-c", command], {
-          cwd: options?.cwd ?? checkout,
-          timeoutMs: options?.timeoutMs ?? 600_000,
-          ...(env === undefined ? {} : { env }),
-        }),
-        ({ exitCode, stdout, stderr }): CommandResult => ({ exitCode, stdout, stderr }),
-      ),
+  Layer.succeed(Shell, { run: shellRun(checkout, env) });
+
+/** The review lint's installed linter: oxlint's launcher, which Node runs, and the configuration file it runs with. */
+export interface ReviewLintTool {
+  /** oxlint's `bin/oxlint`. */
+  readonly executable: string;
+  /** The configuration the executor ships; the checkout's own configuration files are never read. */
+  readonly config: string;
+}
+
+/**
+ * The review lint this package installs: the oxlint its manifest pins at an exact version, which the lockfile
+ * resolves with its integrity, and `review-lint.json` beside this module. Local mode lints with it, and the gate image
+ * installs the same package and configuration (FD-AGT-111).
+ */
+export const installedReviewLint = (): ReviewLintTool => ({
+  executable: join(
+    dirname(createRequire(import.meta.url).resolve("oxlint/package.json")),
+    "bin",
+    "oxlint",
+  ),
+  config: join(dirname(fileURLToPath(import.meta.url)), "review-lint.json"),
+});
+
+/** The variables the review lint inherits: the locale and the temporary directories. */
+const REVIEW_LINT_ENV_KEYS = ["LANG", "LC_ALL", "SystemRoot", "WINDIR", "TMPDIR", "TMP", "TEMP"];
+
+/** The bytes of paths one review lint passes, well under the system's limit on one process's arguments. */
+export const REVIEW_LINT_ARGV_BYTES = 64 * 1024;
+
+/** One review lint's time limit. */
+export const REVIEW_LINT_TIMEOUT_MS = 120_000;
+
+/** The line oxlint's `unix` format ends its findings with. */
+const PROBLEM_SUMMARY = /^\d+ problems?$/;
+
+/** How an executor starts a process: never failing, with a process that could not start answering `started: false`. */
+export type ProcessRun = (
+  command: string,
+  args: readonly string[],
+  options: { readonly cwd: string; readonly timeoutMs: number; readonly env: NodeJS.ProcessEnv },
+) => Effect.Effect<ProcessResult>;
+
+/**
+ * The `paths` the review lint may read, in order: each a checkout-relative path that `reviewPathInvalid` accepts,
+ * naming a regular file in the checkout that is no symbolic link and lies under no symbolic
+ * link, until the paths reach `REVIEW_LINT_ARGV_BYTES`. A path the pull request controls therefore never reaches a
+ * file outside the checkout or an argument list past the system's limit.
+ */
+const checkoutFiles = (checkout: string, paths: readonly string[]) =>
+  Effect.promise(async () => {
+    const root = await realpath(checkout).catch(() => null);
+    if (root === null) return [];
+    const kept: string[] = [];
+    let bytes = 0;
+    for (const path of paths) {
+      if (reviewPathInvalid(path)) continue;
+      const file = join(root, path);
+      const stat = await lstat(file).catch(() => null);
+      if (stat === null || !stat.isFile()) continue;
+      if ((await realpath(file).catch(() => null)) !== file) continue;
+      const size = Buffer.byteLength(path) + 1;
+      if (bytes + size > REVIEW_LINT_ARGV_BYTES) break;
+      bytes += size;
+      kept.push(path);
+    }
+    return kept;
   });
+
+const outputTail = (r: ProcessResult) =>
+  (r.stderr.trim() === "" ? r.stdout : r.stderr).trim().slice(-500);
+
+/**
+ * The review lint over checkout-relative `paths`, as local mode and the cloud executor run it (FD-AGT-111). Node runs
+ * `tool.executable` with `tool.config` alone: `--config` replaces the checkout's root configuration file and
+ * `--disable-nested-config` its nested ones, so no configuration file in the checkout is read and none of its
+ * `jsPlugins` loads, and `--no-ignore` keeps the checkout's ignore files from hiding a changed path. The process
+ * inherits only the locale and temporary-directory variables of `base`, so no `NODE_OPTIONS` or `PATH` of the runner
+ * reaches it, and reads only the files `checkoutFiles` keeps.
+ *
+ * It answers the findings, one per line, and `""` when no path is kept or nothing is found. A lint that does not start,
+ * that a signal or `REVIEW_LINT_TIMEOUT_MS` ends, or that exits without oxlint's findings summary fails with
+ * `ReviewLintFailed`, never an empty answer.
+ */
+export const reviewLint =
+  (tool: ReviewLintTool, checkout: string, base: NodeJS.ProcessEnv, run: ProcessRun) =>
+  (paths: readonly string[]): Effect.Effect<string, ReviewLintFailed> =>
+    Effect.gen(function* () {
+      const files = yield* checkoutFiles(checkout, paths);
+      if (files.length < paths.length)
+        yield* Effect.logInfo("review lint: skipped paths outside the checkout's regular files", {
+          skipped: paths.length - files.length,
+        });
+      if (files.length === 0) return "";
+      const env: NodeJS.ProcessEnv = {};
+      for (const key of REVIEW_LINT_ENV_KEYS) if (base[key] !== undefined) env[key] = base[key];
+      const result = yield* run(
+        process.execPath,
+        [
+          tool.executable,
+          "--config",
+          tool.config,
+          "--disable-nested-config",
+          "--no-ignore",
+          "--format=unix",
+          "--",
+          ...files,
+        ],
+        { cwd: checkout, timeoutMs: REVIEW_LINT_TIMEOUT_MS, env },
+      );
+      const lines = result.stdout.trimEnd().split("\n");
+      const summarized = PROBLEM_SUMMARY.test(lines.at(-1)?.trim() ?? "");
+      if (!result.started)
+        return yield* new ReviewLintFailed({
+          reason: "the linter did not start",
+          detail: outputTail(result),
+        });
+      if (result.exitCode === null)
+        return yield* new ReviewLintFailed({
+          reason: `the linter was stopped, by its ${REVIEW_LINT_TIMEOUT_MS / 1000} s limit or a signal`,
+          detail: outputTail(result),
+        });
+      if (result.exitCode === 0 && result.stdout.trim() === "") return "";
+      if ((result.exitCode !== 0 && result.exitCode !== 1) || !summarized)
+        return yield* new ReviewLintFailed({
+          reason: `the linter exited ${result.exitCode} without reporting findings`,
+          detail: outputTail(result),
+        });
+      return lines
+        .slice(0, -1)
+        .filter((line) => line.trim() !== "")
+        .join("\n");
+    });
 
 const walk = async (root: string, dir: string): Promise<string[]> => {
   const out: string[] = [];
@@ -248,6 +405,8 @@ export interface CloudAgenticConfig {
   readonly stagingDir: string;
   /** The coding-agent command of the edit loop. */
   readonly editLoop: readonly [string, ...string[]];
+  /** The image's review lint, which `pr-review` grounds its review in (FD-AGT-111). */
+  readonly reviewLint: ReviewLintTool;
   /** The edit loop's timeout; 30 min when absent. */
   readonly editLoopTimeoutMs?: number;
   /** The model route's URL; the egress proxy attaches the per-lease token to a request to it (FD-AGT-010). */
@@ -285,8 +444,8 @@ export type CloudAgenticServices =
 /**
  * The agentic recipes' services on the cloud executor. The model client sends no credential and reaches the model
  * route through the egress proxy, which alone holds the per-lease token; the shell and the edit loop start with the
- * sandbox environment, so no runner variable reaches them (FD-AGT-010). The shell has no review lint, so `pr-review`
- * reviews without lint grounding and runs no linter the checkout resolves (FD-AGT-111). Artifacts go to the
+ * sandbox environment, so no runner variable reaches them (FD-AGT-010). The shell's review lint is `config.reviewLint`,
+ * run as local mode runs it, so nothing in the checkout chooses what lints a diff (FD-AGT-111). Artifacts go to the
  * execution's artifact store (FD-AGT-059). `ExecutionsRead` reads the control plane's executions and log routes, so the job holds no binding of the
  * executions table or the log store (FD-AGT-071). `IssuesRead` is `config.issuesRead` where set, else GitHub's issue
  * list through the egress proxy, and `PullRequestsRead` reads GitHub's open pull requests through it. The suppression ledger is the read the runner entry supplies.
@@ -302,7 +461,10 @@ export const cloudAgenticLayers = (
       fetch: config.fetch,
       forbidden: config.credentials,
     }),
-    shellLayer(config.checkout, env),
+    Layer.succeed(Shell, {
+      run: shellRun(config.checkout, env),
+      lint: reviewLint(config.reviewLint, config.checkout, config.env, runProcess),
+    }),
     checkoutLayer(config.checkout),
     editLoopLayer(config.checkout, config.editLoop, config.editLoopTimeoutMs, env),
     stagedWritesLayer(config.checkout, config.baseCommit, config.stagingDir, config.artifacts),

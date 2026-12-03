@@ -95,6 +95,26 @@ COPY vendor/mameko/package.json vendor/mameko/tsconfig.base.json vendor/mameko/
 RUN pnpm install --frozen-lockfile --prod --filter "@fractalboxdev/flare-dispatch-catalog..." && \
     mkdir -p /workspaces && chown node:node /workspaces
 
+# The review lint of cloud `pr-review` (specs/runs/agentic.md FD-AGT-111): the oxlint the install above placed, at the
+# exact version `packages/agentic` pins, its tarball and platform binding checked against the lockfile's integrity
+# hashes and resolved only once published for 3 days (`minimumReleaseAge`), and the configuration local mode runs it
+# with. The runner reads both from /opt/flare-dispatch/review-lint (`REVIEW_LINT` in
+# packages/catalog/src/cloud-runner-entry.ts), never from a checkout. The build fails where the launcher reports another
+# version than the manifest pins, or where a lint under that configuration misses a finding of its default rules.
+RUN set -eu; \
+    pinned="$(node -p 'require("./packages/agentic/package.json").dependencies.oxlint')"; \
+    oxlint="$(cd packages/agentic && node -p 'require("node:path").dirname(require.resolve("oxlint/package.json"))')"; \
+    mkdir -p review-lint; \
+    ln -s "$oxlint" review-lint/oxlint; \
+    install -m 0644 packages/agentic/src/recipes/review-lint.json review-lint/review-lint.json; \
+    node review-lint/oxlint/bin/oxlint --version | grep -Fx "Version: ${pinned}"; \
+    smoke=$(mktemp -d); \
+    printf 'debugger;\n' > "$smoke/smoke.ts"; \
+    (cd "$smoke" && node /opt/flare-dispatch/review-lint/oxlint/bin/oxlint \
+      --config /opt/flare-dispatch/review-lint/review-lint.json --disable-nested-config --no-ignore \
+      --format=unix -- smoke.ts) | grep -F "smoke.ts:1:1:" | grep -F "no-debugger"; \
+    rm -rf "$smoke"
+
 # The run-catalogue bundle of a Container launch, its pin and its verifying key (packages/catalog/scripts/
 # build-pool-catalog.ts). The builder's `esbuild` is a production dependency of the runner package, so the install
 # above holds it.

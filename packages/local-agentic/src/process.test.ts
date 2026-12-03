@@ -25,6 +25,13 @@ const run = (script: string, cwd: string, timeoutMs: number) =>
   }).pipe(Effect.provide(LocalProcessLive));
 
 describe.skipIf(process.platform === "win32")("local process trees", () => {
+  it("answers started: false for an argument list past the system's limit, never a defect", async () => {
+    const result = await Effect.runPromise(run(`: ${"x".repeat(4 * 1024 * 1024)}`, tmpdir(), 5000));
+    expect(result.started).toBe(false);
+    expect(result.exitCode).toBeNull();
+    expect(result.stderr).toContain("E2BIG");
+  });
+
   it("[FD-IFC-108] ends descendants retaining stdio when the command times out", async () => {
     const start = Date.now();
     const result = await Effect.runPromise(run("sleep 3 & echo $!; wait", tmpdir(), 50));

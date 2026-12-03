@@ -9,6 +9,7 @@
 //   (`container-layers.ts`): the values the control plane writes into the lease's input under `cloudLease`, and the
 //   payload's execution id and epoch, workspace and artifact store the runner gives the run. A lease without those
 //   values ends the run `infra: CloudLeaseMissing`.
+import type { ReviewLintTool } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import type { Deployment } from "@fractalboxdev/flare-dispatch-profile";
 import { Layer } from "effect";
 import { containerAgenticLayers, containerScanLayers } from "./container-layers.ts";
@@ -22,6 +23,15 @@ import { httpDeployLedger } from "./worker-deploy.ts";
  */
 export const EDIT_LOOP_COMMAND: readonly [string, ...string[]] = ["fd-edit-loop"];
 
+/**
+ * The review lint `infra/v2/Dockerfile.gate` installs at build time: the agentic package's pinned oxlint, linked from
+ * the lockfile install, and its configuration (FD-AGT-111).
+ */
+export const REVIEW_LINT: ReviewLintTool = {
+  executable: "/opt/flare-dispatch/review-lint/oxlint/bin/oxlint",
+  config: "/opt/flare-dispatch/review-lint/review-lint.json",
+};
+
 /** The process's `fetch` at the time of each request; every request leaves through the Container's outbound handler. */
 const jobFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
 
@@ -34,6 +44,7 @@ export const cloudRuns = (deployment: Deployment) =>
       fetch: jobFetch,
       env: process.env,
       editLoop: EDIT_LOOP_COMMAND,
+      reviewLint: REVIEW_LINT,
     }),
     scan: containerScanLayers(jobFetch),
   });
