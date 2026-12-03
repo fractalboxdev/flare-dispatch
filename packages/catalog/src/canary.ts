@@ -25,7 +25,7 @@ export type CanaryInput = typeof CanaryInput.Type;
 
 /**
  * The canary's declaration: it requires no capability, so it makes no sandbox call and runs in the `control` pool with
- * no Container (MAMEKO-EXEC-057); it declares no grant and no intent kind.
+ * no Container (MAMEKO-EXEC-058); it declares no grant and no intent kind.
  */
 export const canarySpec: RunSpecFields = {
   name: CANARY_RUN,

@@ -340,7 +340,7 @@ const requiredCheckOf = (entry: CatalogEntry): Pick<IntakeRun, "requiredCheck" |
   };
 };
 
-/** A run only the `control` pool serves is pinned to it (MAMEKO-LEASE-101). */
+/** A run only the `control` pool serves is pinned to it (MAMEKO-LEASE-107). */
 const poolOf = (entry: CatalogEntry): Pick<IntakeRun, "pool"> =>
   entry.executors.length === 1 && entry.executors[0] === "control"
     ? { pool: CONTROL_POOL_NAME }

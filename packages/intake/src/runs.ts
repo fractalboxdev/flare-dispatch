@@ -62,7 +62,7 @@ export interface IntakeRun {
   readonly gating: boolean;
   readonly retries: number;
   readonly cooldown?: Cooldown;
-  /** The run's grants per egress phase; any grant keeps it off a host-process device (MAMEKO-LEASE-084). */
+  /** The run's grants per egress phase; any grant keeps it off a host-process device (MAMEKO-LEASE-086). */
   readonly grants?: { readonly setup: readonly string[]; readonly agent: readonly string[] };
   /**
    * The run's `requires` lists `Workspace`: admission records the request's source, which every lease carries and the
@@ -84,7 +84,7 @@ export interface IntakeRun {
   };
   /**
    * The serial group a request with these inputs joins, for a run that declares `serialize`: one `worker-deploy`
-   * target, `worker-deploy:<repo>@<branch>[:<label>]` (FD-GATE-063). Absent or null joins none (MAMEKO-ADM-070).
+   * target, `worker-deploy:<repo>@<branch>[:<label>]` (FD-GATE-063). Absent or null joins none (MAMEKO-ADM-071).
    */
   readonly serialKey?: (inputs: unknown) => string | null;
   /**
@@ -128,13 +128,13 @@ export interface IntakeRun {
   readonly bindEntry?: (inputs: unknown, entry: ListedEntry) => CommitBinding;
   /**
    * The pool whose executor alone claims the run's executions: `control` for a run whose catalogue entry lists the
-   * `control` executor alone, which requires no job sandbox (MAMEKO-LEASE-101, MAMEKO-ADM-050). Absent, any eligible
+   * `control` executor alone, which requires no job sandbox (MAMEKO-LEASE-107, MAMEKO-ADM-051). Absent, any eligible
    * executor claims it, and the run requires a job sandbox.
    */
   readonly pool?: typeof CONTROL_POOL_NAME;
 }
 
-/** The `control` pool, whose runner runs each run program in a Durable Object with no Container (MAMEKO-EXEC-057). */
+/** The `control` pool, whose runner runs each run program in a Durable Object with no Container (MAMEKO-EXEC-058). */
 export const CONTROL_POOL_NAME = "control";
 
 /** The schema the inputs a caller names must pass: the run's `callerInput`, else its `input`. */

@@ -286,7 +286,7 @@ export const simulateSerialDeploys = async (seed: number): Promise<SerialOutcome
       }
       checkSerial(`step ${i}`);
     }
-    // A newer push cancels the older waiters of the group, never its holder (MAMEKO-ADM-075).
+    // A newer push cancels the older waiters of the group, never its holder (MAMEKO-ADM-076).
     reached.superseded = rows(
       "select count(*) as n from mameko_executions where serial_key = ? and reason = 'superseded'",
       GROUP,

@@ -110,7 +110,7 @@ export type ProtectionSnapshot = typeof ProtectionSnapshot.Type;
 
 const ClassLiteral = Schema.Literals(CLASS_ORDER);
 
-/** The confidentiality modes a policy rule may set for its repository (MAMEKO-LEASE-084). */
+/** The confidentiality modes a policy rule may set for its repository (MAMEKO-LEASE-086). */
 export const CONFIDENTIALITY_MODES = [
   "non-confidential",
   "unclassified",

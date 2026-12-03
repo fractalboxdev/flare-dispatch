@@ -1,6 +1,6 @@
 // FlareDispatch's attestation verifier (specs/provenance.md § Enrollment and attestation). mameko's `registerDevice`
 // calls it with a device key and the evidence the key helper's `identity` answered, where the profile's
-// `registration.attestation` is `verifier` (MAMEKO-LEASE-091). It answers `true` only for a Managed Device Attestation
+// `registration.attestation` is `verifier` (MAMEKO-LEASE-093). It answers `true` only for a Managed Device Attestation
 // whose certificate chain reaches a trusted root, the Apple Enterprise Attestation Root CA in a deployed control plane,
 // whose leaf attests that same key, reports SIP enabled and full Secure Boot, and binds the key helper's code-signing
 // requirement through its freshness code (FD-PROV-028, FD-PROV-029). The enrollment route records the code-signing
@@ -341,7 +341,7 @@ export interface AttestationVerifierOptions {
 }
 
 /**
- * The attestation verifier `registerDevice` calls (MAMEKO-LEASE-091). It answers `true` only when every check holds:
+ * The attestation verifier `registerDevice` calls (MAMEKO-LEASE-093). It answers `true` only when every check holds:
  * the evidence is Managed Device Attestation evidence; each certificate of its chain is in its validity period and
  * signed by the next, every certificate above the leaf is a CA, and the last is signed by a trusted root under the name
  * it names (FD-PROV-028); the leaf's public key is the registering device key; the leaf reports SIP enabled and a

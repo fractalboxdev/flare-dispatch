@@ -3,7 +3,7 @@
 // `{ verdict }`: the child's own recorded outcome, or `failure` "parent closed before this part settled" for a child
 // that settled none. mameko's coordinator exposes no `insertIntent` (MAMEKO-OUT-054) at the pinned commit, and that
 // guard refuses a terminal execution, which every child of an ended parent is after the parent-ended cascade
-// (MAMEKO-RUN-088); the rows go in through host-cloudflare's `insertOutboxRows`, which leaves a key that already has a
+// (MAMEKO-RUN-091); the rows go in through host-cloudflare's `insertOutboxRows`, which leaves a key that already has a
 // row as it is.
 import { insertOutboxRows, type D1Like } from "@fractalboxdev/mameko-host-cloudflare/d1";
 import { newRow } from "@fractalboxdev/mameko-kernel";

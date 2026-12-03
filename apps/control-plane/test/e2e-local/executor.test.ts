@@ -54,7 +54,7 @@ beforeAll(async () => {
     method: "POST",
     headers: { "content-type": "application/json", ...(await stack.access(OPERATOR)) },
     // A sandboxed device with enforced egress: the repository is not `non-confidential` and a pull request carries
-    // `untrusted-input`, so a host-process device would get no lease (MAMEKO-LEASE-084, MAMEKO-LEASE-085).
+    // `untrusted-input`, so a host-process device would get no lease (MAMEKO-LEASE-086, MAMEKO-LEASE-087).
     body: JSON.stringify(
       registration("credential-device", identity, ["isolation:vm", "egress:enforced"]),
     ),

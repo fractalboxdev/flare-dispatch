@@ -106,7 +106,7 @@ export const makeClient = (origin: string, accessJwt: string): ControlPlaneClien
           executor_id: executorId,
           identity,
           // The host-process runtime advertises only `isolation:none`; a claim checks it against the placement's
-          // isolation (MAMEKO-LEASE-086).
+          // isolation (MAMEKO-LEASE-088).
           labels: ["isolation:none"],
           protocol_version: "1",
           code_hash: null,

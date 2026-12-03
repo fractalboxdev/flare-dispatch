@@ -151,7 +151,7 @@ export const channelHooks = (bindings: ControlPlaneEnv) => ({
   presign: presignWith(bindings),
 
   /**
-   * The profile's `cache_namespaces` binding for a claim (MAMEKO-LEASE-088): the namespaces of the execution's
+   * The profile's `cache_namespaces` binding for a claim (MAMEKO-LEASE-090): the namespaces of the execution's
    * repository and run for the claiming executor's kind, computed from the execution and intake's record and never
    * from the run inputs (FD-CACHE-016), and none for a `confidential-compute` repository or a sealed-sandbox run
    * (FD-CACHE-008). mameko writes the answer onto the lease's `cache_namespaces` inside the claim.
@@ -272,7 +272,7 @@ export const channelHooks = (bindings: ControlPlaneEnv) => ({
 
   /**
    * A lease's end through the channel invalidates the epoch's nonce before it frees the placement (FD-PROV-011), and
-   * revokes the lease's model-lease token (MAMEKO-ISO-053, MAMEKO-HOST-052).
+   * revokes the lease's model-lease token (MAMEKO-ISO-067, MAMEKO-HOST-052).
    */
   revokeCredentials: (executionId: string, epoch: number): Promise<void> =>
     revokeLease(bindings, executionId, epoch),
@@ -343,7 +343,7 @@ type PoolEnv = ChannelEnv & PoolControllerEnv;
 
 /**
  * The infrastructure failure an `exec.result` frame reports, or null for any other frame. The channel requeues such a
- * result as `infra-retry` and keeps no reason (MAMEKO-ADM-083), so the control plane logs it as the frame arrives.
+ * result as `infra-retry` and keeps no reason (MAMEKO-ADM-084), so the control plane logs it as the frame arrives.
  */
 export const infraFailureOf = (
   message: string | ArrayBuffer,
@@ -370,7 +370,7 @@ export const infraFailureOf = (
 
 /**
  * One per pool, addressed by the pool's name (MAMEKO-HOST-061): mameko's `ControlPool`, the pool controller whose
- * `control` pool runs each lease's run program in an object of this namespace with no Container (MAMEKO-EXEC-057),
+ * `control` pool runs each lease's run program in an object of this namespace with no Container (MAMEKO-EXEC-058),
  * with the same hooks as `ExecutorChannel` and the settings `poolSettings` derives from the profile. Without a launch
  * signing key it is given the `control` pool alone, so it starts no Container.
  */
@@ -542,7 +542,7 @@ export class TransparencyLog extends PrivateLogObject<LogEnv> {
 /**
  * mameko's monitor whose timed wake also raises `cron-silent` (MAMEKO-OPS-010). A sweep's reclaim of a silent lease
  * invalidates the reclaimed epoch's nonce before it frees the placement (FD-PROV-011), and revokes the lease's
- * model-lease token (MAMEKO-ISO-053).
+ * model-lease token (MAMEKO-ISO-067).
  */
 export class LivenessMonitor extends FlareDispatchLivenessMonitor {
   protected override revokeCredentials(executionId: string, epoch: number): Promise<void> {

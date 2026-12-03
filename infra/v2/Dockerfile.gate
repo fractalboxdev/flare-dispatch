@@ -34,6 +34,11 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     git --version
 
+# The job user (specs/executors.md FD-EXEC-106): its own uid and group, apart from `node`, which runs the device
+# executor, with no home directory and no login shell.
+RUN groupadd --gid 1001 fd-job && \
+    useradd --uid 1001 --gid fd-job --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fd-job
+
 # The security gate's scanners (specs/runs/gate.md § Security gate), each a release download checked against its
 # SHA-256 for the architecture buildx targets. Each `ARG <SCANNER>_VERSION` declares the version the image installs:
 # `fd deploy`'s drift check reads it and fails where the pinned scan bundle's `scanners.<name>.versions` does not
@@ -98,10 +103,13 @@ RUN node --experimental-strip-types --no-warnings packages/catalog/scripts/build
 
 COPY --from=device-executor /usr/local/bin/mameko-device-executor /usr/local/bin/mameko-device-executor
 COPY infra/v2/fd-runner /usr/local/bin/fd-runner
+# The privilege smoke that starts the entry as a Container pool does and checks the device executor's privileges, run
+# below and as a `sandbox-image` smoke command (FD-EXEC-105).
+COPY infra/v2/privilege-smoke.sh /opt/flare-dispatch/privilege-smoke.sh
 # The executor verifies the pinned bundle before it listens, so an address it cannot bind shows the binary runs and
 # the bundle, pin and key agree.
 RUN set -eu; \
-    chmod 0755 /usr/local/bin/fd-runner; \
+    chmod 0755 /usr/local/bin/fd-runner /opt/flare-dispatch/privilege-smoke.sh; \
     fd-runner --version; \
     catalog=/opt/flare-dispatch/pool-catalog; \
     if mameko-device-executor --listen 256.0.0.0:0 --executor-id smoke --node "$(command -v node)" \
@@ -113,7 +121,10 @@ RUN set -eu; \
     cat /tmp/executor-smoke.log; \
     grep -q "cannot listen on 256.0.0.0:0" /tmp/executor-smoke.log; \
     rm -rf /tmp/executor-smoke.log /tmp/fd-executor-smoke
+# The entry's privilege drop, checked on the started device executor, fails the build where it does not hold
+# (FD-EXEC-105).
+RUN /opt/flare-dispatch/privilege-smoke.sh
 
-# The entry starts as root to trust the Containers runtime's CA, then runs the executor and the runner as `node`
-# (FD-EXEC-103).
+# The entry starts as root to trust the Containers runtime's CA (FD-EXEC-103), then drops to `node` with no privilege to
+# gain before it starts anything (FD-EXEC-104).
 ENTRYPOINT ["/usr/local/bin/fd-runner"]

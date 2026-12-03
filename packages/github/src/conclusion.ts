@@ -13,7 +13,7 @@ import { Effect, Match, Schema } from "effect";
 
 /**
  * mameko's closed failure categories. An acceptance-check rejection carries the reason kind the check returns,
- * `provenance: <check>`, in category `policy` (MAMEKO-LEASE-093).
+ * `provenance: <check>`, in category `policy` (MAMEKO-LEASE-095).
  */
 export const FailureCategory = Schema.Literals(CATEGORIES);
 
@@ -90,7 +90,7 @@ export type RecordedOutcome = typeof RecordedOutcome.Type;
 export const OutcomePayload = Schema.Struct({ outcome: RecordedOutcome });
 
 /**
- * The verdict of mameko's execution outcome, one case per tag (MAMEKO-RUN-051). A run's `skipped` carries only the
+ * The verdict of mameko's execution outcome, one case per tag (MAMEKO-RUN-054). A run's `skipped` carries only the
  * detail, so its reason is `not-applicable`.
  */
 export const verdictOf = (
@@ -115,7 +115,7 @@ export const verdictOf = (
     Match.exhaustive,
   );
 
-/** The cause mameko's parent-ended cascade records on each child a parent's end cancels (MAMEKO-RUN-088). */
+/** The cause mameko's parent-ended cascade records on each child a parent's end cancels (MAMEKO-RUN-091). */
 export const PARENT_ENDED = "parent-ended";
 
 /** The verdict a child concludes with when its parent reaches its outcome first (FD-GH-020). */

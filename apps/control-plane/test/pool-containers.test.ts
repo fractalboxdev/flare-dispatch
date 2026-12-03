@@ -1,6 +1,6 @@
 // Each Container pool class carries mameko's outbound handlers under its own name: the Containers library keys its
 // handler registry by the running class's name, so a launch's `setOutboundHandler("egress", …)` fails for a subclass
-// that registered none (MAMEKO-ISO-021).
+// that registered none (MAMEKO-ISO-025).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,7 +29,7 @@ const libraryRead = (cls: object, key: string): unknown => {
 };
 
 describe("Container pool classes", () => {
-  it("MAMEKO-ISO-021 register the egress handler and the deny-all catch-all under each pool class's name", () => {
+  it("MAMEKO-ISO-025 register the egress handler and the deny-all catch-all under each pool class's name", () => {
     for (const cls of [LeanPool, AgentPool, BrowserPool, ReleasePool]) {
       const handlers = libraryRead(cls, "outboundHandlers") as Record<string, unknown> | undefined;
       expect(typeof handlers?.["egress"], cls.name).toBe("function");

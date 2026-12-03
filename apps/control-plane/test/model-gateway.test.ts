@@ -361,7 +361,7 @@ describe("the model route", () => {
     ).rejects.toThrow("no credential minter");
   });
 
-  it("MAMEKO-ISO-053 MAMEKO-HOST-052 refuses a revoked lease's token with lease_stale while its placement still holds the epoch", async () => {
+  it("MAMEKO-ISO-067 MAMEKO-HOST-052 refuses a revoked lease's token with lease_stale while its placement still holds the epoch", async () => {
     const { db, env, ai } = await plane({ [EXECUTION]: 1, "01JMODELOTHER0000000000000": 1 });
     expect((await call(env, await token())).status).toBe(200);
     await Effect.runPromise(revokeLeaseCredentials(db, EXECUTION, 1, NOW));

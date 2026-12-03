@@ -33,7 +33,7 @@ let shimDir: string;
 let socketPath: string;
 let jobSocket: Server;
 
-/** The device executor's side of the execution socket: it prepares and stops each job (MAMEKO-ISO-044). */
+/** The device executor's side of the execution socket: it prepares and stops each job (MAMEKO-ISO-058). */
 const startJobSocket = (path: string) =>
   new Promise<Server>((resolve) => {
     const server = createServer((socket) => {

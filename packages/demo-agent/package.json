@@ -18,12 +18,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@effect/ai": "^0.35.0",
-    "@effect/cli": "^0.75.1",
-    "@effect/platform": "^0.96.0",
-    "@effect/platform-node": "^0.106.0",
+    "@effect/ai": "^0.37.1",
+    "@effect/cli": "^0.77.2",
+    "@effect/platform": "^0.97.4",
+    "@effect/platform-node": "^0.108.4",
     "@fractalboxdev/flare-dispatch-bedrock-sigv4": "workspace:*",
-    "effect": "^3.21.0",
+    "effect": "^3.22.5",
     "gifenc": "^1.0.3",
     "pngjs": "^7.0.0",
     "puppeteer-core": "^24.13.0"
