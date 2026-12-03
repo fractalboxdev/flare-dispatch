@@ -3,7 +3,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkName } from "@fractalboxdev/flare-dispatch-agentic";
-import { Effect } from "effect";
+import { Effect, Schedule } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   checkContainerArgs,
@@ -271,7 +271,11 @@ describe("the check sandbox", () => {
                   });
                 }),
             );
-            return { allowed, other, otherPort, plain, refused: proxy.refused() };
+            const refused = yield* Effect.sync(() => proxy.refused()).pipe(
+              Effect.repeat({ until: (r) => r.length >= 3, schedule: Schedule.spaced("10 millis") }),
+              Effect.timeout("5 seconds"),
+            );
+            return { allowed, other, otherPort, plain, refused };
           }),
         ),
       );
