@@ -2,6 +2,7 @@
 // the call with SigV4 under its base credentials and signs every InvokeModel with the role's temporary credentials,
 // so no executor holds either (FD-MDL-024, FD-MDL-070).
 import { ModelCallFailed } from "@fractalboxdev/mameko-gateway";
+import { failureKind } from "./routes.ts";
 import { Effect } from "effect";
 import { signRequest, type AwsCredentials } from "./sigv4.ts";
 
@@ -29,8 +30,12 @@ const STS_VERSION = "2011-06-15";
 const tag = (xml: string, name: string): string | undefined =>
   new RegExp(`<${name}>\\s*([^<]+?)\\s*</${name}>`).exec(xml)?.[1];
 
-const failed = (detail: string) =>
-  new ModelCallFailed({ reason: `upstream: sts AssumeRole ${detail.slice(0, 300)}` });
+/** A failed `AssumeRole`: an authentication failure where STS refused the role, logged with STS's answer. */
+const failed = (detail: string) => {
+  const reason = failureKind(detail);
+  console.warn("model route failed", { reason, detail: `sts AssumeRole ${detail.slice(0, 300)}` });
+  return new ModelCallFailed({ reason });
+};
 
 /** One STS `AssumeRole` call: the role's temporary credentials, or `ModelCallFailed` naming STS's answer. */
 export const assumeRole = (

@@ -3,7 +3,7 @@
 // secret. Each execution reaches its lease the way an executor's does: an operator dispatch, a signed executor socket, a
 // claim. The lease of `security-gate` and of `security-rescan` names no host the sandbox could reach and carries no
 // tenant-scope secret, where a `check` lease on the same plane carries the compile-cache endpoint and its token
-// (specs/runs/gate.md FD-GATE-110). Deny-all egress inside a Container is mameko's (MAMEKO-ISO-021); this suite covers
+// (specs/runs/gate.md FD-GATE-110). Deny-all egress inside a Container is mameko's (MAMEKO-ISO-025); this suite covers
 // the lease the control plane sends.
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -200,7 +200,7 @@ const leaseOf = async (run: string, n: number) => {
     const enrolled = await plane.dispatchFetch("http://x/v1/executors/register", {
       method: "POST",
       headers,
-      // A run that declares a grant is placed only where the job sandbox is at least a container (MAMEKO-LEASE-084).
+      // A run that declares a grant is placed only where the job sandbox is at least a container (MAMEKO-LEASE-086).
       body: JSON.stringify(registration(executorId, device.identity, ["isolation:container"])),
     });
     expect(enrolled.status).toBe(201);

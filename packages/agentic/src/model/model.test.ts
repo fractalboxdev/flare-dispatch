@@ -105,7 +105,12 @@ describe("provider registry", () => {
       send: (e: { readonly id: string }) =>
         Effect.sync(() => {
           sent.push(e.id);
-          return { body: {}, usage: { inputTokens: 1_000, outputTokens: 100 }, cacheHit: null };
+          return {
+            body: {},
+            completion: null,
+            usage: { inputTokens: 1_000, outputTokens: 100 },
+            cacheHit: null,
+          };
         }),
     };
     const call = (e: RegistryEntry) => ({
@@ -164,6 +169,7 @@ describe("workers-ai route", () => {
     const answer = await Effect.runPromise(route.send(entry, request));
     expect(answer).toEqual({
       body: { text: "bug" },
+      completion: { text: "bug", toolCalls: [] },
       usage: { inputTokens: 12, outputTokens: 3 },
       cacheHit: null,
     });
@@ -172,7 +178,7 @@ describe("workers-ai route", () => {
     ]);
   });
 
-  it("names the capacity reason of a failed call", async () => {
+  it("names the gateway reason of a failed call", async () => {
     const route = workersAiRoute({
       run: async () => {
         throw new Error("5021: exceeded this model context window limit");
@@ -182,7 +188,9 @@ describe("workers-ai route", () => {
     expect(error).toBeInstanceOf(ModelCallFailed);
     expect(error.reason.startsWith("context-overflow")).toBe(true);
     expect(failureKind("HTTP 429 Too Many Requests")).toBe("rate-limited");
-    expect(failureKind("failed to generate response")).toBe("upstream");
+    expect(failureKind("failed to generate response")).toBe("bad-response");
+    expect(failureKind("401 Unauthorized")).toBe("auth-failed");
+    expect(failureKind("the request timed out")).toBe("timeout");
   });
 });
 
@@ -219,6 +227,7 @@ describe("bedrock route", () => {
     );
     expect(answer).toEqual({
       body: { text: "ok" },
+      completion: { text: "ok", toolCalls: [] },
       usage: { inputTokens: 5, outputTokens: 1 },
       cacheHit: null,
     });

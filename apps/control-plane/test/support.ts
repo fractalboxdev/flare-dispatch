@@ -65,7 +65,7 @@ export const newDevice = async () => {
   };
 };
 
-/** A device's registration; a host-process device advertises `isolation:none` (MAMEKO-LEASE-086). */
+/** A device's registration; a host-process device advertises `isolation:none` (MAMEKO-LEASE-088). */
 export const registration = (
   executorId: string,
   identity: unknown,

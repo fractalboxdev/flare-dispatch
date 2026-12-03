@@ -106,7 +106,7 @@ export const bearerOf = (request: Request): string | null => {
 /**
  * The leases whose tokens are revoked: one row per execution and epoch. A lease's end revokes every token minted for
  * it, its model-lease token and its control-plane read token, and each route refuses a revoked lease's token
- * (MAMEKO-ISO-053, MAMEKO-HOST-052).
+ * (MAMEKO-ISO-067, MAMEKO-HOST-052).
  */
 const REVOCATION_SCHEMA = [
   `create table if not exists fd_lease_token_revocations (

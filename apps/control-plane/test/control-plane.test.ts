@@ -1094,7 +1094,7 @@ describe("a development deployment", () => {
     ],
     ["cancelled", { status: "cancelled", reason: "superseded" }, "cancelled", "superseded", "e"],
   ])(
-    "MAMEKO-RUN-050 records a run's %s outcome as itself",
+    "MAMEKO-RUN-053 records a run's %s outcome as itself",
     async (name, outcome, verdict, reason, shaChar) => {
       const device = await newDevice();
       const executor = `mac-${name}`;
@@ -1128,7 +1128,7 @@ describe("a development deployment", () => {
     },
   );
 
-  it("[FD-PROF-009] MAMEKO-ADM-083 requeues a batch execution after an infrastructure failure once, on devices only, and records the second infrastructure failure", async () => {
+  it("[FD-PROF-009] MAMEKO-ADM-084 requeues a batch execution after an infrastructure failure once, on devices only, and records the second infrastructure failure", async () => {
     const device = await newDevice();
     await post(development, "/v1/executors/register", registration("mac-infra", device.identity));
     const admitted = await post(development, "/v1/dispatch/check", dispatchBody("7".repeat(40)));

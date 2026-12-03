@@ -1,6 +1,6 @@
 // One Container class per Container pool (FD-ARCH-001), each mameko's `PoolContainer` with the gate image that
 // `wrangler.jsonc` names: `enableInternet` false, no allowed-host list and HTTPS interception, so every request a Container
-// makes reaches the outbound handler under its lease's grants (MAMEKO-ISO-018, MAMEKO-ISO-021). The Worker exports the
+// makes reaches the outbound handler under its lease's grants (MAMEKO-ISO-022, MAMEKO-ISO-025). The Worker exports the
 // Containers runtime's `ContainerProxy`, through which the runtime calls the outbound handler (MAMEKO-HOST-062).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import type { ControlPlaneEnv } from "./config.ts";
@@ -102,7 +102,7 @@ const declared = (key: string): unknown =>
 /**
  * Registers `PoolContainer`'s outbound handlers under each pool class's own name. The Containers library keys its
  * handler registry by the running class's name, so a subclass inherits no handler, and every launch failed with
- * "Outbound handler method 'egress' not found in outboundHandlers for LeanPool" (MAMEKO-ISO-021).
+ * "Outbound handler method 'egress' not found in outboundHandlers for LeanPool" (MAMEKO-ISO-025).
  */
 export const registerOutboundHandlers = (classes: readonly object[]): void => {
   for (const key of ["outboundHandlers", "outbound"] as const) {

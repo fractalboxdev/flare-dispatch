@@ -23,7 +23,7 @@ export class GateImageUnpinned extends Schema.TaggedError<GateImageUnpinned>()(
 ) {}
 
 /**
- * The image a lease names (MAMEKO-EXEC-041): none for a host execution on a device, else the gate image by digest
+ * The image a lease names (MAMEKO-EXEC-042): none for a host execution on a device, else the gate image by digest
  * (`infra/v2/Dockerfile.gate`), which the deploy holds as `GATE_IMAGE_DIGEST`. Without it such a lease fails.
  */
 export const imageDigestOf = (
@@ -57,7 +57,7 @@ export const requestLeaseFields = (
   execution: { readonly scope_id: string; readonly deadline_at: number },
 ) => ({
   // The run-definition digest the runner checks the lease's run against; a run the catalogue lacks names a digest no
-  // run has, so a runner refuses it (MAMEKO-EXEC-166).
+  // run has, so a runner refuses it (MAMEKO-EXEC-184).
   run_digest:
     entry === null
       ? NO_RUN_DIGEST
@@ -196,7 +196,7 @@ export const invalidateLeaseNonce = (
 
 /**
  * Revokes every credential of the execution's lease at `epoch` as the lease ends: its nonce (FD-PROV-011) and its
- * model-lease and control-plane read tokens (MAMEKO-ISO-053, MAMEKO-HOST-052). The channel, the pool controller, the liveness monitor and an
+ * model-lease and control-plane read tokens (MAMEKO-ISO-067, MAMEKO-HOST-052). The channel, the pool controller, the liveness monitor and an
  * operator's device revoke call it.
  */
 export const revokeLeaseCredentials = (

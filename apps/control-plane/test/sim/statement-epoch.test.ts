@@ -135,7 +135,7 @@ const claimLease = async (socket: Socket, className: string, executionId: string
 
 /**
  * Enrolls a device through the Worker's registration route and connects it. The development deployment enrolls a
- * software key without attestation (MAMEKO-LEASE-099), so the executor row then gets the attestation time and key
+ * software key without attestation (MAMEKO-LEASE-105), so the executor row then gets the attestation time and key
  * helper code hash a production enrollment's verified evidence records: checks 4 and 11 pass, and the verdict turns
  * on the lease rows alone.
  */

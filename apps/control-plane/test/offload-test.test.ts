@@ -138,7 +138,7 @@ describe("an offload-test parent in the control pool", () => {
     };
     const job = await child();
     // The first lease ends `infra: ExecFailed` and the control plane requeues the job under the class's retry bound
-    // (MAMEKO-ADM-083): the row stays live, so the parent keeps waiting.
+    // (MAMEKO-ADM-084): the row stays live, so the parent keeps waiting.
     d.db.sqlite
       .prepare("update mameko_placements set state = 'queued', epoch = 2 where execution_id = ?")
       .run(job.id);
