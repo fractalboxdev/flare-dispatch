@@ -125,7 +125,8 @@ describe("Messages on the Workers runtime", () => {
         .all();
       expect(reserved.results).toEqual([{ max: expect.any(Number), settled: null }]);
       const closed = new Promise<void>((resolve) => client.once("close", resolve));
-      client.destroy();
+      // A TCP reset closes both directions even when the HTTP request body is already complete.
+      client.socket!.resetAndDestroy();
       await closed;
       await expect
         .poll(
