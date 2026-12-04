@@ -577,6 +577,28 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(lightningcss@1.33.0)(msw@2.15.0(@types/node@22.20.1)(typescript@5.9.3))(tsx@4.23.11)(yaml@2.9.0)
 
+  packages/edit-loop:
+    dependencies:
+      '@anthropic-ai/claude-code':
+        specifier: 2.1.333
+        version: 2.1.333
+    devDependencies:
+      '@fractalboxdev/flare-dispatch-agentic':
+        specifier: workspace:*
+        version: link:../agentic
+      '@fractalboxdev/flare-dispatch-catalog':
+        specifier: workspace:*
+        version: link:../catalog
+      '@types/node':
+        specifier: ^22.19.0
+        version: 22.20.1
+      effect:
+        specifier: 4.0.6
+        version: 4.0.6
+      vitest:
+        specifier: ^3.2.0
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(lightningcss@1.33.0)(msw@2.15.0(@types/node@22.20.1)(typescript@5.9.3))(tsx@4.23.11)(yaml@2.9.0)
+
   packages/fd:
     dependencies:
       '@effect/platform-node':
@@ -1228,6 +1250,55 @@ importers:
         version: 4.0.6
 
 packages:
+
+  '@anthropic-ai/claude-code-darwin-arm64@2.1.333':
+    resolution: {integrity: sha512-sMGTBVBBJXhUzyKtuIH5kOoUafns3PgJN8vZ++JEWqd9IGX4RnfD3yKocUMrS4un/YjeXikIZzfr5t2JruAl+Q==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@anthropic-ai/claude-code-darwin-x64@2.1.333':
+    resolution: {integrity: sha512-giIufr5vP4Ut3YchqfWH1o3/40VNUU38ENsQdPU6SRH/lpv8oeObBfZS37r8EWdQrBILVNDqTLc0Vx5AHWxFXw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@anthropic-ai/claude-code-linux-arm64-musl@2.1.333':
+    resolution: {integrity: sha512-uJFVT/aA+KJ74XU7LF2G1uBBRo2dx72x3NntdbkqeOmT45mtVHH0+YRHmdFM47tK39oJbBUNIUUrGWDv6YB8Pg==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@anthropic-ai/claude-code-linux-arm64@2.1.333':
+    resolution: {integrity: sha512-6ybiw7R7AhNUhPQfP43Y6Q2Mk4FDSY4paqppqr7gt29C4g8N1OQVHlJXtDna55KugMOn0WDlBZ9cmtcx/oMYmw==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@anthropic-ai/claude-code-linux-x64-musl@2.1.333':
+    resolution: {integrity: sha512-wqUhg6JU3B50NNpJ3m8VsLXZthOQX4kF3woh9LPA2YdFnThI0j3xTpKmsgOsPC9Kju5wfP3xDoXbCFkUUiFrqA==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@anthropic-ai/claude-code-linux-x64@2.1.333':
+    resolution: {integrity: sha512-DX5OhLe/2KSF8RhNE+qHfgksGAT4Cn8r9dpq1PNxNcQIg/6XPoOivqOTm3qjHOp0DDJPA01S9xeqSqvD5rV7ig==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@anthropic-ai/claude-code-win32-arm64@2.1.333':
+    resolution: {integrity: sha512-7rF7R1exk+ASHatZWgVIlyB8vu2tc1kkgG7VrAMiGLTd444ATfXQut95gbOjWPGNYX9WcHhHvMN1LJ3x7W559g==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@anthropic-ai/claude-code-win32-x64@2.1.333':
+    resolution: {integrity: sha512-Emn/3fIolv9Ym8Ij7WTcE7uv9wX7HsAvDy4GSUU479eD/I8fi2VYC7pwYFZaI0nNjOYSoFTQnzY9C8SnmFz/kg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@anthropic-ai/claude-code@2.1.333':
+    resolution: {integrity: sha512-bJ3mSNv5ggNvqiR0aYAwx+cydq4eMogq81K85JROPJxY9JUdGSZWu5y2PKFjKnvPqQMD3t7TIDGHcNaMTiR4JA==}
+    engines: {node: '>=22.0.0'}
+    hasBin: true
 
   '@astrojs/astro2tsx@0.1.1':
     resolution: {integrity: sha512-VNhvoKzs0FXF3iq+2QVIjTqA6awKDKpd2U7khYg3AhcxjM1KMINEma4IeqQnMqJUakw0MNQygntLvLmSPS5pLA==}
@@ -6051,6 +6122,41 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
+
+  '@anthropic-ai/claude-code-darwin-arm64@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-darwin-x64@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-linux-arm64-musl@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-linux-arm64@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-linux-x64-musl@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-linux-x64@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-win32-arm64@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code-win32-x64@2.1.333':
+    optional: true
+
+  '@anthropic-ai/claude-code@2.1.333':
+    optionalDependencies:
+      '@anthropic-ai/claude-code-darwin-arm64': 2.1.333
+      '@anthropic-ai/claude-code-darwin-x64': 2.1.333
+      '@anthropic-ai/claude-code-linux-arm64': 2.1.333
+      '@anthropic-ai/claude-code-linux-arm64-musl': 2.1.333
+      '@anthropic-ai/claude-code-linux-x64': 2.1.333
+      '@anthropic-ai/claude-code-linux-x64-musl': 2.1.333
+      '@anthropic-ai/claude-code-win32-arm64': 2.1.333
+      '@anthropic-ai/claude-code-win32-x64': 2.1.333
 
   '@astrojs/astro2tsx@0.1.1(@emnapi/runtime@1.11.3)':
     dependencies:

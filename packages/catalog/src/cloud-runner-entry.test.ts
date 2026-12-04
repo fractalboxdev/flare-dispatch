@@ -19,7 +19,7 @@ import {
 import { jobServices, runnerMain } from "@fractalboxdev/mameko-runner";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cloudRuns, REVIEW_LINT, runs } from "./cloud-runner-entry.ts";
+import { cloudRuns, EDIT_LOOP_COMMAND, REVIEW_LINT, runs } from "./cloud-runner-entry.ts";
 import { GateExec } from "./command.ts";
 import { containerAgenticLayers, containerScanLayers } from "./container-layers.ts";
 import { ExecutionLease } from "./execution-lease.ts";
@@ -576,5 +576,27 @@ describe("the gate runs on a Container", () => {
     expect(line.result).toEqual({ _tag: "success" });
     expect(stepRanBeforeEgress).toEqual([false]);
     expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe("the cloud edit loop's command", () => {
+  it("[FD-AGT-126] [FD-EXEC-108] is the gate image's fd-edit-loop, which the image installs", () => {
+    expect(EDIT_LOOP_COMMAND).toEqual(["fd-edit-loop"]);
+    const dockerfile = readFileSync(
+      new URL("../../../infra/v2/Dockerfile.gate", import.meta.url),
+      "utf8",
+    );
+    expect(dockerfile).toContain("COPY infra/v2/fd-edit-loop /usr/local/bin/fd-edit-loop");
+    expect(dockerfile).toContain('--filter "@fractalboxdev/flare-dispatch-edit-loop..."');
+    const manifest = JSON.parse(
+      readFileSync(new URL("../../../.github/flare-dispatch.json", import.meta.url), "utf8"),
+    ) as { runs: { recipe: string; params?: { images?: { smoke: string[] }[] } }[] };
+    const smoke = manifest.runs
+      .filter((r) => r.recipe === "sandbox-image")
+      .flatMap((r) => r.params?.images ?? [])
+      .flatMap((i) => i.smoke);
+    expect(smoke).toContain(
+      "setpriv --reuid=fd-job --regid=fd-job --clear-groups --no-new-privs -- fd-edit-loop --version",
+    );
   });
 });

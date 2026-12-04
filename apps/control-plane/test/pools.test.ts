@@ -222,6 +222,73 @@ describe("Container pools", () => {
     expect(launchGrants(poolSettings(env(), profile), "pr-review").agent).toEqual([]);
   });
 
+  it("[FD-ISO-065] the agent phase of a recipe that calls models admits Claude Code's POST to the Messages route under the model-gateway credential, and no other host, method or header", async () => {
+    const settings = poolSettings(
+      env({ PUBLIC_ORIGIN: "https://ci.example.com/", MODEL_LEASE_SECRET: "lease-secret" }),
+      profile,
+    );
+    expect(settings.mintedGrants).toContain("model-gateway");
+    for (const run of ["pr-review", "improve-pr", "self-heal-pr"]) {
+      const agent = (
+        await mintGrants(
+          launchGrants(settings, run),
+          settings.mintedGrants ?? [],
+          Date.now() + 60_000,
+          () =>
+            Promise.resolve({ credential: "Bearer lease-token", expiresAt: Date.now() + 60_000 }),
+        )
+      ).agent;
+      const request = (over: {
+        host?: string;
+        method?: string;
+        path?: string;
+        headers?: readonly string[];
+      }) =>
+        decide(
+          {
+            scheme: "https",
+            host: over.host ?? "ci.example.com",
+            method: over.method ?? "POST",
+            path: over.path ?? "/v1/model/v1/messages",
+            bodyBytes: 2048,
+            // The headers Claude Code's Anthropic SDK sends.
+            headers: [
+              ...(over.headers ?? [
+                "accept",
+                "anthropic-beta",
+                "anthropic-dangerous-direct-browser-access",
+                "anthropic-version",
+                "authorization",
+                "content-type",
+                "user-agent",
+                "x-app",
+                "x-claude-code-session-id",
+                "x-stainless-arch",
+                "x-stainless-lang",
+                "x-stainless-os",
+                "x-stainless-package-version",
+                "x-stainless-retry-count",
+                "x-stainless-runtime",
+                "x-stainless-runtime-version",
+                "x-stainless-timeout",
+              ]),
+            ],
+          },
+          agent,
+          "enforce",
+        );
+      expect(request({}), run).toEqual({
+        _tag: "Admit",
+        grant: "model-gateway",
+        credential: "Bearer lease-token",
+      });
+      expect(request({ method: "GET" })._tag, run).toBe("Deny");
+      expect(request({ path: "/v1/executions" })._tag, run).toBe("Deny");
+      expect(request({ host: "api.anthropic.com" })._tag, run).toBe("Deny");
+      expect(request({ headers: ["authorization", "x-api-key"] })._tag, run).toBe("Deny");
+    }
+  });
+
   it("[FD-PROF-050] MAMEKO-ADM-033 every run that requires Workspace reaches the git host in its setup phase, where the executor checks out the lease's source, and no other run does", () => {
     const settings = poolSettings(env({ PUBLIC_ORIGIN: "https://ci.example.com/" }), profile);
     for (const [run, entry] of Object.entries(RUN_CATALOG)) {

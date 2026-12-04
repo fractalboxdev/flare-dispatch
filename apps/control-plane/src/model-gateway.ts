@@ -1,5 +1,7 @@
 // The control plane's model route, `POST /v1/model/completions` (specs/interfaces.md § Surfaces and their identity
-// gates, specs/model-gateway.md): one `ModelCompletionRequest` of an execution through the model gateway.
+// gates, specs/model-gateway.md): one `ModelCompletionRequest` of an execution through the model gateway. A coding
+// agent in the job sandbox reaches the same gateway through `POST /v1/model/v1/messages`, the Messages API, which
+// sends a checked request to a `bedrock` entry and relays its answer, streamed or whole (FD-MDL-077 to FD-MDL-083).
 //
 // - The route accepts only a model-lease token the control plane minted for the execution at its current epoch,
 //   expiring at its `deadline_at`, under the `MODEL_LEASE_SECRET` Worker secret (`lease-token.ts`). It checks the token
@@ -28,16 +30,25 @@ import {
   type ErrorCode,
 } from "@fractalboxdev/flare-dispatch-api";
 import {
+  bedrockMessages,
+  bedrockMessagesBody,
   bedrockRoute,
   cachedAssumeRole,
+  checkMessagesRequest,
   DecideRequest,
   decideProblem,
   decideText,
   FD_ROUTE_KINDS,
+  messagesCallMaximum,
+  messagesCost,
+  messagesUsage,
+  relayMessagesStream,
   sendFdHostedCall,
   Tier,
   workersAiRoute,
+  type BedrockRouteConfig,
   type FdRouteKind,
+  type MessagesUsage,
   type WorkersAiBinding,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import {
@@ -49,7 +60,7 @@ import { routeModelCall } from "@fractalboxdev/mameko-kernel";
 import { d1AllowanceStore, type D1Like } from "@fractalboxdev/mameko-host-cloudflare/d1";
 import { AllowanceStore } from "@fractalboxdev/mameko-ports";
 import { Effect, Match, Option, Schema } from "effect";
-import { MODEL_COMPLETIONS_PATH } from "./cloud-lease.ts";
+import { MODEL_COMPLETIONS_PATH, MODEL_MESSAGES_PATH } from "./cloud-lease.ts";
 import { deployment } from "./config.ts";
 import { repositoryConfidentiality, type ConfidentialityEnv } from "./dev-repository.ts";
 import {
@@ -181,8 +192,8 @@ const assumedRoles = new WeakMap<
 
 type HostedRoute = ReturnType<typeof bedrockRoute>;
 
-/** The `bedrock` route where the deploy names its region and role and holds the base secrets; none otherwise. */
-const bedrockOf = (
+/** The `bedrock` route's configuration where the deploy names its region and role and holds the base secrets. */
+const bedrockConfigOf = (
   env: Pick<
     ModelGatewayEnv,
     | "MODEL_BEDROCK_REGION"
@@ -191,7 +202,7 @@ const bedrockOf = (
     | "BEDROCK_SECRET_ACCESS_KEY"
   >,
   fetch: typeof globalThis.fetch,
-): HostedRoute | undefined => {
+): BedrockRouteConfig | undefined => {
   const region = textOf(env.MODEL_BEDROCK_REGION);
   const roleArn = textOf(env.MODEL_BEDROCK_ROLE_ARN);
   const accessKeyId = env.BEDROCK_ACCESS_KEY_ID;
@@ -218,7 +229,16 @@ const bedrockOf = (
       fetch,
     });
   byFetch.set(key, credentials);
-  return bedrockRoute({ region, credentials, fetch });
+  return { region, credentials, fetch };
+};
+
+/** The `bedrock` route where the deploy holds its configuration; none otherwise. */
+const bedrockOf = (
+  env: Parameters<typeof bedrockConfigOf>[0],
+  fetch: typeof globalThis.fetch,
+): HostedRoute | undefined => {
+  const config = bedrockConfigOf(env, fetch);
+  return config === undefined ? undefined : bedrockRoute(config);
 };
 
 /**
@@ -294,8 +314,11 @@ const CompletionRequest = Schema.Struct({
 });
 const decodeRequest = Schema.decodeUnknownOption(CompletionRequest);
 
+/** A refusal as a response. */
+type Refuse = (code: ErrorCode, message: string) => Response;
+
 /** A refusal in the error model's shape (FD-IFC-009). */
-const refuse = (code: ErrorCode, message: string) => {
+const refuse: Refuse = (code, message) => {
   const error = apiError(code, message);
   return Response.json(errorBody(error, crypto.randomUUID()), { status: statusOfError(error) });
 };
@@ -328,54 +351,96 @@ const allowanceOf = (env: Pick<ModelGatewayEnv, "DEPLOYMENT">, run: string): num
   );
 
 /** The answer to a failed hosted call: the gateway's reason as the error model's code. */
-const failedCall = (reason: string) =>
+const failedCall = (reason: string, answer: Refuse = refuse) =>
   reason.startsWith("rate-limited")
-    ? refuse("rate_limited", reason)
+    ? answer("rate_limited", reason)
     : reason.startsWith("context-overflow")
-      ? refuse("model_request_invalid", reason)
-      : refuse("unavailable", reason);
+      ? answer("model_request_invalid", reason)
+      : answer("unavailable", reason);
 
 /**
- * Serves `POST /v1/model/completions`, or answers null for a path outside the model route. A request without a valid
- * model-lease token is `401` before its body is read; a token whose epoch is not the execution's current one, whose
- * execution has ended, or whose lease's credentials were revoked is `401 lease_stale`.
+ * The execution a request's model-lease token names, or the refusal: `401` before any body is read for a request without
+ * a valid token, and `401 lease_stale` for a token whose epoch is not the execution's current one, whose execution has
+ * ended, or whose lease's credentials were revoked.
+ */
+const authorizeLease = async (
+  request: Request,
+  env: ModelGatewayEnv,
+  now: number,
+  refuse: Refuse,
+) => {
+  const secret = env.MODEL_LEASE_SECRET;
+  if (secret === undefined || secret === "")
+    return { refusal: refuse("unavailable", "this deploy holds no model-lease secret") } as const;
+  const verdict = await verifyLeaseToken(MODEL_LEASE_TOKEN, secret, bearerOf(request), now);
+  if (!verdict.ok)
+    return { refusal: refuse("unauthenticated", `token ${verdict.reason}`) } as const;
+  const { executionId, epoch } = verdict.scope;
+  const execution = await executionOf(env.DB, executionId);
+  if (execution === undefined || execution.epoch !== epoch)
+    return { refusal: refuse("lease_stale", "token epoch is not current") } as const;
+  if (execution.status !== "pending" && execution.status !== "running")
+    return { refusal: refuse("lease_stale", "execution is terminal") } as const;
+  if (await leaseTokensRevoked(env.DB, executionId, epoch))
+    return { refusal: refuse("lease_stale", "token revoked") } as const;
+  return { executionId, epoch, execution } as const;
+};
+
+/**
+ * The request's text, or the refusal where it exceeds the route's size cap. The read stops at the first byte past the
+ * cap, so a body with no declared length never fills the isolate's memory.
+ */
+const readCapped = async (request: Request, refuse: Refuse) => {
+  const tooLarge = () =>
+    refuse("payload_too_large", `the model route reads at most ${MODEL_REQUEST_MAX_BYTES} bytes`);
+  if (Number(request.headers.get("content-length") ?? "0") > MODEL_REQUEST_MAX_BYTES)
+    return { refusal: tooLarge() } as const;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = request.body?.getReader();
+  for (;;) {
+    const read = reader === undefined ? { done: true as const } : await reader.read();
+    if (read.done) break;
+    size += read.value.length;
+    if (size > MODEL_REQUEST_MAX_BYTES) {
+      await reader?.cancel().catch(() => undefined);
+      return { refusal: tooLarge() } as const;
+    }
+    chunks.push(read.value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return { text: new TextDecoder().decode(bytes) } as const;
+};
+
+/**
+ * Serves `POST /v1/model/completions` and `POST /v1/model/v1/messages`, or answers null for a path outside the model
+ * route. A request without a valid model-lease token is `401` before its body is read; a token whose epoch is not the
+ * execution's current one, whose execution has ended, or whose lease's credentials were revoked is `401 lease_stale`.
  */
 export const modelGatewayFetch = async (
   request: Request,
   env: ModelGatewayEnv,
   now: number = Date.now(),
   fetch: typeof globalThis.fetch = globalThis.fetch,
+  waitUntil: (work: Promise<unknown>) => void = () => undefined,
 ): Promise<Response | null> => {
   const { pathname } = new URL(request.url);
   if (!pathname.startsWith(MODEL_GATEWAY_PATH)) return null;
+  if (pathname === MODEL_MESSAGES_PATH) return messagesFetch(request, env, now, fetch, waitUntil);
   if (pathname !== MODEL_COMPLETIONS_PATH) return refuse("not_found", "no such route");
   if (request.method !== "POST") return refuse("method_not_allowed", "the model route takes POST");
-  const secret = env.MODEL_LEASE_SECRET;
-  if (secret === undefined || secret === "")
-    return refuse("unavailable", "this deploy holds no model-lease secret");
-  const verdict = await verifyLeaseToken(MODEL_LEASE_TOKEN, secret, bearerOf(request), now);
-  if (!verdict.ok) return refuse("unauthenticated", `token ${verdict.reason}`);
-  const { executionId, epoch } = verdict.scope;
-  const execution = await executionOf(env.DB, executionId);
-  if (execution === undefined || execution.epoch !== epoch)
-    return refuse("lease_stale", "token epoch is not current");
-  if (execution.status !== "pending" && execution.status !== "running")
-    return refuse("lease_stale", "execution is terminal");
-  if (await leaseTokensRevoked(env.DB, executionId, epoch))
-    return refuse("lease_stale", "token revoked");
+  const lease = await authorizeLease(request, env, now, refuse);
+  if (lease.refusal !== undefined) return lease.refusal;
+  const { executionId, epoch, execution } = lease;
 
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > MODEL_REQUEST_MAX_BYTES)
-    return refuse(
-      "payload_too_large",
-      `the model route reads at most ${MODEL_REQUEST_MAX_BYTES} bytes`,
-    );
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MODEL_REQUEST_MAX_BYTES)
-    return refuse(
-      "payload_too_large",
-      `the model route reads at most ${MODEL_REQUEST_MAX_BYTES} bytes`,
-    );
+  const body = await readCapped(request, refuse);
+  if (body.refusal !== undefined) return body.refusal;
+  const { text } = body;
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -449,4 +514,167 @@ export const modelGatewayFetch = async (
       Effect.provide(d1AllowanceStore(env.DB)),
     ),
   );
+};
+
+/** The `type` the Messages API gives an error of each status, which its clients read. */
+const messagesErrorType = (status: number): string =>
+  status === 401
+    ? "authentication_error"
+    : status === 403
+      ? "permission_error"
+      : status === 404
+        ? "not_found_error"
+        : status === 413
+          ? "request_too_large"
+          : status === 429
+            ? "rate_limit_error"
+            : status >= 500
+              ? "api_error"
+              : "invalid_request_error";
+
+/** A refusal in the Messages API's error shape, which names the error model's code in its message. */
+const refuseMessages: Refuse = (code, message) => {
+  const error = apiError(code, message);
+  const status = statusOfError(error);
+  return Response.json(
+    {
+      type: "error",
+      error: { type: messagesErrorType(status), message: `${code}: ${message}` },
+      request_id: crypto.randomUUID(),
+    },
+    { status },
+  );
+};
+
+/**
+ * Serves `POST /v1/model/v1/messages`, the Messages API a coding agent in a job sandbox reaches through the egress
+ * proxy (specs/model-gateway.md § Messages calls). The request is checked before any reservation: it names one of the
+ * tier models and carries no provider-side tool, connector or file reference (FD-MDL-078). It routes by the repository's
+ * confidentiality mode as a completion does, goes to the first `bedrock` entry that serves its tier (FD-MDL-079), and
+ * reserves its call maximum against the execution's allowance before the upstream request, which settles at the usage
+ * the answer reports, or at the call maximum where the answer reports none or ends before it completes (FD-MDL-080). A
+ * streamed answer is relayed event by event (FD-MDL-081).
+ */
+const messagesFetch = async (
+  request: Request,
+  env: ModelGatewayEnv,
+  now: number,
+  fetch: typeof globalThis.fetch,
+  waitUntil: (work: Promise<unknown>) => void,
+): Promise<Response> => {
+  const refuse = refuseMessages;
+  if (request.method !== "POST") return refuse("method_not_allowed", "the model route takes POST");
+  const lease = await authorizeLease(request, env, now, refuse);
+  if (lease.refusal !== undefined) return lease.refusal;
+  const { executionId, epoch, execution } = lease;
+  const read = await readCapped(request, refuse);
+  if (read.refusal !== undefined) return read.refusal;
+  let json: unknown;
+  try {
+    json = JSON.parse(read.text);
+  } catch {
+    return refuse("model_request_invalid", "the body is not JSON");
+  }
+  const check = checkMessagesRequest(json);
+  if (!check.ok) return refuse("model_request_invalid", check.reason);
+  const mode = repositoryConfidentiality(env)(execution.scope_id);
+  if (routeModelCall({ mode, tier: check.tier, location: { kind: "cloud" } })._tag !== "Hosted")
+    return refuse("model_route_refused", `a ${mode} repository reaches no hosted model`);
+  const bedrock = bedrockConfigOf(env, fetch);
+  const entry =
+    bedrock === undefined
+      ? undefined
+      : registryOf(env).find(
+          (e) => e.routeKind === "bedrock" && e.serves.includes(check.tier) && e.api !== "decide",
+        );
+  if (bedrock === undefined || entry === undefined)
+    return refuse("unavailable", `no bedrock entry this deploy routes serves ${check.tier}`);
+  const hosted = { ...entry, providerPath: "" };
+  const fallback = fallbackPriceOf(env);
+  const maxMicroUsd = messagesCallMaximum(hosted, check, fallback);
+  const callId = crypto.randomUUID();
+  const allowance = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* AllowanceStore;
+    }).pipe(Effect.provide(d1AllowanceStore(env.DB))),
+  );
+  const reserved = await Effect.runPromise(
+    allowance.reserve({
+      executionId,
+      callId,
+      maxMicroUsd,
+      allowanceMicroUsd: allowanceOf(env, execution.run),
+    }),
+  );
+  if (reserved === "exhausted")
+    return refuse("allowance_exhausted", "the execution's model allowance is spent");
+  const settle = async (
+    usage: MessagesUsage | null,
+    complete: boolean,
+    failedBeforeAnyByte = false,
+  ) => {
+    const costMicroUsd = failedBeforeAnyByte
+      ? 0
+      : usage === null || !complete
+        ? maxMicroUsd
+        : messagesCost(hosted, usage, fallback);
+    await Effect.runPromise(allowance.settle({ callId, microUsd: costMicroUsd }));
+    await Effect.runPromise(
+      Effect.logInfo("model call", {
+        executionId,
+        epoch,
+        providerId: entry.providerId,
+        modelEntryId: entry.id,
+        tier: check.tier,
+        routeKind: entry.routeKind,
+        inputTokens: usage?.inputTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null,
+        costMicroUsd,
+        cacheHit: null,
+        result: failedBeforeAnyByte ? "failed" : complete ? "ok" : "incomplete",
+        callSite: "messages",
+      }),
+    );
+  };
+  const upstream = await Effect.runPromise(
+    bedrockMessages(
+      bedrock,
+      entry.upstreamModel,
+      bedrockMessagesBody(check),
+      check.stream,
+      request.signal,
+    ).pipe(
+      Effect.match({
+        onFailure: (e) => ({ failed: e.failure.reason, released: e.released }) as const,
+        onSuccess: (response) => ({ response }) as const,
+      }),
+    ),
+  );
+  if ("failed" in upstream) {
+    // A status the upstream answered before generating, or a failure before the request left, charges nothing; a
+    // transport error, an abort or a disconnect may have left the upstream generating, so it charges the maximum.
+    await settle(null, false, upstream.released);
+    return failedCall(upstream.failed, refuse);
+  }
+  const { response } = upstream;
+  if (check.stream && response.body !== null)
+    return new Response(
+      relayMessagesStream(response.body, ({ usage, complete }) => {
+        // The settlement outlives a client that disconnects: the platform keeps the work running after the response ends.
+        const settled = settle(usage, complete);
+        waitUntil(settled);
+        return settled;
+      }),
+      { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } },
+    );
+  const text = await response.text().catch(() => "");
+  let answer: unknown;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    await settle(null, false);
+    return refuse("unavailable", "bad-response");
+  }
+  await settle(messagesUsage(answer), true);
+  return new Response(text, { headers: { "content-type": "application/json" } });
 };

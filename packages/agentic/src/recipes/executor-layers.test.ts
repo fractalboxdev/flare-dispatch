@@ -118,6 +118,29 @@ describe("executor layers", () => {
     expect(killed).toEqual({ started: true, exitCode: null });
   });
 
+  it("[FD-AGT-127] ends the edit loop's whole process group on its timeout, a child that ignores SIGTERM included, before the result", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fd-edit-group-"));
+    dirs.push(dir);
+    const script = [
+      "(trap '' TERM; exec sleep 30) &",
+      'echo $! > "$PWD/child.pid"',
+      "trap '' TERM",
+      "wait",
+    ].join("\n");
+    const started = Date.now();
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* (yield* EditLoop).run("prompt");
+      }).pipe(Effect.provide(editLoopLayer(dir, ["sh", "-c", script], 500))),
+    );
+    expect(result).toEqual({ started: true, exitCode: null });
+    expect(Date.now() - started).toBeLessThan(4000);
+    const pid = Number((await readFile(join(dir, "child.pid"), "utf8")).trim());
+    expect(pid).toBeGreaterThan(1);
+    // The result follows the kill: no process the loop started is left to edit the checkout.
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+
   it("writes checkout files and refuses a path outside the checkout", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fd-checkout-"));
     dirs.push(dir);

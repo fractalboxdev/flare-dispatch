@@ -40,6 +40,8 @@ minimumReleaseAgeExclude:
 # unlisted package with such a script fails the install with
 # ERR_PNPM_IGNORED_BUILDS.
 allowBuilds:
+  # The postinstall links the platform's native binary into the package's `bin/`.
+  "@anthropic-ai/claude-code": true
   # Each script selects or checks the platform's native binary.
   esbuild: true
   sharp: true

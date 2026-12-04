@@ -24,6 +24,7 @@
             "dockerfile": "infra/v2/Dockerfile.gate",
             "smoke": [
               "fd-runner --version",
+              "setpriv --reuid=fd-job --regid=fd-job --clear-groups --no-new-privs -- fd-edit-loop --version",
               "/opt/flare-dispatch/privilege-smoke.sh",
               "for tool in $(grep -v -e '^#' -e '^$' /etc/flare-dispatch/scan-tools); do command -v \"$tool\" || exit 1; done",
               "/opt/flare-dispatch/scan-smoke/run.sh gitleaks finding",

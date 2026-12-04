@@ -45,6 +45,10 @@ flowchart TD
 - **FD-ISO-021** · phase 4 · `V-CONF` — Before the run program starts, the GitHub Actions runner job must apply an egress firewall that drops every host outside the execution's current egress profile, and must fail without starting the run program when a probe to a host outside that profile succeeds.
 - **FD-ISO-022** · phase 4 · `V-UNIT` — The control plane must not place on a `gha` executor an execution whose egress profiles contain a grant that attaches a deployment secret: a secret the deployment holds beyond any one lease, which excludes a per-lease credential.
 
+### Container egress
+
+- **FD-ISO-065** · phase 2 · `V-UNIT` — The `model-gateway` grant of the `agent` egress profile must admit a `POST` to the control plane host under `/v1/model/`, so that the Messages route of [model-gateway.md](model-gateway.md) § Messages calls is reachable, with the headers of a coding agent's Anthropic SDK client beside an HTTPS client's own (`anthropic-beta`, `anthropic-dangerous-direct-browser-access`, `anthropic-version`, `x-app`, `x-claude-code-session-id` and the SDK's `x-stainless-` runtime headers), must replace the request's `authorization` with the execution's per-lease token, and must admit no other host, method, path or header name.
+
 ## Open items
 
 None.
