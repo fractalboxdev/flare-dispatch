@@ -59,7 +59,7 @@ export const shellQuote = (text: string): string => `'${text.replaceAll("'", `'\
 const checkoutScript = (ctx: GateContext): string =>
   [
     "git init -q .",
-    `if git remote get-url origin >/dev/null 2>&1; then git remote set-url origin ${shellQuote(ctx.repo)}; else git remote add origin ${shellQuote(ctx.repo)}; fi`,
+    `git remote add origin ${shellQuote(ctx.repo)}`,
     `git fetch -q --depth 1 origin ${ctx.sha}`,
     "git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD",
     `git config url.https://github.com/.insteadOf git@github.com:`,

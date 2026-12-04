@@ -9,16 +9,12 @@ import {
   unlinkSync,
   writeFileSync,
   existsSync,
-  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Exec } from "@fractalboxdev/mameko-run";
-import { runProcess } from "@fractalboxdev/flare-dispatch-agentic/executor";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GateExec, containerGateExec, processGateExec } from "./command.ts";
-import { placeScannerConfigs } from "./scan.ts";
+import { processGateExec } from "./command.ts";
 import { validPayload } from "./scan-bundle.test-support.ts";
 import {
   addedLineNumbers,
@@ -75,8 +71,6 @@ beforeAll(() => {
   mkdirSync(origin);
   git(origin, "init", "-q", "-b", "main");
   put(".gitleaksignore", "base-fingerprint\n");
-  put("gitleaks.toml", "repository gitleaks configuration\n");
-  put("zizmor.yml", "repository zizmor configuration\n");
   put("nested/.gitleaksignore", "nested-base\n");
   put("svc/osv-scanner.toml", '[[IgnoredVulns]]\nid = "GHSA-base"\n');
   put(".github/workflows/ci.yml", BASE_WORKFLOW);
@@ -126,74 +120,6 @@ const prepared = <A>(base: ScanBase, inspect: (checkout: ScanCheckout) => A) =>
 const pullRequest = ScanBase.TargetBranch({ branch: "main" });
 
 describe("security-gate scan checkout", () => {
-  it.each(["source", "source.base"])(
-    "[FD-GATE-092] [FD-GATE-095] isolates scan history and verified configs from a prepopulated shallow %s checkout with an existing origin",
-    async (source) => {
-      const jobRoot = mkdtempSync(join(root, "prepared-"));
-      git(jobRoot, "init", "-q", ".");
-      git(jobRoot, "remote", "add", "origin", `file://${origin}`);
-      git(jobRoot, "fetch", "-q", "--depth", "1", "origin", commits["markers"]!);
-      git(jobRoot, "checkout", "-q", "--detach", "FETCH_HEAD");
-      if (source === "source.base")
-        git(jobRoot, "remote", "set-url", "origin", "file:///missing-source-base-origin");
-      expect(git(jobRoot, "rev-parse", "--is-shallow-repository")).toBe("true");
-      const executor: Exec["Service"] = {
-        endSetup: () => Effect.void,
-        run: (step, command) =>
-          runProcess(command.argv[0]!, command.argv.slice(1), {
-            cwd: join(jobRoot, command.cwd ?? ""),
-            timeoutMs: command.timeoutMs ?? 30_000,
-            env: { ...env(), ...command.env },
-            group: true,
-          }).pipe(
-            Effect.map((r) => ({
-              handle: step,
-              exitCode: r.exitCode ?? 137,
-              stdout: r.stdout.slice(-16 * 1024),
-              stderr: r.stderr.slice(-4 * 1024),
-            })),
-          ),
-      };
-      const layer = containerGateExec.pipe(Layer.provide(Layer.succeed(Exec, executor)));
-      const payload = validPayload();
-      const seen = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const checkout = yield* prepareScanCheckout(ctx(), pullRequest, SUPPRESSION);
-            const configs = yield* placeScannerConfigs(payload);
-            const exec = yield* GateExec;
-            return {
-              range: checkout.range,
-              dir: checkout.dir,
-              configs,
-              config: new TextDecoder().decode(yield* exec.readFile(configs.gitleaksConfig)),
-              sourceConfig: readFileSync(join(checkout.dir, "gitleaks.toml"), "utf8"),
-              sourceZizmor: readFileSync(join(checkout.dir, "zizmor.yml"), "utf8"),
-              configModes: [
-                statSync(configs.gitleaksConfig).mode & 0o777,
-                statSync(configs.zizmorConfig).mode & 0o777,
-              ],
-              shallow: git(checkout.dir, "rev-parse", "--is-shallow-repository"),
-            };
-          }),
-        ).pipe(Effect.provide(layer)),
-      );
-      expect(seen.range.commits).toEqual([
-        commits["suppress"],
-        commits["delete"],
-        commits["markers"],
-      ]);
-      expect(seen.shallow).toBe("false");
-      expect(seen.dir).not.toBe(jobRoot);
-      expect(dirname(seen.configs.gitleaksConfig)).not.toBe(seen.dir);
-      expect(seen.config).toBe(payload.gitleaks.config);
-      expect(seen.configModes).toEqual([0o444, 0o444]);
-      expect(seen.sourceConfig).toBe("repository gitleaks configuration\n");
-      expect(seen.sourceZizmor).toBe("repository zizmor configuration\n");
-      expect(git(jobRoot, "rev-parse", "--is-shallow-repository")).toBe("true");
-    },
-  );
-
   it("[FD-GATE-092] fetches every commit from the merge base with the target branch to the head", async () => {
     const seen = await prepared(pullRequest, ({ dir, range }) => ({
       range,

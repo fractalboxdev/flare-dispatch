@@ -1,5 +1,0 @@
-#!/bin/sh
-# The trusted catalogue reads and owns workspace files across the job uid boundary. Its commands use mameko's Exec,
-# which starts fd-job with no capability (FD-EXEC-109). State and journals remain private to node.
-exec setpriv --no-new-privs --bounding-set=-all,+chown,+dac_override,+fowner \
-  --inh-caps=-all,+chown,+dac_override,+fowner --ambient-caps=-all,+chown,+dac_override,+fowner -- node "$@"

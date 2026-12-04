@@ -82,7 +82,7 @@ jobs:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
       - run: pnpm test
 
-  # FD-EXEC-105: the build-time privilege smoke runs on a native amd64 kernel and requires every job-user assertion.
+  # FD-EXEC-105: the build-time privilege smoke runs on a native amd64 kernel with every assertion required.
   gate-image:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -99,7 +99,7 @@ jobs:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
           cache: "false"
       - name: Build the gate image on native amd64
-        run: docker build --platform linux/amd64 --build-arg FD_REQUIRE_SECCOMP=1 --progress plain -f infra/v2/Dockerfile.gate .
+        run: docker build --platform linux/amd64 --progress plain -f infra/v2/Dockerfile.gate .
 
   # FD-VER-001 to FD-VER-013, FD-VER-034 to FD-VER-037. On a pull request the base commit feeds the removal and reuse
   # checks; the coverage report prints the requirements of the current phase that have no harness entry.

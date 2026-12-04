@@ -5,15 +5,10 @@ import {
   agenticRuns,
   type CloudAgenticServices,
 } from "@fractalboxdev/flare-dispatch-agentic/executor";
-import { type Cache, type Exec, type Intents, type LocalContent } from "@fractalboxdev/mameko-run";
+import { type Exec, type Intents, type LocalContent } from "@fractalboxdev/mameko-run";
 import { Layer } from "effect";
 import { runCheck } from "./check.ts";
-import {
-  containerGateCache,
-  containerGateExec,
-  processGateExec,
-  type GateExec,
-} from "./command.ts";
+import { containerGateExec, processGateExec, type GateExec } from "./command.ts";
 import { perExecution, type LeaseLayerContext, type LeaseLayerFailure } from "./execution-lease.ts";
 import { githubReadLayer, type GithubRead } from "./github-read.ts";
 import {
@@ -105,11 +100,10 @@ export const deviceLayers: Layer.Layer<GateExec | GateArtifacts | GithubRead, ne
  */
 export const containerGateLayers: Layer.Layer<
   GateExec | GateArtifacts | GithubRead,
-  LeaseLayerFailure,
-  LocalContent | Exec | Cache
+  never,
+  LocalContent | Exec
 > = Layer.mergeAll(
   containerGateExec,
-  containerGateCache,
   localContentArtifacts,
   githubReadLayer({ apiBase: "https://api.github.com", fetch: globalThis.fetch }),
 );
@@ -143,11 +137,7 @@ export type RunnerExecutor =
        * phase ended through mameko's `Exec`, artifacts on the execution's local content store, GitHub reads and a
        * deploy ledger that outlives a reclaim. Without them the cloud executor serves no gate run.
        */
-      readonly gate?: Layer.Layer<
-        CloudGateServices,
-        LeaseLayerFailure,
-        LocalContent | Exec | Cache
-      >;
+      readonly gate?: Layer.Layer<CloudGateServices, never, LocalContent | Exec>;
     };
 
 const AGENTIC_NAMES: ReadonlySet<string> = new Set(agenticRuns.map((run) => run.spec.name));
@@ -213,13 +203,18 @@ export const runsFor = (deployment: Deployment, executor: RunnerExecutor = { kin
 /** The cloud gate runs of `available`, each with the cloud executor's gate Layers provided; none without them. */
 const gateRunsWith = <R extends BodiedRun>(
   available: readonly R[],
-  gate: Layer.Layer<CloudGateServices, LeaseLayerFailure, LocalContent | Exec | Cache> | undefined,
+  gate: Layer.Layer<CloudGateServices, never, LocalContent | Exec> | undefined,
 ) =>
   gate === undefined
     ? []
     : available
         .filter((run) => isCloudGateRun(run.spec.name))
-        .map((run) => perExecution(run, gate));
+        .map((run) => ({
+          ...run,
+          layer: (run.layer as Layer.Layer<never, never, CloudGateServices>).pipe(
+            Layer.provide(gate),
+          ),
+        }));
 
 /** The agentic recipes of `available`, each with the cloud executor's agentic Layers built per execution; none without them. */
 const agenticRunsWith = <R extends BodiedRun>(
