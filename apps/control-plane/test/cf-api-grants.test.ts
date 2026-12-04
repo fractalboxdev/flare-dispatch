@@ -11,7 +11,7 @@ import {
   type ContainerLaunch,
   type LeaseGrant,
 } from "@fractalboxdev/mameko-host-cloudflare";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   cfApiEgressOutbound,
   cfApiRequestGrants,
@@ -315,6 +315,37 @@ describe("repository deploy authority", () => {
         expect(response.status, `${method} ${path}`).toBe(403);
       }
     }
+  });
+
+  it("[FD-GATE-148] admits zone route records and refuses unrelated zone reads before forwarding", async () => {
+    const grants = scriptDeployGrants(ACCOUNT, ["widgets"], "fixture-deploy-token");
+    const send = vi.fn(async () => new Response("ok"));
+    for (const method of ["GET", "HEAD"]) {
+      const path = "/client/v4/zones/zone-1/workers/routes/route-1";
+      const response = await cfApiEgressOutbound(
+        new Request(`https://api.cloudflare.com${path}`, { method }),
+        { grants, objectStoreHost: null },
+        send,
+      );
+      expect(response.status, `${method} ${path}`).toBe(200);
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    send.mockClear();
+    for (const path of [
+      "/client/v4/zones/zone-1/dns_records",
+      "/client/v4/zones/zone-1/settings",
+      "/client/v4/zones/zone-1/workers/routes/route-1/extra",
+    ]) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await cfApiEgressOutbound(
+          new Request(`https://api.cloudflare.com${path}`, { method }),
+          { grants, objectStoreHost: null },
+          send,
+        );
+        expect(response.status, `${method} ${path}`).toBe(403);
+      }
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("[FD-GATE-148] refuses neighbouring scripts, ambiguous paths, other accounts and unrelated API methods and resources", () => {
