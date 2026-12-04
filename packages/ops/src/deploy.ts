@@ -371,7 +371,7 @@ const driftCheck = (
   Effect.gen(function* () {
     const target = yield* DeployTarget;
     const findings: Finding[] = [
-      ...modelRegistryCheck(modelRegistryOf(overlay)),
+      ...modelRegistryCheck(modelRegistryOf(overlay), overlay.models?.aiGateway?.id),
       ...policyRulesCheck(policyRulesOf(overlay)),
       ...scopedIdentityCheck(overlay, readOnlyScanRuns),
     ];

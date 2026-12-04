@@ -22,7 +22,12 @@ import { modelRegistryOf, placeholderOverlay } from "../src/overlay.ts";
 import { args, ROOT } from "./repo.ts";
 
 const write = args(process.argv.slice(2)).has("write");
-const configFindings: Finding[] = [...modelRegistryCheck(modelRegistryOf(placeholderOverlay))];
+const configFindings: Finding[] = [
+  ...modelRegistryCheck(
+    modelRegistryOf(placeholderOverlay),
+    placeholderOverlay.models?.aiGateway?.id,
+  ),
+];
 for (const spec of V2_WORKERS) {
   const template = readFileSync(join(ROOT, spec.templatePath), "utf8");
   const checked = Effect.runSync(staticDrift(spec, template, placeholderOverlay));

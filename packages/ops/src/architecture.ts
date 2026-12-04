@@ -203,7 +203,7 @@ export const deployedCompositionFindings = (
     "actuator-rate-limit": APP_BINDINGS,
     "object-store-presigner": PRESIGNER_BINDINGS,
   };
-  return compositionFindings(phase, composedPorts(env), deployment).map((f) => {
+  const ports = compositionFindings(phase, composedPorts(env), deployment).map((f) => {
     const unset = unsetBindings(env, needs[f.path] ?? []);
     return {
       ...f,
@@ -211,6 +211,28 @@ export const deployedCompositionFindings = (
       detail: unset.length === 0 ? f.detail : `${f.detail}; unset: ${unset.join(", ")}`,
     };
   });
+  const registry = env["MODEL_REGISTRY"];
+  const needsGateway =
+    typeof registry === "object" &&
+    registry !== null &&
+    Object.values(registry).some(
+      (e: unknown) =>
+        typeof e === "object" &&
+        e !== null &&
+        (e as { routeKind?: unknown }).routeKind === "cloudflare-ai-gateway",
+    );
+  return [
+    ...ports,
+    ...(needsGateway && !secrets.includes("AI_GATEWAY_TOKEN")
+      ? [
+          fail(
+            "composition",
+            `${worker}.AI_GATEWAY_TOKEN`,
+            "cloudflare-ai-gateway requires Worker secret AI_GATEWAY_TOKEN",
+          ),
+        ]
+      : []),
+  ];
 };
 
 /** The Layers this package and `packages/profile` supply, by mameko port id. */

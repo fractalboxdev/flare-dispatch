@@ -28,16 +28,44 @@ const hosted = (routeKind: string): Entry => ({
   routeKind,
   serves: ["judgment"],
   upstreamModel: `${routeKind}-model`,
+  ...(routeKind === "cloudflare-ai-gateway" ? { providerPath: "anthropic/v1/messages" } : {}),
   inputPriceMicroUsdPerMTok: 3_000_000,
   outputPriceMicroUsdPerMTok: 15_000_000,
 });
 
 const withRegistry = (registry: Record<string, Entry>) =>
-  JSON.stringify({ ...placeholderOverlay, models: { registry } });
+  JSON.stringify({
+    ...placeholderOverlay,
+    models: { registry, aiGateway: { id: "example-gateway" } },
+  });
 
 const doctor = (overlay: string) => Effect.runPromise(fd(world()).doctor(overlay));
 
 describe("the deploy check over the overlay's provider registry", () => {
+  it("[FD-MDL-089] requires the gateway id and token for an AI Gateway entry before any write", async () => {
+    const registry = { anthropic: hosted("cloudflare-ai-gateway") };
+    const missingId = JSON.stringify({ ...placeholderOverlay, models: { registry } });
+    const noId = world();
+    const refused = await deploy(noId, missingId);
+    expect(refused.ok).toBe(false);
+    expect(refused.stages.at(-1)?.detail).toContain("models.aiGateway.id");
+    expect(noId.calls.filter(isWrite)).toEqual([]);
+    expect((await doctor(missingId)).ok).toBe(false);
+
+    const noToken = world();
+    const uncredentialed = await deploy(noToken, withRegistry(registry));
+    expect(uncredentialed.ok).toBe(false);
+    expect(uncredentialed.stages.at(-1)?.detail).toContain("AI_GATEWAY_TOKEN");
+    expect(noToken.calls.filter(isWrite)).toEqual([]);
+
+    const missingPath = { ...registry.anthropic, providerPath: undefined };
+    expect(
+      modelRegistryCheck([{ id: "anthropic", ...missingPath }], "example-gateway")[0]?.detail,
+    ).toContain("providerPath");
+    expect(modelRegistryOf({ ...placeholderOverlay, models: { registry } })[0]?.providerPath).toBe(
+      "anthropic/v1/messages",
+    );
+  });
   it("[FD-MDL-020] accepts entries of workers-ai, bedrock and mameko's four built-in route kinds, and fails any other route kind before any write", async () => {
     const accepted = withRegistry({
       wa: workersAi,
@@ -51,7 +79,9 @@ describe("the deploy check over the overlay's provider registry", () => {
         ].map((k) => [k, hosted(k)]),
       ),
     });
-    const ok = await deploy(world(), accepted);
+    const enabled = world();
+    enabled.putSecret("flare-dispatch-control-plane", "AI_GATEWAY_TOKEN", "fake-gateway-token");
+    const ok = await deploy(enabled, accepted);
     expect(ok.ok).toBe(true);
     expect(ok.stages.find((s) => s.stage === "drift")).toMatchObject({ ok: true });
 

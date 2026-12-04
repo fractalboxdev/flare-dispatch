@@ -46,6 +46,8 @@ export interface RegistryEntry {
   /** A `workers-ai` entry's Neurons per million tokens, from which its per-token rate derives (FD-MDL-022). */
   readonly neuronsPerMTok?: { readonly input: number; readonly output: number };
   readonly upstreamModel: string;
+  /** The provider endpoint under an AI Gateway base URL. */
+  readonly providerPath?: string;
   /**
    * How the upstream model takes a call: `chat` messages, the default, or a `decide` request of single-choice
    * questions, as Workers AI's Clef takes it (specs/model-gateway.md § Decide calls).
@@ -66,6 +68,8 @@ export const checkRegistry = (entries: readonly RegistryEntry[]): readonly Regis
   entries.flatMap((e): RegistryRejection[] => {
     if (!ACCEPTED_ROUTE_KINDS.includes(e.routeKind))
       return [{ entry: e.id, reason: `route kind ${e.routeKind} is not registered` }];
+    if (e.routeKind === "cloudflare-ai-gateway" && !e.providerPath)
+      return [{ entry: e.id, reason: "cloudflare-ai-gateway entry names no providerPath" }];
     if (e.routeKind !== "workers-ai") return [];
     const n = e.neuronsPerMTok;
     if (

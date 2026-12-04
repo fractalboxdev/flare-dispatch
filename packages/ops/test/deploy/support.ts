@@ -208,6 +208,7 @@ const arr = (v: unknown): readonly Record<string, unknown>[] =>
 export interface Script {
   bindings: Record<string, unknown>[];
   compatibility_date: string;
+  compatibility_flags: string[];
   crons: string[];
   domains: string[];
   containers: { name: string; max_instances: number; configuration: { image: string } }[];
@@ -398,6 +399,7 @@ export const world = (opts: { readonly access?: "committed" | "none" } = {}) => 
         ...vars,
       ],
       compatibility_date: (config["compatibility_date"] as string | undefined) ?? "",
+      compatibility_flags: [...((config["compatibility_flags"] as string[] | undefined) ?? [])],
       crons: [...((config["triggers"] as { crons?: string[] } | undefined)?.crons ?? [])],
       domains: arr(config["routes"]).map((r) => r["pattern"] as string),
       // wrangler builds each Container image and pushes it to the account's registry under the application's name.
@@ -473,7 +475,7 @@ export const world = (opts: { readonly access?: "committed" | "none" } = {}) => 
     if (m[2] === "settings")
       return ok({
         compatibility_date: s.compatibility_date,
-        compatibility_flags: [],
+        compatibility_flags: s.compatibility_flags,
         bindings: [...s.bindings, ...secretBindings(m[1]!)],
       });
     if (m[2] === "schedules") return ok({ schedules: s.crons.map((cron) => ({ cron })) });

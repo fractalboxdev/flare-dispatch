@@ -324,6 +324,45 @@ describe("template invariants", () => {
 });
 
 describe("the rendered provider registry", () => {
+  it("[FD-MDL-089] validates account and gateway ids as ids and renders the gateway and provider path", () => {
+    for (const id of [
+      "../gateway",
+      "gateway/anthropic",
+      "gateway?x=1",
+      "gateway#fragment",
+      "gateway%2fother",
+      "https://example.com",
+      "x".repeat(65),
+    ])
+      expect(rejected(overlay({ models: { aiGateway: { id } } }))).toContain("models.aiGateway.id");
+    for (const accountId of ["../account", "account?x=1", "https://example.com", "a".repeat(31)])
+      expect(rejected(overlay({ accountId }))).toContain("accountId");
+    const entry = {
+      providerId: "anthropic",
+      routeKind: "cloudflare-ai-gateway",
+      providerPath: "anthropic/v1/messages",
+      upstreamModel: "claude-example",
+      serves: ["transform"] as const,
+    };
+    const template = readFileSync(
+      join(import.meta.dirname, "../../../apps/control-plane/wrangler.jsonc"),
+      "utf8",
+    );
+    const values = Effect.runSync(
+      decodeOverlay(
+        overlay({
+          models: { aiGateway: { id: "example-gateway" }, registry: { anthropic: entry } },
+        }),
+      ),
+    );
+    const vars = parseJsonc(Effect.runSync(renderTemplate("control-plane", template, values)))[
+      "vars"
+    ] as Record<string, unknown>;
+    expect(vars["MODEL_AI_GATEWAY_ACCOUNT_ID"]).toBe(placeholderOverlay.accountId);
+    expect(vars["MODEL_AI_GATEWAY_ID"]).toBe("example-gateway");
+    expect(vars["MODEL_REGISTRY"]).toEqual({ anthropic: entry });
+    expect(renderValuesOf(placeholderOverlay).models.aiGateway.id).toBe("");
+  });
   it("[FD-MDL-075] carries each entry's api, so the model route sends a decide call to its decide entry", () => {
     const decide = {
       providerId: "workers-ai",
