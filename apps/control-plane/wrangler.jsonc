@@ -8,6 +8,8 @@
   "name": "flare-dispatch-control-plane",
   "main": "src/worker.ts",
   "compatibility_date": "2026-05-01",
+  // Incoming disconnects abort the Messages request and settle its reservation under waitUntil.
+  "compatibility_flags": ["enable_request_signal"],
   "workers_dev": false,
   "keep_vars": false,
   // No container runs locally: the cloud pools need host-cloudflare's launcher, so `wrangler dev` builds no image.
