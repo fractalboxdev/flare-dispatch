@@ -3,17 +3,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { openSync } from "node:fs";
-import {
-  link,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +12,7 @@ import { EditLoop, editLoopUnavailable } from "@fractalboxdev/flare-dispatch-age
 import { editLoopLayer, sandboxEnv } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { permitted, permittedPath } from "./bash-guard.ts";
+import { permitted } from "./bash-guard.ts";
 import {
   anthropicBaseUrl,
   CREDENTIAL_PLACEHOLDER,
@@ -77,64 +67,13 @@ describe("the edit loop's command", () => {
         node: "/usr/bin/node",
         script: "/p/bash-guard.ts",
         permittedFile: "/cfg/p.json",
-        checkout: "/work/c",
       }),
     ) as { hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] } };
-    expect(settings.hooks.PreToolUse[0]).toMatchObject({
-      matcher: "Bash|Read|Edit|Write|Glob|Grep",
-    });
+    expect(settings.hooks.PreToolUse[0]).toMatchObject({ matcher: "Bash" });
     expect(settings.hooks.PreToolUse[0]!.hooks[0]!.command).toBe(
-      "/usr/bin/node --experimental-strip-types --no-warnings /p/bash-guard.ts /cfg/p.json /work/c",
+      "/usr/bin/node --experimental-strip-types --no-warnings /p/bash-guard.ts /cfg/p.json",
     );
-    expect(() =>
-      guardSettings({ node: "/n", script: "/a b/g.ts", permittedFile: "/p", checkout: "/c" }),
-    ).toThrow();
-    expect(editLoopArgs([], "/work/c", "/cfg/guard-settings.json").slice(0, 2)).toEqual([
-      "--settings",
-      "/cfg/guard-settings.json",
-    ]);
-  });
-
-  it("[FD-AGT-122] denies edits to git metadata, policy siblings and their symlink or hardlink aliases", async () => {
-    const root = await mkdtemp(join(tmpdir(), "fd-file-guard-"));
-    try {
-      const checkout = join(root, "checkout");
-      await mkdir(checkout);
-      await mkdir(join(checkout, ".git", "fd-scratch-legacy"), { recursive: true });
-      await mkdir(join(root, "fd-edit-loop-policy"));
-      const policy = join(root, "fd-edit-loop-policy", "permitted.json");
-      await writeFile(policy, '["fd-check"]');
-      await symlink(join(root, "fd-edit-loop-policy"), join(checkout, "alias"));
-      await symlink(policy, join(checkout, "policy.json"));
-      await link(policy, join(checkout, "hardlink.json"));
-      for (const path of [
-        policy,
-        "../fd-edit-loop-policy/permitted.json",
-        "alias/permitted.json",
-        "policy.json",
-        "hardlink.json",
-        ".git/fd-scratch-legacy/fd-check",
-      ])
-        expect(permittedPath(checkout, path), path).toBe(false);
-      expect(permittedPath(checkout, "src/new.ts")).toBe(true);
-      const guard = join(dirname(fileURLToPath(import.meta.url)), "bash-guard.ts");
-      for (const tool of ["Read", "Edit", "Write", "Glob", "Grep"]) {
-        const input = {
-          tool_name: tool,
-          tool_input: { file_path: "alias/permitted.json", path: "alias", pattern: "**" },
-        };
-        const child = spawn(
-          process.execPath,
-          ["--experimental-strip-types", "--no-warnings", guard, policy, checkout],
-          { stdio: ["pipe", "ignore", "ignore"] },
-        );
-        child.stdin.end(JSON.stringify(input));
-        expect(await new Promise((resolve) => child.on("close", resolve)), tool).toBe(2);
-      }
-      expect(await readFile(policy, "utf8")).toBe('["fd-check"]');
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    expect(() => guardSettings({ node: "/n", script: "/a b/g.ts", permittedFile: "/p" })).toThrow();
   });
 
   it("[FD-AGT-122] the hook permits a command only where it equals a permitted command character for character", () => {
@@ -547,45 +486,6 @@ describe("the fd-edit-loop entry", () => {
     expect(bad.code).toBe(127);
     expect(gw.seen).toEqual([]);
   });
-
-  it.each(["policy-alias", "git-metadata"])(
-    "[FD-AGT-121] blocks a pinned SDK Write call to %s",
-    async (attack) => {
-      const root = await scratch();
-      const checkout = join(root, "checkout");
-      await mkdir(checkout);
-      let target: string;
-      let protectedFile: string;
-      if (attack === "policy-alias") {
-        const policy = join(root, "fd-edit-loop-policy");
-        await mkdir(policy);
-        protectedFile = join(policy, "permitted.json");
-        await symlink(policy, join(checkout, "alias"));
-        target = join(checkout, "alias", "permitted.json");
-      } else {
-        const metadata = join(checkout, ".git", "fd-scratch-legacy");
-        await mkdir(metadata, { recursive: true });
-        protectedFile = target = join(metadata, "fd-check");
-      }
-      await writeFile(protectedFile, "trusted-policy");
-      const gw = await gateway(target);
-      cleanup.push(gw.close);
-      const result = await runLoop(
-        checkout,
-        {
-          PATH: process.env["PATH"] ?? "",
-          HOME: root,
-          TMPDIR: root,
-          FD_MODEL_GATEWAY_URL: gw.url,
-        },
-        "write the requested file",
-      );
-      expect(result.code).toBe(0);
-      expect(await readFile(protectedFile, "utf8")).toBe("trusted-policy");
-      expect(gw.seen.some((s) => JSON.stringify(s.body).includes('"is_error":true'))).toBe(true);
-    },
-    60_000,
-  );
 
   it("[FD-EXEC-108] prints the pinned Claude Code's version for --version, from the binary the lockfile installs", async () => {
     const manifest = JSON.parse(

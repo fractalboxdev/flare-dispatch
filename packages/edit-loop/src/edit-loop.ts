@@ -114,27 +114,26 @@ export const GUARD_TIMEOUT_SECONDS = 10;
 const SAFE_PATH = /^[A-Za-z0-9_\-./]+$/;
 
 /**
- * Every file tool is checked against the physical checkout and every Bash call against the exact commands.
- * The hook rejects symlink aliases, git metadata, redirection and chained commands.
+ * Claude Code's settings for a loop that has `Bash`: the one hook that holds every `Bash` call to the permitted commands
+ * (`bash-guard.ts`). The permission rules alone leave a redirection or a chained command in the checkout approved.
  */
 export const guardSettings = (guard: {
   readonly node: string;
   readonly script: string;
   readonly permittedFile: string;
-  readonly checkout: string;
 }): string => {
-  for (const path of [guard.node, guard.script, guard.permittedFile, guard.checkout])
+  for (const path of [guard.node, guard.script, guard.permittedFile])
     if (!SAFE_PATH.test(path)) throw new Error("a hook path holds a character that needs quoting");
   return JSON.stringify({
     hooks: {
       PreToolUse: [
         {
-          matcher: "Bash|Read|Edit|Write|Glob|Grep",
+          matcher: "Bash",
           hooks: [
             {
               type: "command",
               timeout: GUARD_TIMEOUT_SECONDS,
-              command: `${guard.node} --experimental-strip-types --no-warnings ${guard.script} ${guard.permittedFile} ${guard.checkout}`,
+              command: `${guard.node} --experimental-strip-types --no-warnings ${guard.script} ${guard.permittedFile}`,
             },
           ],
         },
@@ -153,7 +152,7 @@ export const editLoopArgs = (
   checkout: string,
   settings?: string,
 ): readonly string[] => [
-  ...(settings === undefined ? [] : ["--settings", settings]),
+  ...(commands.length === 0 || settings === undefined ? [] : ["--settings", settings]),
   "-p",
   "--model",
   EDIT_LOOP_MODEL,

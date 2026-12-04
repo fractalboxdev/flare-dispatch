@@ -4,7 +4,6 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { Effect, Layer } from "effect";
-import type { ProcessRun } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import { ScanImage, ScannerVersionUnknown } from "./ports.ts";
 import { SCAN_TOOLS_FILE } from "./scan-bundle.ts";
 
@@ -33,58 +32,35 @@ const PROBE_TIMEOUT_MS = 30_000;
  * version in the image. An image without the scan-tools file lists no binary, which fails every baseline check.
  */
 export const nodeScanImage = (
-  opts: {
-    readonly scanToolsFile?: string;
-    readonly env?: NodeJS.ProcessEnv;
-    readonly process?: ProcessRun;
-    readonly cwd?: string;
-  } = {},
+  opts: { readonly scanToolsFile?: string; readonly env?: NodeJS.ProcessEnv } = {},
 ): Layer.Layer<ScanImage> =>
   Layer.succeed(ScanImage, {
     scannerVersion: (scanner) =>
-      opts.process === undefined
-        ? Effect.callback<string, ScannerVersionUnknown>((resume) => {
-            const argv = VERSION_ARGV[scanner];
-            if (argv === undefined) {
-              resume(Effect.fail(new ScannerVersionUnknown({ scanner, detail: "not a scanner" })));
-              return;
-            }
-            execFile(
-              scanner,
-              [...argv],
-              { timeout: PROBE_TIMEOUT_MS, env: opts.env ?? process.env },
-              (error, stdout, stderr) => {
-                const version = error === null ? versionIn(`${stdout}\n${stderr}`) : undefined;
-                resume(
-                  version === undefined
-                    ? Effect.fail(
-                        new ScannerVersionUnknown({
-                          scanner,
-                          detail: error === null ? "printed no version" : String(error.message),
-                        }),
-                      )
-                    : Effect.succeed(version),
-                );
-              },
+      Effect.callback<string, ScannerVersionUnknown>((resume) => {
+        const argv = VERSION_ARGV[scanner];
+        if (argv === undefined) {
+          resume(Effect.fail(new ScannerVersionUnknown({ scanner, detail: "not a scanner" })));
+          return;
+        }
+        execFile(
+          scanner,
+          [...argv],
+          { timeout: PROBE_TIMEOUT_MS, env: opts.env ?? process.env },
+          (error, stdout, stderr) => {
+            const version = error === null ? versionIn(`${stdout}\n${stderr}`) : undefined;
+            resume(
+              version === undefined
+                ? Effect.fail(
+                    new ScannerVersionUnknown({
+                      scanner,
+                      detail: error === null ? "printed no version" : String(error.message),
+                    }),
+                  )
+                : Effect.succeed(version),
             );
-          })
-        : opts
-            .process(scanner, VERSION_ARGV[scanner] ?? [], {
-              cwd: opts.cwd!,
-              timeoutMs: PROBE_TIMEOUT_MS,
-              env: opts.env ?? {},
-            })
-            .pipe(
-              Effect.flatMap((r) => {
-                const version =
-                  r.exitCode === 0 ? versionIn(r.stdout + "\n" + r.stderr) : undefined;
-                return version === undefined
-                  ? Effect.fail(
-                      new ScannerVersionUnknown({ scanner, detail: "version probe failed" }),
-                    )
-                  : Effect.succeed(version);
-              }),
-            ),
+          },
+        );
+      }),
     scanTools: Effect.promise(() =>
       readFile(opts.scanToolsFile ?? SCAN_TOOLS_FILE, "utf8").then(scanToolsIn, () => []),
     ),

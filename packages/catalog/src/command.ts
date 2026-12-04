@@ -8,12 +8,9 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
-import { workspaceFiles } from "@fractalboxdev/flare-dispatch-agentic/executor";
-import { Cache, Exec, type EgressPhaseFailed } from "@fractalboxdev/mameko-run";
+import { join } from "node:path";
+import { Exec, type EgressPhaseFailed } from "@fractalboxdev/mameko-run";
 import { Context, Data, Effect, Layer, Schema, type Scope } from "effect";
-import { jobProcess, jobRoot, type JobWorkspaceUnavailable } from "./job-process.ts";
-import { GateCache, type CacheEntry } from "./ports.ts";
 
 /** The most combined stdout and stderr one command may write (FD-GATE-008). */
 export const OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024;
@@ -246,105 +243,14 @@ const hostGateExec: GateExec["Service"] = {
 export const processGateExec: Layer.Layer<GateExec> = Layer.succeed(GateExec, hostGateExec);
 
 /**
- * Cloud commands run through mameko's supervised job-user launcher in its workspace. The setup phase ends through
- * `Exec`, so the Container's outbound handler switches to the run's `agent` grants (MAMEKO-HOST-060).
+ * `GateExec` where a Container is the job sandbox: the host's processes and file system as `processGateExec` has them,
+ * and the setup phase ended through mameko's `Exec`, so the Container's outbound handler switches to the run's `agent`
+ * grants before the call returns (MAMEKO-HOST-060).
  */
-export const containerGateExec: Layer.Layer<GateExec, JobWorkspaceUnavailable, Exec> = Layer.effect(
+export const containerGateExec: Layer.Layer<GateExec, never, Exec> = Layer.effect(
   GateExec,
   Effect.gen(function* () {
     const exec = yield* Exec;
-    const root = yield* jobRoot(exec);
-    const files = workspaceFiles(root);
-    let workspaces = 0;
-    const process = jobProcess(exec, root);
-    const run = (argv: readonly [string, ...string[]], options: Omit<CommandOptions, "command">) =>
-      process(argv[0], argv.slice(1), {
-        cwd: options.cwd,
-        env: options.env,
-        timeoutMs: Math.min(
-          options.timeoutMs,
-          options.deadlineAt === undefined
-            ? Infinity
-            : Math.max(0, options.deadlineAt - Date.now()),
-        ),
-      }).pipe(
-        Effect.map((r): CommandRun => {
-          const output = new TextEncoder().encode(r.stdout + r.stderr);
-          const overLimit =
-            r.failure === "output-limit" ||
-            output.length > (options.outputLimitBytes ?? OUTPUT_LIMIT_BYTES);
-          if (!overLimit) globalThis.process.stderr.write(options.logAs?.(output) ?? output);
-          return {
-            output: overLimit ? new Uint8Array() : output,
-            exit: overLimit
-              ? CommandExit.OverLimit()
-              : !r.started || r.failure === "sandbox-lost"
-                ? CommandExit.NotStarted({ detail: r.stderr })
-                : r.exitCode !== null
-                  ? CommandExit.Exited({ code: r.exitCode })
-                  : options.deadlineAt !== undefined && Date.now() >= options.deadlineAt
-                    ? CommandExit.DeadlineReached()
-                    : CommandExit.TimedOut(),
-          };
-        }),
-      );
-    return {
-      workspace: Effect.acquireRelease(
-        Effect.promise(async () => {
-          // Stable indexes preserve the root-relative paths in mameko's cache archives across leases.
-          await files.directory(".fd-workspaces");
-          return files.directory(`.fd-workspaces/${workspaces++}`, true);
-        }),
-        (dir) => Effect.promise(() => files.remove(dir)),
-      ),
-      readFile: (path) =>
-        Effect.tryPromise({
-          try: () => files.read(path),
-          catch: (e) => new WorkspaceReadFailed({ path, detail: String(e) }),
-        }),
-      writeFile: (path, bytes) =>
-        Effect.tryPromise({
-          try: () => files.write(path, bytes),
-          catch: (e) => new WorkspaceWriteFailed({ path, detail: String(e) }),
-        }),
-      createReadOnly: (path, bytes) =>
-        Effect.tryPromise({
-          try: () => files.write(path, bytes, { mode: 0o444, exclusive: true }),
-          catch: (e) => new WorkspaceWriteFailed({ path, detail: String(e) }),
-        }),
-      endSetup: exec.endSetup(),
-      run: (options) => run(["/bin/sh", "-c", options.command], options),
-      runArgv: (options) => run(options.argv, options),
-    };
-  }),
-);
-
-/** Cache transfers run outside the job as the executor; its next command receives restored files' job ownership. */
-export const containerGateCache = Layer.effect(
-  GateCache,
-  Effect.gen(function* () {
-    const cache = yield* Cache;
-    const root = yield* jobRoot(yield* Exec);
-    return {
-      restore: (entry: CacheEntry) =>
-        cache.restore(entry.key, ".").pipe(
-          Effect.catchTags({
-            StoreUnavailable: () => Effect.succeed(false),
-            CacheCorrupt: () => Effect.succeed(false),
-          }),
-        ),
-      save: (entry: CacheEntry, dir: string) =>
-        cache
-          .save(
-            entry.key,
-            entry.paths.map((path) => `${relative(root, dir)}/${path}`),
-          )
-          .pipe(
-            Effect.catchTags({
-              StoreUnavailable: () => Effect.void,
-              CacheNamespaceDenied: () => Effect.void,
-            }),
-          ),
-    };
+    return { ...hostGateExec, endSetup: exec.endSetup() };
   }),
 );

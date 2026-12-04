@@ -93,22 +93,25 @@ const main = async (): Promise<number> => {
   const commands = args.noShell ? [] : permittedCommands(process.env[COMMANDS_ENV]);
   if (commands === null) return fail(`${COMMANDS_ENV} is not a list of exact commands`);
   const prompt = await readStdin();
-  // The job root holds configuration and home beside the editable checkout; the file-tool hook rejects aliases to it.
+  // Claude Code's configuration and home live in a directory this run creates and removes, so nothing it writes outlives
+  // the loop or lands outside the checkout.
   const configDir = await mkdtemp(join(tmpdir(), "fd-edit-loop-"));
   try {
+    let settings: string | undefined;
+    if (commands.length > 0) {
+      const permittedFile = join(configDir, "permitted.json");
+      settings = join(configDir, "guard-settings.json");
+      await writeFile(permittedFile, JSON.stringify(commands));
+      await writeFile(
+        settings,
+        guardSettings({
+          node: process.execPath,
+          script: join(dirname(fileURLToPath(import.meta.url)), "bash-guard.ts"),
+          permittedFile,
+        }),
+      );
+    }
     const checkout = await realpath(process.cwd());
-    const permittedFile = join(configDir, "permitted.json");
-    const settings = join(configDir, "guard-settings.json");
-    await writeFile(permittedFile, JSON.stringify(commands));
-    await writeFile(
-      settings,
-      guardSettings({
-        node: process.execPath,
-        script: join(dirname(fileURLToPath(import.meta.url)), "bash-guard.ts"),
-        permittedFile,
-        checkout,
-      }),
-    );
     const result = await run(claude.executable, editLoopArgs(commands, checkout, settings), {
       env: editLoopEnv(process.env, {
         baseUrl,

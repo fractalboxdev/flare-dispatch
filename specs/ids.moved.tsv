@@ -173,6 +173,9 @@ FD-EXEC-099	moved	MAMEKO-EXEC-122
 FD-EXEC-100	moved	MAMEKO-EXEC-123
 FD-EXEC-101	moved	MAMEKO-EXEC-085
 FD-EXEC-102	moved	MAMEKO-EXEC-086
+FD-EXEC-109	removed	Container job-user mode remains outside the gate runtime pending Cloudflare runtime compatibility under issue #372
+FD-EXEC-110	removed	Container job-user workspace separation remains outside the gate runtime pending Cloudflare runtime compatibility under issue #372
+FD-EXEC-111	removed	Container job-user process-group timeout coverage remains outside the gate runtime pending Cloudflare runtime compatibility under issue #372
 FD-GATE-009	moved	MAMEKO-EXEC-025,MAMEKO-EXEC-026
 FD-GATE-016	profile	FD-PROF-046
 FD-GH-030	moved	MAMEKO-ARCH-047,MAMEKO-LEASE-044

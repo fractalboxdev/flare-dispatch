@@ -5,19 +5,10 @@
 // whose workspace holds the lease's checkout.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { intentList, type RunResult } from "@fractalboxdev/mameko-run";
 import {
@@ -83,18 +74,6 @@ const git = (cwd: string, ...args: string[]) =>
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
   }).trim();
 
-const editableCheckout = (root: string) =>
-  realpathSync(
-    join(
-      root,
-      readdirSync(root).find((name) => name.startsWith("fd-checkout-"))!,
-    ),
-  );
-const contained = (root: string, path: string) => {
-  const rel = relative(realpathSync(root), path);
-  return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
-};
-
 /** The lease's checkout: a base commit and a head commit that changes `README.md`, with `HEAD` at the head. */
 const checkout = () => {
   const dir = tempDir("fd-lease-ws-");
@@ -136,29 +115,16 @@ const device = (
         return { type: "job.grants.ok" };
       case "job.exec": {
         const argv = m["argv"] as string[];
-        const captured =
-          argv[1] === "-e" && argv[3]?.startsWith('{"command":')
-            ? (JSON.parse(argv[3]) as { command: string; args: string[] })
-            : undefined;
-        events.push(
-          `exec:${captured ? [captured.command, ...captured.args].join(" ") : argv.join(" ")}`,
-        );
+        events.push(`exec:${argv.join(" ")}`);
         const ran = spawnSync(argv[0]!, argv.slice(1), {
           cwd: join(workspace, String(m["cwd"] ?? "")),
-          env: {
-            PATH: process.env["PATH"],
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            ...(m["env"] as Record<string, string>),
-            HOME: workspace,
-            TMPDIR: workspace,
-          },
-          input: typeof m["stdin"] === "string" ? Buffer.from(m["stdin"], "base64") : undefined,
+          env: { PATH: process.env["PATH"], GIT_CONFIG_GLOBAL: "/dev/null" },
         });
         return {
           type: "job.exec.ok",
           exit_code: ran.status ?? 128,
-          stdout: (ran.stdout ?? Buffer.alloc(0)).subarray(-16 * 1024).toString("base64"),
-          stderr: (ran.stderr ?? Buffer.alloc(0)).subarray(-4 * 1024).toString("base64"),
+          stdout: (ran.stdout ?? Buffer.alloc(0)).toString("base64"),
+          stderr: (ran.stderr ?? Buffer.alloc(0)).toString("base64"),
         };
       }
       case "workspace.read":
@@ -376,10 +342,9 @@ describe("the Container pool's run catalogue", () => {
     expect(d.events.indexOf("egress:agent")).toBeLessThan(
       d.events.findIndex((e) => e.startsWith("fetch:")),
     );
-    const checked = editableCheckout(dir);
-    const diff = git(checked, "diff", "--no-color", "--no-ext-diff", `${base}...${head}`);
+    const diff = git(dir, "diff", "--no-color", "--no-ext-diff", `${base}...${head}`);
     expect(new TextDecoder().decode(d.artifacts.get("pr-review.diff")).trim()).toBe(diff);
-    expect(git(checked, "status", "--porcelain")).toBe("");
+    expect(git(dir, "status", "--porcelain")).toBe("");
   });
 
   it.each(AGENTIC)(
@@ -473,8 +438,6 @@ describe("issue-pr on a Container", () => {
         "#!/bin/sh",
         `printf '%s\n' "$*" > ${record}.args`,
         `printf '%s' "$FD_EDIT_LOOP_COMMANDS" > ${record}.commands`,
-        `pwd > ${record}.cwd`,
-        `printf '%s\\n' "$HOME" "$TMPDIR" > ${record}.environment`,
         `cat > ${record}.prompt`,
         "echo fixed >> README.md",
         "",
@@ -522,14 +485,7 @@ describe("issue-pr on a Container", () => {
     stubIssueFetch(d.events, association);
     const served = cloudRuns("production", [fakeLoop(record)]);
     const { code, line } = await runLease(d, "issue-pr", lease(extra), served);
-    return {
-      dir: editableCheckout(dir),
-      root: realpathSync(dir),
-      d,
-      code,
-      result: line.result,
-      record,
-    };
+    return { dir, d, code, result: line.result, record };
   };
 
   it("[FD-AGT-131] reads the issue in the setup phase and the model route after it, and reaches no GitHub host in the agent phase", async () => {
@@ -544,23 +500,14 @@ describe("issue-pr on a Container", () => {
   });
 
   it("[FD-AGT-132] [FD-AGT-133] runs the edit loop in the checkout with the prompt on stdin and stages the change for a trusted author as the draft pull request's staged write on flare-dispatch/issue-7", async () => {
-    const { dir, root, d, result, record } = await run("MEMBER");
+    const { dir, d, result, record } = await run("MEMBER");
     expect(result).toEqual({ _tag: "success" });
     expect(readFileSync(`${record}.args`, "utf8").trim()).toBe("");
     // The loop's shell may run the check runner alone, outside the checkout: no check names none else.
     const commands = JSON.parse(readFileSync(`${record}.commands`, "utf8")) as string[];
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatch(/\/fd-check$/);
-    expect(contained(dir, commands[0]!)).toBe(false);
-    expect(contained(root, commands[0]!)).toBe(true);
-    expect(contained(root, dir)).toBe(true);
-    expect(realpathSync(readFileSync(`${record}.cwd`, "utf8").trim())).toBe(dir);
-    expect(
-      readFileSync(`${record}.environment`, "utf8")
-        .trim()
-        .split("\n")
-        .map((path) => realpathSync(path)),
-    ).toEqual([root, root]);
+    expect(commands[0]!.startsWith(dir)).toBe(false);
     expect(readFileSync(`${record}.prompt`, "utf8")).toContain("#7: Readme lacks a fix");
     const digest = sha256("readme\nmore\nfixed\n");
     const manifest = JSON.parse(new TextDecoder().decode(d.artifacts.get(STAGED_WRITE_MANIFEST)));
@@ -585,7 +532,7 @@ describe("issue-pr on a Container", () => {
     expect(d.artifacts.has(STAGED_WRITE_MANIFEST)).toBe(false);
     expect([...d.artifacts.keys()].filter((n) => n.startsWith("staged-write."))).toEqual([]);
     expect(new TextDecoder().decode(d.artifacts.get("issue-pr.change.diff"))).toContain("+fixed");
-    expect(d.events.filter((e) => /^exec:(pnpm|npm|sh) /.test(e))).toEqual([]);
+    expect(d.events.filter((e) => e.startsWith("exec:")).join("\n")).not.toMatch(/pnpm|npm/);
   });
 
   it("[FD-AGT-098] [FD-AGT-132] skips an untrusted author's issue unless the lease allows it, and never starts the edit loop", async () => {
@@ -665,7 +612,7 @@ describe("the scan runs' per-lease Layers", () => {
       });
       expect(events).toEqual([url]);
       // Each lease's run program runs after the device executor serves its grants, and no scanner command runs.
-      expect(d.events.filter((e) => e !== "exec:pwd")).toEqual(
+      expect(d.events).toEqual(
         Array.from({ length: 4 }, () => ["prepare", "grants", "stop"]).flat(),
       );
     },
@@ -696,7 +643,7 @@ describe("the scan runs' per-lease Layers", () => {
         Effect.provide(scanLayers(lease, held)),
       ),
     );
-    expect(held.events.filter((e) => e !== "exec:pwd")).toEqual(["egress:agent"]);
+    expect(held.events).toEqual(["egress:agent"]);
     const refused = device(tempDir("fd-scan-ws-"), () => ({
       type: "socket.error",
       message: "stale",

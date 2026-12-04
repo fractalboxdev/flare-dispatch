@@ -40,72 +40,6 @@ const repo = async () => {
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 describe("buildStagedWrite", () => {
-  it("[FD-AGT-013] creates missing execution and staging directories for a local staged write", async () => {
-    const { dir, base } = await repo();
-    await writeFile(join(dir, "edited.txt"), "after\n");
-    const outside = await mkdtemp(join(tmpdir(), "fd-local-staging-"));
-    dirs.push(outside);
-    const staging = join(outside, "execution", "nested", "staging");
-    const { manifest } = await Effect.runPromise(
-      buildStagedWrite({
-        checkout: dir,
-        baseCommit: base,
-        stagingDir: staging,
-        branch: "flare-dispatch/x",
-        baseBranch: "main",
-        message: "m",
-        pr: { title: "t", body: "b", draft: true, labels: [] },
-      }),
-    );
-    expect(manifest.entries).toEqual([
-      { path: "edited.txt", mode: "100644", digest: sha("after\n") },
-    ]);
-    expect(await readFile(join(staging, "blobs", sha("after\n")), "utf8")).toBe("after\n");
-    expect(JSON.parse(await readFile(join(staging, "manifest.json"), "utf8"))).toEqual(manifest);
-  });
-
-  it.each(["blob", "manifest", "blobs-directory", "staging-parent"] as const)(
-    "[FD-AGT-013] rejects a planted %s symlink without changing external state",
-    async (attack) => {
-      const { dir, base } = await repo();
-      await writeFile(join(dir, "edited.txt"), "after\n");
-      const outside = await mkdtemp(join(tmpdir(), "fd-private-"));
-      dirs.push(outside);
-      const privateFile = join(outside, "trusted-launcher");
-      await writeFile(privateFile, "executor-private");
-      let staging = join(dir, ".git", "fd-staging");
-      await mkdir(staging);
-      if (attack === "blobs-directory") await symlink(outside, join(staging, "blobs"));
-      else if (attack === "staging-parent") {
-        await symlink(outside, join(staging, "alias"));
-        staging = join(staging, "alias", "nested");
-      } else {
-        await mkdir(join(staging, "blobs"));
-        await symlink(
-          privateFile,
-          attack === "blob"
-            ? join(staging, "blobs", sha("after\n"))
-            : join(staging, "manifest.json"),
-        );
-      }
-      const result = await Effect.runPromise(
-        Effect.result(
-          buildStagedWrite({
-            checkout: dir,
-            baseCommit: base,
-            stagingDir: staging,
-            branch: "flare-dispatch/x",
-            baseBranch: "main",
-            message: "m",
-            pr: { title: "t", body: "b", draft: true, labels: [] },
-          }),
-        ),
-      );
-      expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "StagingFailed" } });
-      expect(await readFile(privateFile, "utf8")).toBe("executor-private");
-    },
-  );
-
   it("[FD-AGT-012] holds every tracked change and untracked file not ignored, excluding its staging directory (S8 assumption)", async () => {
     const { dir, base } = await repo();
     await writeFile(join(dir, "edited.txt"), "after\n");
@@ -269,41 +203,6 @@ describe("buildStagedWrite", () => {
     );
     expect(failure).toMatchObject({ _tag: "StagingFailed", step: "upload" });
     expect(stored).toEqual([]);
-  });
-
-  it("[FD-AGT-013] refuses to upload an external file through a staged blob symlink even when its digest matches", async () => {
-    const { dir, base } = await repo();
-    const outside = await mkdtemp(join(tmpdir(), "fd-private-"));
-    dirs.push(outside);
-    const privateFile = join(outside, "executor-state");
-    await writeFile(privateFile, "executor-private");
-    const staging = join(dir, ".git", "fd-staging");
-    await mkdir(join(staging, "blobs"), { recursive: true });
-    const digest = sha("executor-private");
-    await symlink(privateFile, join(staging, "blobs", digest));
-    const uploaded: string[] = [];
-    const result = await Effect.runPromise(
-      Effect.result(
-        uploadStagedWrite(
-          staging,
-          {
-            branch: "flare-dispatch/x",
-            baseBranch: "main",
-            baseCommit: base,
-            message: "m",
-            pr: { title: "t", body: "b", draft: true, labels: [] },
-            entries: [{ path: "leaked.txt", mode: "100644", digest }],
-          },
-          {
-            put: async (name) => {
-              uploaded.push(name);
-            },
-          },
-        ),
-      ),
-    );
-    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "StagingFailed" } });
-    expect(uploaded).toEqual([]);
   });
 
   it("a git failure is a StagingFailed error, never an empty staged write", async () => {

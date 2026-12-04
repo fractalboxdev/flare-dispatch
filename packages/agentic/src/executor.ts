@@ -1,6 +1,5 @@
 // The executor-side entry: code that runs in the job sandbox and imports Node APIs.
 export * from "./staged-write/build.ts";
-export * from "./workspace-files.ts";
 export * from "./recipes/executor-layers.ts";
 export * from "./recipes/cloud-issue-pr.ts";
 export {
