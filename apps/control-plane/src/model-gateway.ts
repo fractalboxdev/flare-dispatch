@@ -1,7 +1,7 @@
 // The control plane's model route, `POST /v1/model/completions` (specs/interfaces.md § Surfaces and their identity
 // gates, specs/model-gateway.md): one `ModelCompletionRequest` of an execution through the model gateway. A coding
 // agent in the job sandbox reaches the same gateway through `POST /v1/model/v1/messages`, the Messages API, which
-// sends a checked request to a `bedrock` entry and relays its answer, streamed or whole (FD-MDL-077 to FD-MDL-083).
+// sends a checked request to Bedrock or Anthropic through AI Gateway and relays its answer (FD-MDL-077 to FD-MDL-089).
 //
 // - The route accepts only a model-lease token the control plane minted for the execution at its current epoch,
 //   expiring at its `deadline_at`, under the `MODEL_LEASE_SECRET` Worker secret (`lease-token.ts`). It checks the token
@@ -30,6 +30,10 @@ import {
   type ErrorCode,
 } from "@fractalboxdev/flare-dispatch-api";
 import {
+  AiGatewayAccountId,
+  AiGatewayId,
+  aiGatewayMessages,
+  ANTHROPIC_MESSAGES_PATH,
   bedrockMessages,
   bedrockMessagesBody,
   bedrockRoute,
@@ -98,6 +102,11 @@ export interface ModelGatewayEnv extends ConfidentialityEnv {
   /** The Worker secrets the `AssumeRole` call is signed with; neither reaches an executor. */
   readonly BEDROCK_ACCESS_KEY_ID?: string;
   readonly BEDROCK_SECRET_ACCESS_KEY?: string;
+  /** The overlay's account id and `models.aiGateway.id`, rendered as ids, never URL fragments. */
+  readonly MODEL_AI_GATEWAY_ACCOUNT_ID?: unknown;
+  readonly MODEL_AI_GATEWAY_ID?: unknown;
+  /** A Cloudflare token with AI Gateway Run; no provider key resides in this route. */
+  readonly AI_GATEWAY_TOKEN?: string;
 }
 
 export const signModelLeaseToken = (secret: string, scope: LeaseTokenScope): Promise<string> =>
@@ -143,6 +152,7 @@ const RegistryEntry = Schema.Struct({
   routeKind: Schema.NonEmptyString,
   serves: Schema.Array(Tier).check(Schema.isMinLength(1)),
   upstreamModel: Schema.NonEmptyString,
+  providerPath: Schema.optionalKey(Schema.NonEmptyString),
   inputPriceMicroUsdPerMTok: Schema.optionalKey(Schema.Number),
   outputPriceMicroUsdPerMTok: Schema.optionalKey(Schema.Number),
   /** `decide` for a model that takes decide requests natively (FD-MDL-074); `chat` where unset. */
@@ -550,7 +560,7 @@ const refuseMessages: Refuse = (code, message) => {
  * Serves `POST /v1/model/v1/messages`, the Messages API a coding agent in a job sandbox reaches through the egress
  * proxy (specs/model-gateway.md § Messages calls). The request is checked before any reservation: it names one of the
  * tier models and carries no provider-side tool, connector or file reference (FD-MDL-078). It routes by the repository's
- * confidentiality mode as a completion does, goes to the first `bedrock` entry that serves its tier (FD-MDL-079), and
+ * confidentiality mode as a completion does, goes to the first available Messages entry of its tier (FD-MDL-079), and
  * reserves its call maximum against the execution's allowance before the upstream request, which settles at the usage
  * the answer reports, or at the call maximum where the answer reports none or ends before it completes (FD-MDL-080). A
  * streamed answer is relayed event by event (FD-MDL-081).
@@ -578,18 +588,33 @@ const messagesFetch = async (
   const check = checkMessagesRequest(json);
   if (!check.ok) return refuse("model_request_invalid", check.reason);
   const mode = repositoryConfidentiality(env)(execution.scope_id);
-  if (routeModelCall({ mode, tier: check.tier, location: { kind: "cloud" } })._tag !== "Hosted")
+  const allowed = Match.value(
+    routeModelCall({ mode, tier: check.tier, location: { kind: "cloud" } }),
+  ).pipe(
+    Match.tag("Hosted", () => true),
+    Match.orElse(() => false),
+  );
+  if (!allowed)
     return refuse("model_route_refused", `a ${mode} repository reaches no hosted model`);
   const bedrock = bedrockConfigOf(env, fetch);
-  const entry =
-    bedrock === undefined
-      ? undefined
-      : registryOf(env).find(
-          (e) => e.routeKind === "bedrock" && e.serves.includes(check.tier) && e.api !== "decide",
-        );
-  if (bedrock === undefined || entry === undefined)
-    return refuse("unavailable", `no bedrock entry this deploy routes serves ${check.tier}`);
-  const hosted = { ...entry, providerPath: "" };
+  const account = Schema.decodeUnknownOption(AiGatewayAccountId)(env.MODEL_AI_GATEWAY_ACCOUNT_ID);
+  const gateway = Schema.decodeUnknownOption(AiGatewayId)(env.MODEL_AI_GATEWAY_ID);
+  const aiGateway =
+    Option.isSome(account) && Option.isSome(gateway) && env.AI_GATEWAY_TOKEN?.trim()
+      ? { accountId: account.value, gatewayId: gateway.value, token: env.AI_GATEWAY_TOKEN, fetch }
+      : undefined;
+  const entry = registryOf(env).find(
+    (e) =>
+      e.serves.includes(check.tier) &&
+      e.api !== "decide" &&
+      ((e.routeKind === "bedrock" && bedrock !== undefined) ||
+        (e.routeKind === "cloudflare-ai-gateway" &&
+          e.providerPath === ANTHROPIC_MESSAGES_PATH &&
+          aiGateway !== undefined)),
+  );
+  if (entry === undefined)
+    return refuse("unavailable", `no Messages entry this deploy routes serves ${check.tier}`);
+  const hosted = { ...entry, providerPath: entry.providerPath ?? "" };
   const fallback = fallbackPriceOf(env);
   const maxMicroUsd = messagesCallMaximum(hosted, check, fallback);
   const callId = crypto.randomUUID();
@@ -608,44 +633,65 @@ const messagesFetch = async (
   );
   if (reserved === "exhausted")
     return refuse("allowance_exhausted", "the execution's model allowance is spent");
-  const settle = async (
-    usage: MessagesUsage | null,
-    complete: boolean,
-    failedBeforeAnyByte = false,
-  ) => {
+  const abort = new AbortController();
+  const signal = AbortSignal.any([request.signal, abort.signal]);
+  const onAbort = () => {
+    void settle(null, false);
+  };
+  let cacheHit: boolean | null = null;
+  let settlement: Promise<void> | undefined;
+  const settle = (usage: MessagesUsage | null, complete: boolean, failedBeforeAnyByte = false) => {
+    if (settlement !== undefined) return settlement;
+    signal.removeEventListener("abort", onAbort);
     const costMicroUsd = failedBeforeAnyByte
       ? 0
       : usage === null || !complete
         ? maxMicroUsd
         : messagesCost(hosted, usage, fallback);
-    await Effect.runPromise(allowance.settle({ callId, microUsd: costMicroUsd }));
-    await Effect.runPromise(
-      Effect.logInfo("model call", {
-        executionId,
-        epoch,
-        providerId: entry.providerId,
-        modelEntryId: entry.id,
-        tier: check.tier,
-        routeKind: entry.routeKind,
-        inputTokens: usage?.inputTokens ?? null,
-        outputTokens: usage?.outputTokens ?? null,
-        costMicroUsd,
-        cacheHit: null,
-        result: failedBeforeAnyByte ? "failed" : complete ? "ok" : "incomplete",
-        callSite: "messages",
-      }),
-    );
+    settlement = Effect.runPromise(
+      allowance.settle({ callId, microUsd: costMicroUsd }).pipe(
+        Effect.andThen(
+          Effect.logInfo("model call", {
+            executionId,
+            epoch,
+            providerId: entry.providerId,
+            modelEntryId: entry.id,
+            tier: check.tier,
+            routeKind: entry.routeKind,
+            inputTokens: usage?.inputTokens ?? null,
+            outputTokens: usage?.outputTokens ?? null,
+            costMicroUsd,
+            cacheHit,
+            result: failedBeforeAnyByte ? "failed" : complete ? "ok" : "incomplete",
+            callSite: "messages",
+          }),
+        ),
+      ),
+    ).catch(() => {
+      console.warn("model call settlement failed", { callId });
+    });
+    waitUntil(settlement);
+    return settlement;
   };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) {
+    await settle(null, false);
+    return refuse("unavailable", "request aborted");
+  }
   const upstream = await Effect.runPromise(
-    bedrockMessages(
-      bedrock,
-      entry.upstreamModel,
-      bedrockMessagesBody(check),
-      check.stream,
-      request.signal,
+    (entry.routeKind === "bedrock"
+      ? bedrockMessages(
+          bedrock!,
+          entry.upstreamModel,
+          bedrockMessagesBody(check),
+          check.stream,
+          signal,
+        )
+      : aiGatewayMessages(aiGateway!, entry.upstreamModel, check, request.headers, signal)
     ).pipe(
       Effect.match({
-        onFailure: (e) => ({ failed: e.failure.reason, released: e.released }) as const,
+        onFailure: (e) =>
+          ({ failed: e.failure.reason, released: e.released, status: e.status }) as const,
         onSuccess: (response) => ({ response }) as const,
       }),
     ),
@@ -654,17 +700,36 @@ const messagesFetch = async (
     // A status the upstream answered before generating, or a failure before the request left, charges nothing; a
     // transport error, an abort or a disconnect may have left the upstream generating, so it charges the maximum.
     await settle(null, false, upstream.released);
+    if (upstream.status !== undefined) {
+      const status = upstream.status >= 400 ? upstream.status : 503;
+      return Response.json(
+        {
+          type: "error",
+          error: {
+            type: messagesErrorType(status),
+            message: `unavailable: upstream status ${upstream.status}`,
+          },
+          request_id: crypto.randomUUID(),
+        },
+        { status },
+      );
+    }
     return failedCall(upstream.failed, refuse);
   }
   const { response } = upstream;
+  if (entry.routeKind === "cloudflare-ai-gateway") {
+    const cache = response.headers.get("cf-aig-cache-status");
+    cacheHit = cache === null ? null : cache.toUpperCase() === "HIT";
+  }
   if (check.stream && response.body !== null)
     return new Response(
-      relayMessagesStream(response.body, ({ usage, complete }) => {
-        // The settlement outlives a client that disconnects: the platform keeps the work running after the response ends.
-        const settled = settle(usage, complete);
-        waitUntil(settled);
-        return settled;
-      }),
+      relayMessagesStream(
+        response.body,
+        ({ usage, complete }) => settle(usage, complete),
+        entry.routeKind === "bedrock" ? "bedrock" : "sse",
+        signal,
+        () => abort.abort(),
+      ),
       { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } },
     );
   const text = await response.text().catch(() => "");
@@ -674,6 +739,10 @@ const messagesFetch = async (
   } catch {
     await settle(null, false);
     return refuse("unavailable", "bad-response");
+  }
+  if ((answer as { type?: unknown } | null)?.type === "error") {
+    await settle(null, false);
+    return refuse("unavailable", "upstream error");
   }
   await settle(messagesUsage(answer), true);
   return new Response(text, { headers: { "content-type": "application/json" } });

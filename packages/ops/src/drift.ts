@@ -286,8 +286,17 @@ export const unrenderedCheck = (worker: string, rendered: string): readonly Find
  * The provider registry the overlay holds, against the route kinds configuration validation accepts (FD-MDL-020) and
  * each `workers-ai` entry's per-token rate against its Neurons price (FD-MDL-022): one failure per rejected entry.
  */
-export const modelRegistryCheck = (entries: readonly RegistryEntry[]): readonly Finding[] =>
-  checkRegistry(entries).map((r) => fail("model-registry", `models.registry.${r.entry}`, r.reason));
+export const modelRegistryCheck = (
+  entries: readonly RegistryEntry[],
+  gatewayId?: string,
+): readonly Finding[] => [
+  ...checkRegistry(entries).map((r) =>
+    fail("model-registry", `models.registry.${r.entry}`, r.reason),
+  ),
+  ...(entries.some((e) => e.routeKind === "cloudflare-ai-gateway") && !gatewayId
+    ? [fail("model-registry", "models.aiGateway.id", "cloudflare-ai-gateway requires a gateway id")]
+    : []),
+];
 
 /**
  * Policy sync over the overlay's policy rules: one failure per rule it rejects, among them a rule that sets

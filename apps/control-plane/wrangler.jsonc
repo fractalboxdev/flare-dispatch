@@ -86,6 +86,9 @@
     // (specs/model-gateway.md FD-MDL-070).
     "MODEL_BEDROCK_REGION": "{{models.bedrock.region}}",
     "MODEL_BEDROCK_ROLE_ARN": "{{models.bedrock.roleArn}}",
+    // Provider-native Messages requests authenticate with the AI_GATEWAY_TOKEN Worker secret.
+    "MODEL_AI_GATEWAY_ACCOUNT_ID": "{{accountId}}",
+    "MODEL_AI_GATEWAY_ID": "{{models.aiGateway.id}}",
   },
   // The Workers AI binding: the `workers-ai` route's only credential (specs/model-gateway.md § Registered route kinds).
   "ai": { "binding": "AI" },

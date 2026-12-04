@@ -1,7 +1,6 @@
 // The Messages route of the model gateway (specs/model-gateway.md § Messages calls): a job's coding agent speaks the
-// Anthropic Messages API to the control plane, which checks the request, routes it to a `bedrock` entry and relays the
-// answer, streaming included. This module holds the parts that need no database: the request check, the upstream
-// request body, the Bedrock call and the relay of its event stream as server-sent events with the usage it reports.
+// Anthropic Messages API to the control plane, which checks the request and routes it to Bedrock or AI Gateway.
+// This module holds the request check, the Bedrock request and the relay of either upstream's stream with its usage.
 import {
   callMaximum,
   clampMaxTokens,
@@ -296,6 +295,8 @@ export const bedrockMessagesBody = (check: Extract<MessagesCheck, { ok: true }>)
 export interface MessagesCallFailure {
   readonly failure: ModelCallFailed;
   readonly released: boolean;
+  /** An AI Gateway refusal's HTTP status; its body remains unread. */
+  readonly status?: number;
 }
 
 /**
@@ -384,8 +385,9 @@ export interface MessagesUsage {
   readonly outputTokens: number;
 }
 
-const count = (value: unknown): number =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+const count = (value: unknown): number => (isCount(value) ? value : 0);
 
 const inputOf = (usage: Json): number =>
   count(usage["input_tokens"]) +
@@ -395,7 +397,12 @@ const inputOf = (usage: Json): number =>
 /** The usage of a complete (non-streamed) answer; null where it reports none. */
 export const messagesUsage = (answer: unknown): MessagesUsage | null => {
   const usage = isObject(answer) ? answer["usage"] : undefined;
-  return isObject(usage)
+  return isObject(usage) &&
+    isCount(usage["input_tokens"]) &&
+    isCount(usage["output_tokens"]) &&
+    ["cache_creation_input_tokens", "cache_read_input_tokens"].every(
+      (key) => usage[key] === undefined || isCount(usage[key]),
+    )
     ? { inputTokens: inputOf(usage), outputTokens: count(usage["output_tokens"]) }
     : null;
 };
@@ -501,38 +508,94 @@ const chunkEvent = (payload: Uint8Array): { text: string; event: Json } | undefi
   return isObject(event) && typeof event["type"] === "string" ? { text, event } : undefined;
 };
 
+/** Whole SSE frames, including their original delimiters; UTF-8 is decoded only after a frame is complete. */
+const takeSseFrames = (buffer: Uint8Array): { frames: Frame[]; rest: Uint8Array } => {
+  const frames: Frame[] = [];
+  let start = 0;
+  let lineStart = 0;
+  for (let i = 0; i < buffer.length; i++) {
+    if (buffer[i] !== 10) continue;
+    if (i === lineStart || (i === lineStart + 1 && buffer[lineStart] === 13)) {
+      if (i + 1 - start > MAX_FRAME_BYTES) throw new Error("SSE frame length out of range");
+      frames.push({ headers: {}, payload: buffer.slice(start, i + 1) });
+      start = i + 1;
+    }
+    lineStart = i + 1;
+  }
+  const rest = buffer.slice(start);
+  if (rest.length > MAX_FRAME_BYTES) throw new Error("SSE frame length out of range");
+  return { frames, rest };
+};
+
+const sseEvent = (payload: Uint8Array): { text: string; event: Json } | undefined => {
+  const text = utf8
+    .decode(payload)
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).replace(/^ /, ""))
+    .join("\n");
+  if (text === "") return undefined;
+  const event: unknown = JSON.parse(text);
+  if (!isObject(event) || typeof event["type"] !== "string")
+    throw new Error("invalid Messages event");
+  return { text, event };
+};
+
 /**
- * Relays Bedrock's event stream as the Messages API's server-sent events, one event at a time as its frame arrives, and
+ * Relays Bedrock's binary frames or Anthropic's SSE as Messages server-sent events as each frame arrives, and
  * tallies the usage `message_start` and `message_delta` report. `onEnd` runs once, before the relayed stream closes: with
  * the outcome of a stream that reached `message_stop`, of one the upstream cut or failed, or of one the client cancelled.
  */
 export const relayMessagesStream = (
   upstream: ReadableStream<Uint8Array>,
   onEnd: (outcome: StreamOutcome) => Promise<void>,
+  format: "bedrock" | "sse" = "bedrock",
+  signal?: AbortSignal,
+  abort: () => void = () => undefined,
 ): ReadableStream<Uint8Array> => {
   const reader = upstream.getReader();
   let buffer: Uint8Array = new Uint8Array(0);
-  let input = 0;
+  const inputs: Json = {};
   let output = 0;
-  let reported = false;
+  let inputReported = false;
+  let outputReported = false;
+  let invalidUsage = false;
   let stopped = false;
   let ended = false;
+  let onAbort: (() => void) | undefined;
   const end = async (complete: boolean) => {
     if (ended) return;
     ended = true;
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
     // A settlement that fails is logged: it must not turn a complete answer into an error event.
     await onEnd({
-      usage: reported ? { inputTokens: input, outputTokens: output } : null,
+      usage:
+        inputReported && outputReported && !invalidUsage
+          ? { inputTokens: inputOf(inputs), outputTokens: output }
+          : null,
       complete,
     }).catch((cause: unknown) => {
       console.warn("model call settlement failed", { detail: String(cause).slice(0, 300) });
     });
   };
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      onAbort = () => {
+        if (ended) return;
+        abort();
+        const settled = end(false);
+        controller.close();
+        void reader.cancel().catch(() => undefined);
+        void settled;
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
+    },
     async pull(controller) {
       try {
         for (;;) {
           const { done, value } = await reader.read();
+          if (ended) return;
           if (done) {
             const complete = stopped && buffer.length === 0;
             if (!complete)
@@ -546,7 +609,7 @@ export const relayMessagesStream = (
           const joined = new Uint8Array(buffer.length + value.length);
           joined.set(buffer);
           joined.set(value, buffer.length);
-          const taken = takeFrames(joined);
+          const taken = format === "sse" ? takeSseFrames(joined) : takeFrames(joined);
           buffer = taken.rest;
           let queued = false;
           for (const frame of taken.frames) {
@@ -559,9 +622,35 @@ export const relayMessagesStream = (
               await reader.cancel().catch(() => undefined);
               return;
             }
-            const chunk = chunkEvent(frame.payload);
-            if (chunk === undefined) continue;
+            const chunk = format === "sse" ? sseEvent(frame.payload) : chunkEvent(frame.payload);
+            if (chunk === undefined) {
+              if (format === "sse") {
+                controller.enqueue(frame.payload);
+                queued = true;
+              }
+              continue;
+            }
             const { event } = chunk;
+            if (event["type"] === "error") {
+              const error = event["error"];
+              const type =
+                isObject(error) &&
+                [
+                  "api_error",
+                  "overloaded_error",
+                  "rate_limit_error",
+                  "invalid_request_error",
+                  "authentication_error",
+                  "permission_error",
+                ].includes(String(error["type"]))
+                  ? String(error["type"])
+                  : "api_error";
+              controller.enqueue(errorEvent(type, "the model stream failed"));
+              await end(false);
+              controller.close();
+              await reader.cancel().catch(() => undefined);
+              return;
+            }
             const usage =
               event["type"] === "message_start" && isObject(event["message"])
                 ? event["message"]["usage"]
@@ -569,22 +658,35 @@ export const relayMessagesStream = (
                   ? event["usage"]
                   : undefined;
             if (isObject(usage)) {
-              reported = true;
-              if (event["type"] === "message_start") input = inputOf(usage);
-              else if (usage["input_tokens"] !== undefined) input = inputOf(usage);
-              output = Math.max(output, count(usage["output_tokens"]));
+              for (const key of [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+              ])
+                if (usage[key] !== undefined) {
+                  if (!isCount(usage[key])) invalidUsage = true;
+                  else inputs[key] = usage[key];
+                }
+              if (isCount(usage["input_tokens"])) inputReported = true;
+              if (usage["output_tokens"] !== undefined) {
+                if (!isCount(usage["output_tokens"])) invalidUsage = true;
+                else {
+                  outputReported = true;
+                  output = Math.max(output, usage["output_tokens"]);
+                }
+              }
             }
             if (event["type"] === "message_stop") stopped = true;
-            controller.enqueue(sse(String(event["type"]), chunk.text));
+            controller.enqueue(
+              format === "sse" ? frame.payload : sse(String(event["type"]), chunk.text),
+            );
             queued = true;
           }
           if (queued) return;
         }
-      } catch (cause) {
-        console.warn("model route failed", {
-          reason: "bad-response",
-          detail: String(cause).slice(0, 300),
-        });
+      } catch {
+        if (ended) return;
+        console.warn("model route failed", { reason: "bad-response" });
         controller.enqueue(errorEvent("api_error", "the model stream failed"));
         await end(false);
         controller.close();
@@ -592,8 +694,10 @@ export const relayMessagesStream = (
       }
     },
     async cancel(reason) {
+      const settled = end(false);
+      abort();
       await reader.cancel(reason).catch(() => undefined);
-      await end(false);
+      await settled;
     },
   });
 };

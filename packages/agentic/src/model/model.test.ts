@@ -56,6 +56,7 @@ describe("provider registry", () => {
       ...workersAi,
       id: routeKind,
       routeKind,
+      ...(routeKind === "cloudflare-ai-gateway" ? { providerPath: "anthropic/v1/messages" } : {}),
       neuronsPerMTok: undefined,
     });
     expect(

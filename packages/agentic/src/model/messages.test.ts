@@ -409,6 +409,9 @@ describe("a complete Messages answer", () => {
     ).toEqual({ inputTokens: 7, outputTokens: 7 });
     expect(messagesUsage({ content: [] })).toBeNull();
     expect(messagesUsage("text")).toBeNull();
+    expect(messagesUsage({ usage: {} })).toBeNull();
+    expect(messagesUsage({ usage: { input_tokens: 5 } })).toBeNull();
+    expect(messagesUsage({ usage: { input_tokens: 5, output_tokens: -1 } })).toBeNull();
   });
 });
 

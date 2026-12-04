@@ -120,6 +120,10 @@ export interface ControlPlaneEnv extends CacheEnv {
   /** The Worker secrets the `bedrock` route's `AssumeRole` call is signed with (FD-MDL-070). */
   readonly BEDROCK_ACCESS_KEY_ID?: string;
   readonly BEDROCK_SECRET_ACCESS_KEY?: string;
+  /** The AI Gateway Messages route's rendered ids and Worker token secret (FD-MDL-084, FD-MDL-086). */
+  readonly MODEL_AI_GATEWAY_ACCOUNT_ID?: unknown;
+  readonly MODEL_AI_GATEWAY_ID?: unknown;
+  readonly AI_GATEWAY_TOKEN?: string;
   /** `alerts.sink`; without it every alarm delivery fails and the alarm stays active. */
   readonly ALERT_SINK?: string;
   /** The rendered `{{spend}}`: the overlay's spend values in USD, each it leaves out at its default (FD-PROF-054). */

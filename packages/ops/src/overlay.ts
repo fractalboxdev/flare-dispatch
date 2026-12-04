@@ -1,6 +1,10 @@
 // The operator overlay: a JSON document of values only, decoded against the value schema with every undeclared key
 // rejected (specs/operability.md § Template, overlay and rendered configuration, FD-OPS-002 to FD-OPS-004, FD-OPS-056).
-import type { RegistryEntry } from "@fractalboxdev/flare-dispatch-agentic";
+import {
+  AiGatewayAccountId,
+  AiGatewayId,
+  type RegistryEntry,
+} from "@fractalboxdev/flare-dispatch-agentic";
 import {
   ADVISORY_MAX_AGE_DEFAULT_HOURS,
   BundleDigest,
@@ -44,6 +48,7 @@ export const ModelEntryValues = Schema.Struct({
   routeKind: NonEmpty,
   serves: Schema.Array(Schema.Literals(["judgment", "transform"])).check(Schema.isMinLength(1)),
   upstreamModel: NonEmpty,
+  providerPath: opt(NonEmpty),
   inputPriceMicroUsdPerMTok: opt(Usd),
   outputPriceMicroUsdPerMTok: opt(Usd),
   neuronsPerMTok: opt(Schema.Struct({ input: Usd, output: Usd })),
@@ -84,7 +89,7 @@ export type ScopedDispatchEntry = typeof ScopedDispatchEntry.Type;
 
 /** Every value path the overlay may hold; nothing else (FD-OPS-002). */
 export const OverlayValues = Schema.Struct({
-  accountId: NonEmpty,
+  accountId: AiGatewayAccountId,
   d1: Ids,
   kv: opt(Ids),
   r2: Ids,
@@ -142,6 +147,8 @@ export const OverlayValues = Schema.Struct({
        * `BEDROCK_SECRET_ACCESS_KEY`.
        */
       bedrock: opt(Schema.Struct({ region: NonEmpty, roleArn: NonEmpty })),
+      /** An authenticated AI Gateway; the API token resides in the AI_GATEWAY_TOKEN Worker secret. */
+      aiGateway: opt(Schema.Struct({ id: AiGatewayId })),
     }),
   ),
   /**
@@ -280,6 +287,7 @@ export interface RoutedModelEntry {
   readonly routeKind: string;
   readonly serves: readonly ("judgment" | "transform")[];
   readonly upstreamModel: string;
+  readonly providerPath?: string;
   readonly inputPriceMicroUsdPerMTok?: number;
   readonly outputPriceMicroUsdPerMTok?: number;
   /** Whether the entry takes decide requests natively (FD-MDL-074, FD-MDL-075); a chat entry when absent. */
@@ -299,6 +307,7 @@ const routedRegistryOf = (overlay: OverlayValues): Readonly<Record<string, Route
         routeKind: e.routeKind,
         serves: e.serves,
         upstreamModel: e.upstreamModel,
+        ...(e.providerPath === undefined ? {} : { providerPath: e.providerPath }),
         ...(e.inputPriceMicroUsdPerMTok === undefined
           ? {}
           : { inputPriceMicroUsdPerMTok: e.inputPriceMicroUsdPerMTok }),
@@ -330,11 +339,15 @@ export type RenderValues = Omit<
    * The provider registry, none where the overlay sets none, so the model route serves no hosted call, and the fallback
    * price at its 75 USD per million tokens default where the overlay sets none (MAMEKO-MDL-022).
    */
-  readonly models: Omit<NonNullable<OverlayValues["models"]>, "registry" | "bedrock"> & {
+  readonly models: Omit<
+    NonNullable<OverlayValues["models"]>,
+    "registry" | "bedrock" | "aiGateway"
+  > & {
     readonly registry: Readonly<Record<string, RoutedModelEntry>>;
     readonly fallbackPriceUsdPerMTok: number;
     /** The `bedrock` route's region and role, each empty where the overlay sets none, so the route is not held. */
     readonly bedrock: { readonly region: string; readonly roleArn: string };
+    readonly aiGateway: { readonly id: string };
   };
   /** `records.url`, empty where the overlay sets none, so the control plane declares no record kind. */
   readonly records: { readonly url: string };
@@ -406,6 +419,7 @@ export const renderValuesOf = (overlay: OverlayValues): RenderValues => ({
       region: overlay.models?.bedrock?.region ?? "",
       roleArn: overlay.models?.bedrock?.roleArn ?? "",
     },
+    aiGateway: { id: overlay.models?.aiGateway?.id ?? "" },
   },
   scan: {
     ...overlay.scan,
@@ -430,6 +444,8 @@ export const modelRegistryOf = (overlay: OverlayValues): readonly RegistryEntry[
     routeKind: e.routeKind,
     serves: e.serves,
     upstreamModel: e.upstreamModel,
+    ...(e.providerPath === undefined ? {} : { providerPath: e.providerPath }),
+    ...(e.api === undefined ? {} : { api: e.api }),
     ...(e.inputPriceMicroUsdPerMTok === undefined
       ? {}
       : { inputPriceMicroUsdPerMTok: e.inputPriceMicroUsdPerMTok }),

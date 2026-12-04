@@ -20,7 +20,7 @@ const REPO = "acme/app";
 const REGION = "eu-west-1";
 const ROLE = "arn:aws:iam::000000000000:role/example";
 
-/** `pr-review` carries a model allowance of 0.5 USD in the production catalogue. */
+/** The production catalogue supplies the execution's model allowance. */
 const REGISTRY = {
   transform: {
     providerId: "bedrock",
@@ -175,11 +175,13 @@ const send = (
     headers?: Record<string, string>;
     fetch?: typeof globalThis.fetch;
     waitUntil?: (work: Promise<unknown>) => void;
+    signal?: AbortSignal;
   } = {},
 ) =>
   modelGatewayFetch(
     new Request(`${ORIGIN}${MODEL_MESSAGES_PATH}?beta=true`, {
       method: options.method ?? "POST",
+      signal: options.signal,
       headers: {
         "content-type": "application/json",
         ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
@@ -385,7 +387,7 @@ describe("the Messages route", () => {
     expect(failed!.settled).toBe(0);
 
     const spent = await plane();
-    // 0.5 USD is the allowance: a call whose maximum alone exceeds it reserves nothing.
+    // A call whose maximum alone exceeds the allowance reserves nothing.
     const huge = await send(spent.env, await token(), {
       body: { ...BODY, system: "x".repeat(3 * 1024 * 1024) },
       fetch: aws().fetch,
@@ -575,5 +577,390 @@ describe("the Messages route", () => {
       },
       request_id: expect.any(String),
     });
+  });
+});
+
+const GATEWAY_ENTRY = {
+  ...REGISTRY.transform,
+  providerId: "anthropic",
+  routeKind: "cloudflare-ai-gateway",
+  providerPath: "anthropic/v1/messages",
+  upstreamModel: "claude-example-upstream",
+};
+const GATEWAY_ENV = {
+  BEDROCK_ACCESS_KEY_ID: undefined,
+  BEDROCK_SECRET_ACCESS_KEY: undefined,
+  MODEL_AI_GATEWAY_ACCOUNT_ID: "00000000000000000000000000000000",
+  MODEL_AI_GATEWAY_ID: "example-gateway",
+  AI_GATEWAY_TOKEN: "gateway-token",
+  MODEL_REGISTRY: { anthropic: GATEWAY_ENTRY },
+};
+const gatewayPlane = (overrides: Partial<ModelGatewayEnv> = {}) =>
+  plane({ ...GATEWAY_ENV, ...overrides });
+const answer = () =>
+  Response.json({
+    type: "message",
+    content: [{ type: "text", text: "edited" }],
+    usage: { input_tokens: 200, output_tokens: 50 },
+  });
+const sseText = (events = ANSWER) =>
+  events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+const gatewayFetch = (respond: (init: RequestInit) => Response | Promise<Response> = answer) => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  return {
+    calls,
+    fetch: (async (input: string | URL, init: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return respond(init);
+    }) as typeof globalThis.fetch,
+  };
+};
+
+describe("Messages through AI Gateway", () => {
+  it("[FD-MDL-088] refuses an exhausted allowance before fetch", async () => {
+    const { env, spend } = await gatewayPlane();
+    const fake = gatewayFetch();
+    const response = await send(env, await token(), {
+      body: { ...BODY, system: "x".repeat(3 * 1024 * 1024) },
+      fetch: fake.fetch,
+    });
+    expect(response.status).toBe(402);
+    expect(fake.calls).toEqual([]);
+    expect(await spend()).toEqual([]);
+  });
+
+  it("[FD-MDL-088] propagates a request abort before response headers and settles under waitUntil", async () => {
+    const { env, spend } = await gatewayPlane();
+    const abort = new AbortController();
+    let started!: () => void;
+    const called = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const fake = gatewayFetch(
+      (init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal!.addEventListener(
+            "abort",
+            () => reject(new DOMException("aborted", "AbortError")),
+            { once: true },
+          );
+          started();
+        }),
+    );
+    const pending: Promise<unknown>[] = [];
+    const result = send(env, await token(), {
+      fetch: fake.fetch,
+      signal: abort.signal,
+      waitUntil: (work) => void pending.push(work),
+    });
+    await called;
+    abort.abort();
+    expect((await result).status).toBe(503);
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    const [row] = await spend();
+    expect(row!.settled).toBe(row!.max);
+  });
+
+  it("[FD-MDL-084] [FD-MDL-085] [FD-MDL-086] [FD-MDL-087] sends only the gateway credential and allowed headers to the fixed provider endpoint, with the checked body", async () => {
+    const { env, spend } = await gatewayPlane();
+    const pending: Promise<unknown>[] = [];
+    const fake = gatewayFetch(async () => {
+      expect(await spend()).toEqual([{ max: expect.any(Number), settled: null }]);
+      return answer();
+    });
+    const response = await send(env, await token(), {
+      body: {
+        ...BODY,
+        max_tokens: 32_000,
+        metadata: { user_id: "caller" },
+        thinking: { type: "adaptive" },
+      },
+      headers: {
+        "x-api-key": "client-provider-key",
+        cookie: "session=caller",
+        "x-lease-token": "caller",
+        "cf-aig-authorization": "Bearer caller",
+        "cf-aig-collect-log": "true",
+        "cf-aig-skip-cache": "false",
+        "cf-aig-request-timeout": "1",
+        "cf-aig-byok-alias": "caller",
+        "anthropic-version": "caller-version",
+        "anthropic-beta":
+          "interleaved-thinking-2025-05-14,files-api-2025-04-14,mcp-client-2025-04-04,code-execution-2025-05-22,web-fetch-2025-09-10,unknown",
+      },
+      fetch: fake.fetch,
+      waitUntil: (work) => void pending.push(work),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ content: [{ text: "edited" }] });
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.url).toBe(
+      "https://gateway.ai.cloudflare.com/v1/00000000000000000000000000000000/example-gateway/anthropic/v1/messages",
+    );
+    expect(Object.fromEntries(new Headers(fake.calls[0]!.init.headers))).toEqual({
+      "content-type": "application/json",
+      "anthropic-version": "2023-06-01",
+      "anthropic-beta": "interleaved-thinking-2025-05-14",
+      "cf-aig-authorization": "Bearer gateway-token",
+      "cf-aig-collect-log": "false",
+      "cf-aig-skip-cache": "true",
+      "cf-aig-request-timeout": "120000",
+    });
+    expect(fake.calls[0]!.init.redirect).toBe("error");
+    expect(JSON.parse(String(fake.calls[0]!.init.body))).toEqual({
+      ...BODY,
+      model: GATEWAY_ENTRY.upstreamModel,
+      max_tokens: 8192,
+      thinking: { type: "adaptive" },
+    });
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    expect(await spend()).toEqual([{ max: expect.any(Number), settled: 250 }]);
+  });
+
+  it("[FD-MDL-084] refuses an unavailable gateway, invalid ids and a different provider path before reserving or sending", async () => {
+    for (const override of [
+      { AI_GATEWAY_TOKEN: undefined },
+      { AI_GATEWAY_TOKEN: "" },
+      { MODEL_AI_GATEWAY_ID: undefined },
+      { MODEL_AI_GATEWAY_ID: "" },
+      { MODEL_AI_GATEWAY_ACCOUNT_ID: undefined },
+      { MODEL_AI_GATEWAY_ACCOUNT_ID: "x/../y" },
+      { MODEL_AI_GATEWAY_ID: "example/anthropic" },
+      { MODEL_AI_GATEWAY_ID: "../example" },
+      { MODEL_AI_GATEWAY_ID: "example?x=1" },
+      { MODEL_AI_GATEWAY_ID: "example%2fother" },
+      {
+        MODEL_REGISTRY: { wrong: { ...GATEWAY_ENTRY, providerPath: "anthropic/v1/messages?x=1" } },
+      },
+      { MODEL_REGISTRY: { wrong: { ...GATEWAY_ENTRY, providerPath: undefined } } },
+      { MODEL_REGISTRY: { wrong: { ...GATEWAY_ENTRY, upstreamModel: "" } } },
+      { MODEL_REGISTRY: { wrong: { ...GATEWAY_ENTRY, api: "decide" } } },
+    ]) {
+      const { env, spend } = await gatewayPlane(override);
+      const fake = gatewayFetch();
+      expect((await send(env, await token(), { fetch: fake.fetch })).status).toBe(503);
+      expect(fake.calls).toEqual([]);
+      expect(await spend()).toEqual([]);
+    }
+  });
+
+  it("[FD-MDL-079] [FD-MDL-084] selects the first available entry in registry order with Bedrock present, skipping decide, other tiers and other provider paths", async () => {
+    for (const gatewayFirst of [true, false]) {
+      const { env } = await plane({
+        ...GATEWAY_ENV,
+        BEDROCK_ACCESS_KEY_ID: BEDROCK_ENV.BEDROCK_ACCESS_KEY_ID,
+        BEDROCK_SECRET_ACCESS_KEY: BEDROCK_ENV.BEDROCK_SECRET_ACCESS_KEY,
+        MODEL_REGISTRY: {
+          decide: { ...GATEWAY_ENTRY, api: "decide" },
+          otherTier: { ...GATEWAY_ENTRY, serves: ["judgment"] },
+          otherPath: { ...GATEWAY_ENTRY, providerPath: "compat/chat/completions" },
+          ...(gatewayFirst
+            ? { gateway: GATEWAY_ENTRY, bedrock: REGISTRY.transform }
+            : { bedrock: REGISTRY.transform, gateway: GATEWAY_ENTRY }),
+        },
+      });
+      const urls: string[] = [];
+      const bedrock = aws();
+      const fake = (async (input: string | URL, init?: RequestInit) => {
+        urls.push(String(input));
+        return String(input).includes("gateway.ai.cloudflare.com")
+          ? answer()
+          : bedrock.fetch(input, init);
+      }) as typeof globalThis.fetch;
+      expect((await send(env, await token(), { fetch: fake })).status).toBe(200);
+      expect(urls[0]).toContain(gatewayFirst ? "gateway.ai.cloudflare.com" : "sts.");
+      expect(urls.some((url) => url.includes("gateway.ai.cloudflare.com"))).toBe(gatewayFirst);
+    }
+    const { env } = await plane({
+      ...GATEWAY_ENV,
+      MODEL_REGISTRY: { bedrock: REGISTRY.transform, gateway: GATEWAY_ENTRY },
+    });
+    const fake = gatewayFetch();
+    expect((await send(env, await token(), { fetch: fake.fetch })).status).toBe(200);
+    expect(fake.calls[0]!.url).toContain("gateway.ai.cloudflare.com");
+  });
+
+  it("[FD-MDL-085] drops every beta outside the fixed allowlist", async () => {
+    const { env } = await gatewayPlane();
+    const fake = gatewayFetch();
+    await send(env, await token(), {
+      headers: {
+        "anthropic-beta": "files-api-2025-04-14,mcp-client-2025-04-04,code-execution-2025-05-22",
+      },
+      fetch: fake.fetch,
+    });
+    expect(new Headers(fake.calls[0]!.init.headers).has("anthropic-beta")).toBe(false);
+  });
+
+  it("[FD-MDL-088] relays fragmented SSE frames unchanged and settles cumulative usage, including cached input, under waitUntil", async () => {
+    const { env, spend } = await gatewayPlane();
+    const text = sseText()
+      .replace(
+        '"input_tokens":200',
+        '"input_tokens":200,"cache_creation_input_tokens":20,"cache_read_input_tokens":30',
+      )
+      .replace('"edited"', '"édité"')
+      .replaceAll("\n", "\r\n");
+    const bytes = encoder.encode(text);
+    const fake = gatewayFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              for (let i = 0; i < bytes.length; i += 7) controller.enqueue(bytes.slice(i, i + 7));
+              controller.close();
+            },
+          }),
+        ),
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await send(env, await token(), {
+      body: { ...BODY, stream: true },
+      fetch: fake.fetch,
+      waitUntil: (work) => void pending.push(work),
+    });
+    expect(await response.text()).toBe(text);
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    expect(await spend()).toEqual([{ max: expect.any(Number), settled: 300 }]);
+  });
+
+  it("[FD-MDL-088] releases non-2xx responses without reading or echoing provider bodies", async () => {
+    for (const status of [400, 401, 403, 429, 500, 529]) {
+      const { env, spend } = await gatewayPlane();
+      let read = false;
+      const fake = gatewayFetch(
+        () =>
+          new Response(
+            new ReadableStream(
+              {
+                pull() {
+                  read = true;
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            { status },
+          ),
+      );
+      const pending: Promise<unknown>[] = [];
+      const response = await send(env, await token(), {
+        fetch: fake.fetch,
+        waitUntil: (work) => void pending.push(work),
+      });
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({
+        type: "error",
+        error: { message: `unavailable: upstream status ${status}` },
+      });
+      expect(read).toBe(false);
+      expect(pending).toHaveLength(1);
+      expect(await spend()).toEqual([{ max: expect.any(Number), settled: 0 }]);
+    }
+  });
+
+  it("[FD-MDL-088] charges the maximum for transport failure and abort, and releases a failure before fetch", async () => {
+    for (const reason of [
+      new TypeError("connection reset"),
+      new DOMException("aborted", "AbortError"),
+    ]) {
+      const { env, spend } = await gatewayPlane();
+      const fake = gatewayFetch(() => Promise.reject(reason));
+      expect((await send(env, await token(), { fetch: fake.fetch })).status).toBe(503);
+      const [row] = await spend();
+      expect(row!.settled).toBe(row!.max);
+    }
+    const { env, spend } = await gatewayPlane({ AI_GATEWAY_TOKEN: "invalid\nheader" });
+    const fake = gatewayFetch();
+    expect((await send(env, await token(), { fetch: fake.fetch })).status).toBe(503);
+    expect(fake.calls).toEqual([]);
+    expect(await spend()).toEqual([{ max: expect.any(Number), settled: 0 }]);
+  });
+
+  it("[FD-MDL-088] sends the first event before completion and aborts and settles once when the client disconnects", async () => {
+    const { env, spend } = await gatewayPlane();
+    let cancelled = false;
+    const fake = gatewayFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(sseText([ANSWER[0]!])));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await send(env, await token(), {
+      body: { ...BODY, stream: true },
+      fetch: fake.fetch,
+      waitUntil: (work) => void pending.push(work),
+    });
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: message_start");
+    expect((await spend())[0]!.settled).toBeNull();
+    await reader.cancel();
+    expect(fake.calls[0]!.init.signal!.aborted).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    const [row] = await spend();
+    expect(row!.settled).toBe(row!.max);
+  });
+
+  it("[FD-MDL-088] settles at maximum on a request abort while the upstream stream is idle", async () => {
+    const { env, spend } = await gatewayPlane();
+    const abort = new AbortController();
+    const fake = gatewayFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(sseText([ANSWER[0]!])));
+            },
+          }),
+        ),
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await send(env, await token(), {
+      body: { ...BODY, stream: true },
+      fetch: fake.fetch,
+      signal: abort.signal,
+      waitUntil: (work) => void pending.push(work),
+    });
+    const reader = response.body!.getReader();
+    await reader.read();
+    abort.abort();
+    await Promise.all(pending);
+    expect(pending).toHaveLength(1);
+    const [row] = await spend();
+    expect(row!.settled).toBe(row!.max);
+  });
+
+  it("[FD-MDL-088] charges the maximum for missing usage, a truncated stream and a sanitized upstream error event", async () => {
+    for (const response of [
+      Response.json({ content: [] }),
+      new Response(sseText([ANSWER[0]!])),
+      new Response(
+        'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"provider-private-detail"}}\n\n',
+      ),
+    ]) {
+      const { env, spend } = await gatewayPlane();
+      const fake = gatewayFetch(() => response);
+      const result = await send(env, await token(), {
+        body: { ...BODY, stream: !response.headers.get("content-type")?.includes("json") },
+        fetch: fake.fetch,
+      });
+      const text = await result.text();
+      expect(text).not.toContain("provider-private-detail");
+      if (text.includes("event:")) expect(text.match(/event: error/g)).toHaveLength(1);
+      const [row] = await spend();
+      expect(row!.settled).toBe(row!.max);
+    }
   });
 });
