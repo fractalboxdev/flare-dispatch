@@ -27,8 +27,9 @@ variables. The dispatcher verifies GitHub's signature and binds `repository` and
 action inputs or consumer secrets. See the [GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc).
 
 Migration: pin the action commit containing OIDC support and grant `id-token: write`
-**before** deploying the dispatcher. Older action commits and jobs without the
-permission receive `401`; the dispatcher has no HMAC-only compatibility mode.
+**before** deploying the dispatcher. Requests from older action commits without
+OIDC receive `401`; the current action reports a missing permission locally
+before sending a dispatch. The dispatcher has no HMAC-only compatibility mode.
 Artifact and log links expire after 30 days. Unsigned artifact links and legacy
 log tokens are invalid after deployment; fresh executions publish signed links.
 

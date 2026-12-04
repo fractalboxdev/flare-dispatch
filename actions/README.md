@@ -16,7 +16,8 @@ permissions:
 
 Migration: pin the action commit containing OIDC support and grant `id-token: write`
 in every consumer **before** deploying the dispatcher. Older action commits and
-jobs without that permission receive `401`. There is no HMAC-only mode.
+unsigned requests receive `401`. The current action reports a missing
+`id-token: write` permission locally before sending a dispatch. There is no HMAC-only mode.
 
 | Action                                                    | What it does                                                                                                                                                                                      |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

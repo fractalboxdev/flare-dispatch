@@ -14,6 +14,7 @@
 - <FD-AUTH-010> When a dispatch supplies an idempotency key, the dispatcher must namespace the key by the authenticated repository.
 - <FD-AUTH-011> When the dispatcher mints artifact, log, mailbox, model-proxy, compile-cache, or native-result capabilities, the dispatcher must derive signatures from Worker-only key material rather than the consumer-shared dispatch HMAC secret.
 - <FD-AUTH-012> When a workload requests secrets, the dispatcher must withhold dispatch, webhook, App, administrative, OIDC, Slack callback, and capability signing credentials from the workload secrets capability.
+- <FD-AUTH-013> When a dispatch passes HMAC verification, the dispatcher must verify the OIDC signature, issuer, audience and time claims before decoding the request body.
 
 ## Artifact and log access
 
@@ -24,6 +25,8 @@
 - <FD-LINK-005> When a reviewer opens a signed artifact bundle, the dispatcher must preserve the signature and expiry in a directory prefix for relative report assets and restrict that grant to the same execution and artifact subtree.
 - <FD-LINK-006> When a log or demo link is minted, the dispatcher must include its expiry in the signed token and reject an expired token without accepting legacy tokens without expiry.
 - <FD-LINK-007> When artifact, log, or demo bytes are served, the dispatcher must disable response caching beyond authorization expiry.
+- <FD-LINK-008> When an artifact upload names an empty string, `.` or `..`, or includes `/` or `\`, the artifact capability must fail with `ArtifactUploadFailed` before writing an object.
+- <FD-LINK-009> When the artifact capability lists an execution, the capability must return top-level artifacts and exclude their expanded subtree entries.
 
 Thirty days matches the review lifetime requested by the run definitions. Published links remain bearer capabilities: a public check summary discloses that execution's linked output until expiry. A valid link does not grant another execution or artifact.
 
@@ -39,7 +42,7 @@ Native release and gate sources come from trusted runtime construction. The sour
 
 ## Migration
 
-A consumer must pin the action commit containing OIDC support and grant the calling job `permissions: id-token: write` **before** the dispatcher deploys. A consumer using an older action or lacking that permission receives `401` after deployment. There is no HMAC-only compatibility mode, including Slack-origin and direct native dispatches; external callers must route through an authorized GitHub Actions job.
+A consumer must pin the action commit containing OIDC support and grant the calling job `permissions: id-token: write` **before** the dispatcher deploys. Older or unsigned requests receive `401` after deployment. The current action reports missing permission locally before sending a dispatch. There is no HMAC-only compatibility mode, including Slack-origin and direct native dispatches; external callers must route through an authorized GitHub Actions job.
 
 The action's fixed audience is `flare-dispatch`; an operator overlay may explicitly repeat that value as `DISPATCH_OIDC_AUDIENCE`. The fallback requires no added variable. Artifact and log signatures use the existing `LOG_LINK_SECRET`, falling back to `GITHUB_APP_PRIVATE_KEY`; other capabilities use their existing dedicated Worker secret or the App private key. No new secret is required. A deployment with neither applicable Worker-only key refuses access rather than deriving authority from `HMAC_SECRET`.
 
