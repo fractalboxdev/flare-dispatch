@@ -635,8 +635,13 @@ const messagesFetch = async (
     return refuse("allowance_exhausted", "the execution's model allowance is spent");
   const abort = new AbortController();
   const signal = AbortSignal.any([request.signal, abort.signal]);
+  let sent = false;
+  const sendFetch: typeof globalThis.fetch = (input, init) => {
+    sent = true;
+    return fetch(input, init);
+  };
   const onAbort = () => {
-    void settle(null, false);
+    void settle(null, false, !sent);
   };
   let cacheHit: boolean | null = null;
   let settlement: Promise<void> | undefined;
@@ -675,19 +680,25 @@ const messagesFetch = async (
   };
   signal.addEventListener("abort", onAbort, { once: true });
   if (signal.aborted) {
-    await settle(null, false);
+    await settle(null, false, true);
     return refuse("unavailable", "request aborted");
   }
   const upstream = await Effect.runPromise(
     (entry.routeKind === "bedrock"
       ? bedrockMessages(
-          bedrock!,
+          { ...bedrock!, fetch: sendFetch },
           entry.upstreamModel,
           bedrockMessagesBody(check),
           check.stream,
           signal,
         )
-      : aiGatewayMessages(aiGateway!, entry.upstreamModel, check, request.headers, signal)
+      : aiGatewayMessages(
+          { ...aiGateway!, fetch: sendFetch },
+          entry.upstreamModel,
+          check,
+          request.headers,
+          signal,
+        )
     ).pipe(
       Effect.match({
         onFailure: (e) =>

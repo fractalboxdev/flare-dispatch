@@ -1,6 +1,7 @@
 // The control plane's Messages route, `POST /v1/model/v1/messages`: a job's coding agent under its model-lease token,
 // routed to a `bedrock` entry, settled against the execution's model allowance in D1 and relayed event by event.
 import { migratedD1 } from "@fractalboxdev/flare-dispatch-intake/testing";
+import type { D1Statement } from "@fractalboxdev/mameko-host-cloudflare/d1";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { MODEL_MESSAGES_PATH } from "../src/cloud-lease.ts";
@@ -617,6 +618,59 @@ const gatewayFetch = (respond: (init: RequestInit) => Response | Promise<Respons
 };
 
 describe("Messages through AI Gateway", () => {
+  it("[FD-MDL-088] releases a call aborted before send, including while the reservation awaits", async () => {
+    for (const duringReservation of [false, true]) {
+      const { env, db, spend } = await gatewayPlane();
+      const abort = new AbortController();
+      const fake = gatewayFetch();
+      const pending: Promise<unknown>[] = [];
+      let reserved!: () => void;
+      const reservation = new Promise<void>((resolve) => {
+        reserved = resolve;
+      });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const wrap = (sql: string, statement: D1Statement): D1Statement => ({
+        bind: (...values) => wrap(sql, statement.bind(...values)),
+        run: () => statement.run(),
+        all: async () => {
+          const answer = await statement.all();
+          if (sql.includes("insert into mameko_model_calls")) {
+            reserved();
+            await held;
+          }
+          return answer;
+        },
+      });
+      const delayed = {
+        ...env,
+        DB: {
+          prepare: (sql: string) => wrap(sql, db.prepare(sql)),
+          batch: db.batch,
+        },
+      };
+      if (!duringReservation) abort.abort();
+      const result = send(duringReservation ? delayed : env, await token(), {
+        fetch: fake.fetch,
+        signal: abort.signal,
+        waitUntil: (work) => void pending.push(work),
+      });
+      if (duringReservation) {
+        await reservation;
+        expect(await spend()).toEqual([{ max: expect.any(Number), settled: null }]);
+        abort.abort();
+        release();
+      }
+      expect((await result).status).toBe(503);
+      expect(fake.calls).toEqual([]);
+      expect(pending).toHaveLength(1);
+      await Promise.all(pending);
+      expect(await spend()).toEqual([{ max: expect.any(Number), settled: 0 }]);
+    }
+  });
+
   it("[FD-MDL-088] charges the maximum for a complete stream missing final cumulative output usage", async () => {
     const events = [
       ANSWER[0]!,
