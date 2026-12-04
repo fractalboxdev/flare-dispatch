@@ -2,14 +2,14 @@
 // the artifact store, the intents and the model gateway, and the cloud executor's composition of them. They import Node
 // APIs, so only the executor entry exports them.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validArtifactName } from "@fractalboxdev/flare-dispatch-cache/artifact-names";
 import { Intents } from "@fractalboxdev/mameko-run";
 import { Effect, Layer, Match, Schema } from "effect";
 import { pathInvalid } from "../staged-write/gate.ts";
+import { workspaceFiles } from "../workspace-files.ts";
 import {
   buildStagedWrite,
   sha256Hex,
@@ -52,7 +52,10 @@ const OUTPUT_CAP = 8 * 1024 * 1024;
 const GROUP_KILL_GRACE_MS = 5000;
 
 /** What a finished process answers. `started` is false when the executable could not start. */
-export type ProcessResult = CommandResult & { readonly started: boolean };
+export type ProcessResult = CommandResult & {
+  readonly started: boolean;
+  readonly failure?: "timeout" | "sandbox-lost" | "output-limit";
+};
 
 /**
  * Starts a process and answers its result. A spawn that throws, such as an argument list past the system's limit
@@ -174,13 +177,17 @@ const commandResult = ({ exitCode, stdout, stderr }: CommandResult): CommandResu
 });
 
 const shellRun =
-  (checkout: string, env?: NodeJS.ProcessEnv): Shell["Service"]["run"] =>
+  (
+    checkout: string,
+    env?: NodeJS.ProcessEnv,
+    process: ProcessRun = runProcess,
+  ): Shell["Service"]["run"] =>
   (command, options) =>
     Effect.map(
-      runProcess("sh", ["-c", command], {
+      process("sh", ["-c", command], {
         cwd: options?.cwd ?? checkout,
         timeoutMs: options?.timeoutMs ?? 600_000,
-        ...(env === undefined ? {} : { env }),
+        env: env ?? globalThis.process.env,
       }),
       commandResult,
     );
@@ -230,7 +237,13 @@ const PROBLEM_SUMMARY = /^\d+ problems?$/;
 export type ProcessRun = (
   command: string,
   args: readonly string[],
-  options: { readonly cwd: string; readonly timeoutMs: number; readonly env: NodeJS.ProcessEnv },
+  options: {
+    readonly cwd: string;
+    readonly timeoutMs: number;
+    readonly env: NodeJS.ProcessEnv;
+    readonly stdin?: string;
+    readonly group?: boolean;
+  },
 ) => Effect.Effect<ProcessResult>;
 
 /**
@@ -241,16 +254,13 @@ export type ProcessRun = (
  */
 const checkoutFiles = (checkout: string, paths: readonly string[]) =>
   Effect.promise(async () => {
-    const root = await realpath(checkout).catch(() => null);
-    if (root === null) return [];
+    const files = workspaceFiles(checkout);
     const kept: string[] = [];
     let bytes = 0;
     for (const path of paths) {
       if (reviewPathInvalid(path)) continue;
-      const file = join(root, path);
-      const stat = await lstat(file).catch(() => null);
+      const stat = await files.stat(path).catch(() => null);
       if (stat === null || !stat.isFile()) continue;
-      if ((await realpath(file).catch(() => null)) !== file) continue;
       const size = Buffer.byteLength(path) + 1;
       if (bytes + size > REVIEW_LINT_ARGV_BYTES) break;
       bytes += size;
@@ -324,32 +334,27 @@ export const reviewLint =
         .join("\n");
     });
 
-const walk = async (root: string, dir: string): Promise<string[]> => {
-  const out: string[] = [];
-  for (const entry of await readdir(join(root, dir), { withFileTypes: true }).catch(() => [])) {
-    const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...(await walk(root, path)));
-    else if (entry.isFile()) out.push(path);
-  }
-  return out;
-};
-
 /** `Checkout` over the checkout directory; a write to a malformed path or outside the checkout is refused. */
-export const checkoutLayer = (checkout: string): Layer.Layer<Checkout> =>
-  Layer.succeed(Checkout, {
-    read: (path) => Effect.promise(() => readFile(join(checkout, path), "utf8").catch(() => null)),
-    list: (dir) => Effect.promise(async () => (await walk(checkout, dir)).sort()),
+export const checkoutLayer = (checkout: string): Layer.Layer<Checkout> => {
+  const files = workspaceFiles(checkout);
+  return Layer.succeed(Checkout, {
+    read: (path) =>
+      Effect.promise(() =>
+        files.read(path).then(
+          (b) => b.toString("utf8"),
+          () => null,
+        ),
+      ),
+    list: (dir) => Effect.promise(async () => (await files.list(dir).catch(() => [])).sort()),
     write: (path, text) =>
-      pathInvalid(path) || relative(checkout, join(checkout, path)).startsWith("..")
+      pathInvalid(path)
         ? Effect.fail(new StageFailed({ detail: `path ${path} is not a checkout path` }))
         : Effect.tryPromise({
-            try: async () => {
-              await mkdir(dirname(join(checkout, path)), { recursive: true });
-              await writeFile(join(checkout, path), text);
-            },
+            try: () => files.write(path, text, { parents: true }),
             catch: (cause) => new StageFailed({ detail: String(cause) }),
           }),
   });
+};
 
 /**
  * `EditLoop` as the configured coding-agent command, with the prompt on its stdin. The sandbox's egress profile and
@@ -361,16 +366,17 @@ export const editLoopLayer = (
   command: readonly [string, ...string[]],
   timeoutMs = 1_800_000,
   env?: NodeJS.ProcessEnv,
+  process: ProcessRun = runProcess,
 ) =>
   Layer.succeed(EditLoop, {
     run: (prompt) =>
       Effect.map(
-        runProcess(command[0], command.slice(1), {
+        process(command[0], command.slice(1), {
           cwd: checkout,
           timeoutMs,
           stdin: prompt,
           group: true,
-          ...(env === undefined ? {} : { env }),
+          env: env ?? globalThis.process.env,
         }),
         (r): EditLoopResult => ({ started: r.started, exitCode: r.exitCode }),
       ),
@@ -386,6 +392,7 @@ export const stagedWritesLayer = (
   baseCommit: string,
   stagingDir: string,
   artifacts: ArtifactSink,
+  process?: ProcessRun,
 ): Layer.Layer<StagedWrites> =>
   Layer.succeed(StagedWrites, {
     stage: (input) =>
@@ -395,6 +402,7 @@ export const stagedWritesLayer = (
           baseCommit,
           stagingDir,
           ...input,
+          ...(process === undefined ? {} : { process }),
         });
         yield* uploadStagedWrite(stagingDir, manifest, artifacts);
         return manifest;
@@ -443,12 +451,14 @@ export const runnerIntentsLayer: Layer.Layer<RecipeIntents, never, Intents> = La
 
 /** What the cloud executor knows of one execution's job sandbox. */
 export interface CloudAgenticConfig {
+  /** The executor's supervised job launcher; local mode uses this host's processes. */
+  readonly process?: ProcessRun;
   /** The execution the job sandbox serves, as the lease names it. */
   readonly executionId: string;
   /** The checkout the workspace holds, at `baseCommit`. */
   readonly checkout: string;
   readonly baseCommit: string;
-  /** The staged write's directory, outside the checkout's tracked files. */
+  /** The staged write's workspace directory beside the editable checkout. */
   readonly stagingDir: string;
   /** The coding-agent command of the edit loop. */
   readonly editLoop: readonly [string, ...string[]];
@@ -474,7 +484,7 @@ export interface CloudAgenticConfig {
   readonly issuesRead?: Layer.Layer<IssuesRead>;
   /** `IssueRead` in place of GitHub's issue route, such as `issueFileReadLayer` over a setup-phase read. */
   readonly issueRead?: Layer.Layer<IssueRead>;
-  /** A directory outside the checkout for `issue-pr`'s check runner; the staging directory when absent. */
+  /** A workspace directory beside the editable checkout for `issue-pr`'s check runner; staging when absent. */
   readonly scratchDir?: string;
 }
 
@@ -509,6 +519,7 @@ export const cloudAgenticLayers = (
   config: CloudAgenticConfig,
 ): Layer.Layer<CloudAgenticServices, never, Intents> => {
   const env = sandboxEnv(config.env, { FD_MODEL_GATEWAY_URL: config.modelGatewayUrl });
+  const process = config.process ?? runProcess;
   return Layer.mergeAll(
     modelGatewayClientLayer({
       url: config.modelGatewayUrl,
@@ -516,12 +527,18 @@ export const cloudAgenticLayers = (
       forbidden: config.credentials,
     }),
     Layer.succeed(Shell, {
-      run: shellRun(config.checkout, env),
-      lint: reviewLint(config.reviewLint, config.checkout, config.env, runProcess),
+      run: shellRun(config.checkout, env, process),
+      lint: reviewLint(config.reviewLint, config.checkout, config.env, process),
     }),
     checkoutLayer(config.checkout),
-    editLoopLayer(config.checkout, config.editLoop, config.editLoopTimeoutMs, env),
-    stagedWritesLayer(config.checkout, config.baseCommit, config.stagingDir, config.artifacts),
+    editLoopLayer(config.checkout, config.editLoop, config.editLoopTimeoutMs, env, process),
+    stagedWritesLayer(
+      config.checkout,
+      config.baseCommit,
+      config.stagingDir,
+      config.artifacts,
+      process,
+    ),
     artifactsLayer(config.artifacts),
     runnerIntentsLayer,
     executionsApiReadLayer({ baseUrl: config.controlPlaneUrl, fetch: config.fetch }),
@@ -549,6 +566,7 @@ export const cloudAgenticLayers = (
         : { editLoopTimeoutMs: config.editLoopTimeoutMs }),
       env: config.env,
       artifacts: config.artifacts,
+      process,
     }),
   );
 };
@@ -598,7 +616,7 @@ export const prefetchIssues = (
       }),
     );
     yield* Effect.tryPromise({
-      try: () => writeFile(file, JSON.stringify(record), { mode: 0o600 }),
+      try: () => workspaceFiles(dirname(file)).write(file, JSON.stringify(record)),
       catch: (cause) => new IssuesFileUnwritable({ detail: String(cause) }),
     });
   });
@@ -614,7 +632,10 @@ export const issuesFileReadLayer = (file: string): Layer.Layer<IssuesRead> =>
       Effect.gen(function* () {
         const failed = (detail: string) => new ReadFailed({ source: "issues", detail });
         const text = yield* Effect.tryPromise({
-          try: () => readFile(file, "utf8"),
+          try: () =>
+            workspaceFiles(dirname(file))
+              .read(file)
+              .then((b) => b.toString("utf8")),
           catch: (cause) => failed(String(cause).slice(0, 200)),
         });
         const record = yield* decodeIssuesFile(text).pipe(

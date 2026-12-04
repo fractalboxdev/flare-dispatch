@@ -30,7 +30,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # git fetches the execution's commit; ca-certificates lets it and the jobs trust the egress proxy's upstreams; curl
 # fetches the scanners below.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends git ca-certificates curl && \
+    apt-get install -y --no-install-recommends git ca-certificates curl util-linux && \
     rm -rf /var/lib/apt/lists/* && \
     git --version
 
@@ -139,13 +139,15 @@ RUN node --experimental-strip-types --no-warnings packages/catalog/scripts/build
 
 COPY --from=device-executor /usr/local/bin/mameko-device-executor /usr/local/bin/mameko-device-executor
 COPY infra/v2/fd-runner /usr/local/bin/fd-runner
+COPY infra/v2/fd-catalog-node /usr/local/bin/fd-catalog-node
 # The privilege smoke that starts the entry as a Container pool does and checks the device executor's privileges, run
 # below and as a `sandbox-image` smoke command (FD-EXEC-105).
 COPY infra/v2/privilege-smoke.sh /opt/flare-dispatch/privilege-smoke.sh
+COPY infra/v2/privilege-smoke.mjs infra/v2/privilege-job.mjs /opt/flare-dispatch/
 # The executor verifies the pinned bundle before it listens, so an address it cannot bind shows the binary runs and
 # the bundle, pin and key agree.
 RUN set -eu; \
-    chmod 0755 /usr/local/bin/fd-runner /opt/flare-dispatch/privilege-smoke.sh; \
+    chmod 0755 /usr/local/bin/fd-runner /usr/local/bin/fd-catalog-node /opt/flare-dispatch/privilege-smoke.sh; \
     fd-runner --version; \
     catalog=/opt/flare-dispatch/pool-catalog; \
     if mameko-device-executor --listen 256.0.0.0:0 --executor-id smoke --node "$(command -v node)" \
@@ -161,6 +163,6 @@ RUN set -eu; \
 # (FD-EXEC-105).
 RUN /opt/flare-dispatch/privilege-smoke.sh
 
-# The entry starts as root to trust the Containers runtime's CA (FD-EXEC-103), then drops to `node` with no privilege to
-# gain before it starts anything (FD-EXEC-104).
+# The entry trusts the runtime CA as root, then runs as node with no_new_privs and only the job-user capabilities
+# (FD-EXEC-103, FD-EXEC-104).
 ENTRYPOINT ["/usr/local/bin/fd-runner"]

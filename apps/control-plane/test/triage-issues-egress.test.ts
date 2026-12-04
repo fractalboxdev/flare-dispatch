@@ -3,9 +3,9 @@
 // classifies them under the agent grants. Every request the job sends leaves through the Container pools' outbound
 // handler, `egressOutbound`, over the grants the control plane launches `triage-issues` with, in the phase the device
 // executor holds when the request is sent.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTriageIssues, TRIAGE_LABELS } from "@fractalboxdev/flare-dispatch-agentic";
 import { installedReviewLint } from "@fractalboxdev/flare-dispatch-agentic/executor";
@@ -75,6 +75,7 @@ const issue = (number: number, title: string) => ({
  */
 const container = (dir: string, github: () => Response) => {
   const events: string[] = [];
+  const setupIssues: string[] = [];
   let phase: "setup" | "agent" = "setup";
   const upstream = async (request: Request) => {
     const url = new URL(request.url);
@@ -109,15 +110,31 @@ const container = (dir: string, github: () => Response) => {
           };
         case "job.exec": {
           const argv = m["argv"] as string[];
-          const stdout = execFileSync(argv[0]!, argv.slice(1), { cwd: dir });
+          const ran = spawnSync(argv[0]!, argv.slice(1), {
+            cwd: join(dir, String(m["cwd"] ?? "")),
+            env: {
+              PATH: process.env["PATH"],
+              GIT_CONFIG_GLOBAL: "/dev/null",
+              ...(m["env"] as Record<string, string>),
+              HOME: dir,
+              TMPDIR: dir,
+            },
+            input: typeof m["stdin"] === "string" ? Buffer.from(m["stdin"], "base64") : undefined,
+            maxBuffer: 64 * 1024 * 1024,
+          });
+          if (ran.error)
+            return { type: "socket.error", code: "ExecFailed", message: String(ran.error) };
           return {
             type: "job.exec.ok",
-            exit_code: 0,
-            stdout: stdout.toString("base64"),
-            stderr: "",
+            exit_code:
+              ran.status ?? 128 + (ran.signal === null ? 0 : constants.signals[ran.signal]),
+            stdout: (ran.stdout ?? Buffer.alloc(0)).subarray(-16 * 1024).toString("base64"),
+            stderr: (ran.stderr ?? Buffer.alloc(0)).subarray(-4 * 1024).toString("base64"),
           };
         }
         case "job.egress":
+          for (const scratch of readdirSync(dir).filter((name) => name.startsWith("fd-scratch-")))
+            setupIssues.push(readFileSync(join(dir, scratch, ISSUES_FILE), "utf8"));
           events.push(`egress:${String(m["phase"])}`);
           phase = "agent";
           return { type: "job.egress.ok" };
@@ -126,7 +143,7 @@ const container = (dir: string, github: () => Response) => {
       }
     },
   };
-  return { events, fetch, client };
+  return { events, fetch, client, setupIssues };
 };
 
 /** Runs `triage-issues`' body over the per-lease Layers the Container pool's runner builds for it. */
@@ -187,8 +204,9 @@ describe("triage-issues on a Container", () => {
       "agent POST ci.example.com/v1/model/completions 200",
       "agent POST ci.example.com/v1/model/completions 200",
     ]);
-    // The workspace file the agent phase read holds the setup read.
-    const file = JSON.parse(readFileSync(join(dir, ISSUES_FILE), "utf8")) as {
+    // The workspace scratch file holds the setup read at the phase switch and is removed when the run closes.
+    expect(c.setupIssues).toHaveLength(1);
+    const file = JSON.parse(c.setupIssues[0]!) as {
       repository: string;
       issues: { number: number }[];
     };

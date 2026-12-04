@@ -57,9 +57,9 @@ interface LeasePayload {
  * every lease. A Layer that fails ends the run with `failure` and `infra: <tag>` before the body starts; no default
  * stands in for a missing value.
  */
-export const perExecution = <R extends RunBody, A>(
+export const perExecution = <R extends RunBody, A, C>(
   run: R,
-  layer: Layer.Layer<A, LeaseLayerFailure, LeaseLayerContext>,
+  layer: Layer.Layer<A, LeaseLayerFailure, C>,
 ): R & { readonly layer: Layer.Layer<never, never, unknown> } => {
   const body = run.body as (input: unknown) => Effect.Effect<RunResult, never, A>;
   const workflow = run.workflow as unknown as {

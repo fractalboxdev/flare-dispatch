@@ -3,9 +3,6 @@
 // value the lease lacks fails the Layer, so the run ends `infra: <tag>` before its body starts. Node process code: the
 // runner child builds these Layers inside the gate image, where the Container is the job sandbox.
 import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -22,6 +19,7 @@ import {
   issuesFileReadLayer,
   prefetchIssue,
   prefetchIssues,
+  workspaceFiles,
   type ArtifactSink,
   type CloudAgenticServices,
   type ReviewLintTool,
@@ -40,6 +38,7 @@ import {
 import type { LeaseLayerContext } from "./runs.ts";
 import { nodeScanImage } from "./scan-image.ts";
 import { ScanSettings, type ScanServices } from "./security-gate.ts";
+import { jobProcess, jobRoot } from "./job-process.ts";
 
 /** The lease's `cloudLease` decoded with `schema`, or `CloudLeaseMissing` naming why it does not decode. */
 const cloudLeaseOf = <S extends Schema.Decoder<unknown>>(schema: S, input: unknown) =>
@@ -59,8 +58,8 @@ export class WorkspaceUnresolved extends Schema.TaggedError<WorkspaceUnresolved>
  * The checkout's root directory and its `HEAD`, read by one `git` command in the job sandbox, whose working directory
  * is the workspace the device executor checked the lease's source out into (MAMEKO-EXEC-010).
  */
-const workspaceCheckout = (exec: Exec["Service"]) =>
-  exec.run("workspace", { argv: ["git", "rev-parse", "--show-toplevel", "HEAD"] }).pipe(
+const workspaceCheckout = (exec: Exec["Service"], cwd = "") =>
+  exec.run("workspace", { argv: ["git", "rev-parse", "--show-toplevel", "HEAD"], cwd }).pipe(
     Effect.mapError((e) => new WorkspaceUnresolved({ detail: e._tag })),
     Effect.flatMap(({ exitCode, stdout, stderr }) => {
       const [root, head] = stdout.trim().split("\n");
@@ -75,6 +74,33 @@ const workspaceCheckout = (exec: Exec["Service"]) =>
     }),
   );
 
+// HOME and TMPDIR remain at the job root, beside the editable checkout. rename moves symlinks as entries without
+// reading their targets; the source operation itself runs without the catalogue child's capabilities.
+const CHECKOUT_DIRECTORY = `
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.cwd();
+const checkout = fs.mkdtempSync(path.join(root, 'fd-checkout-'));
+for (const name of fs.readdirSync(root)) {
+  if (name !== path.basename(checkout)) fs.renameSync(path.join(root, name), path.join(checkout, name));
+}
+process.stdout.write(path.basename(checkout));
+`;
+
+const separateCheckout = (exec: Exec["Service"]) =>
+  exec
+    .run("separate-checkout", {
+      argv: [process.execPath, "-e", CHECKOUT_DIRECTORY],
+    })
+    .pipe(
+      Effect.mapError((e) => new WorkspaceUnresolved({ detail: e._tag })),
+      Effect.flatMap((r) =>
+        r.exitCode === 0 && /^fd-checkout-[\w-]+$/.test(r.stdout)
+          ? workspaceCheckout(exec, r.stdout)
+          : Effect.fail(new WorkspaceUnresolved({ detail: "checkout directory is unavailable" })),
+      ),
+    );
+
 /**
  * An `ArtifactSink` over mameko's `Artifact`: each artifact's bytes go to a file in the workspace, which the device
  * executor reads and uploads under `artifact/<execution id>/<epoch>/<name>` outside the job sandbox
@@ -82,14 +108,15 @@ const workspaceCheckout = (exec: Exec["Service"]) =>
  */
 const workspaceArtifactSink = (artifact: Artifact["Service"], workspace: string): ArtifactSink => ({
   put: async (name, bytes) => {
+    const files = workspaceFiles(workspace);
     const file = `.fd-artifact-${randomUUID()}`;
-    await writeFile(join(workspace, file), bytes);
+    await files.write(file, bytes, { exclusive: true });
     try {
       await Effect.runPromise(
         artifact.upload(name, file).pipe(Effect.mapError((e) => new Error(`${e._tag}: ${name}`))),
       );
     } finally {
-      await rm(join(workspace, file), { force: true });
+      await files.remove(file);
     }
   },
 });
@@ -112,11 +139,11 @@ const unreachableSuppressionLedger: Layer.Layer<SuppressionLedger> = Layer.succe
   },
 );
 
-/** The scratch directory of one execution, outside the checkout, removed when the execution's Layers close. */
-const scratchDir = (prefix: string) =>
+/** One execution's workspace scratch directory, removed when its Layers close. */
+const scratchDir = (root: string, prefix: string) =>
   Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), prefix))),
-    (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+    Effect.promise(() => workspaceFiles(root).temporary(prefix)),
+    (dir) => Effect.promise(() => workspaceFiles(root).remove(dir)),
   );
 
 /** The run whose issue read happens in the setup phase, and the workspace file it reads in the agent phase. */
@@ -150,8 +177,8 @@ export const SETUP_ISSUE_READER = "issue-pr";
 export const ISSUE_FILE = "issue.json";
 
 /**
- * `issue-pr`'s issue read before the setup phase ends: the issue, fetched under the setup grants to a file outside the
- * checkout, and the `IssueRead` over that file its agent phase uses, so the edit loop beside an untrusted author's text
+ * `issue-pr`'s setup-phase issue read: the issue file lives in workspace scratch beside the editable checkout,
+ * and the agent phase uses `IssueRead` over that file, so the edit loop beside an untrusted author's text
  * reaches no GitHub host (FD-AGT-131). Any other run reads nothing here.
  */
 const setupIssueRead = (
@@ -200,19 +227,21 @@ export const containerAgenticLayers = (
       const config = yield* cloudLeaseOf(AgentLease, lease.input);
       yield* (yield* Workspace).checkout();
       const exec = yield* Exec;
-      const checkout = yield* workspaceCheckout(exec);
-      const issuesRead = yield* setupIssuesRead(
-        lease.run,
-        lease.input,
-        checkout.root,
-        options.fetch,
-      );
-      const scratch = yield* scratchDir("fd-scratch-");
+      const root = yield* jobRoot(exec);
+      const process = jobProcess(exec, root);
+      const checkout = yield* separateCheckout(exec);
+      yield* Effect.tryPromise({
+        try: () => workspaceFiles(root).checkDirectory(checkout.root),
+        catch: () => new WorkspaceUnresolved({ detail: "checkout leaves the job workspace" }),
+      });
+      const scratch = yield* scratchDir(root, "fd-scratch-");
+      const issuesRead = yield* setupIssuesRead(lease.run, lease.input, scratch, options.fetch);
       const issueRead = yield* setupIssueRead(lease.run, lease.input, scratch, options.fetch);
       yield* exec.endSetup();
       const artifact = yield* Artifact;
-      const stagingDir = yield* scratchDir("fd-staging-");
+      const stagingDir = yield* scratchDir(root, "fd-staging-");
       return cloudAgenticLayers({
+        process,
         executionId: lease.executionId,
         checkout: checkout.root,
         baseCommit: checkout.head,
@@ -222,7 +251,7 @@ export const containerAgenticLayers = (
         modelGatewayUrl: config.modelGatewayUrl,
         controlPlaneUrl: config.controlPlaneUrl,
         fetch: options.fetch,
-        artifacts: workspaceArtifactSink(artifact, checkout.root),
+        artifacts: workspaceArtifactSink(artifact, root),
         env: options.env,
         credentials: [],
         suppressionLedger: unreachableSuppressionLedger,
@@ -287,21 +316,22 @@ const presignedAdvisorySnapshots = (
         try: async () => {
           const response = await fetch(leased.url);
           if (!response.ok || response.body === null) throw new Error(`status ${response.status}`);
+          const files = workspaceFiles(advisoryDir);
           const dir = join(advisoryDir, "osv-scanner", ecosystem);
-          await mkdir(dir, { recursive: true });
+          await files.directory(dir);
           const file = join(dir, "all.zip");
           const hash = sha256Stream();
+          const handle = await files.create(file, 0o444);
           await pipeline(
             Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]),
             hash.pass,
-            createWriteStream(file, { flags: "wx" }),
+            handle.createWriteStream(),
           );
           const digest = hash.digest();
           if (digest !== leased.digest) {
-            await rm(file, { force: true });
+            await files.remove(file);
             throw new Error(`archive SHA-256 ${digest} differs from ${leased.digest}`);
           }
-          await chmod(file, 0o444);
           return { ecosystem, digest: leased.digest, lastModified: leased.lastModified };
         },
         catch: (e) => new AdvisorySnapshotUnreadable({ ecosystem, detail: String(e) }),
@@ -322,7 +352,10 @@ export const containerScanLayers = (
     Effect.gen(function* () {
       const lease = yield* ExecutionLease;
       const config = yield* cloudLeaseOf(ScanLease, lease.input);
-      const advisoryDir = yield* scratchDir("fd-advisories-");
+      const exec = yield* Exec;
+      const root = yield* jobRoot(exec);
+      const process = jobProcess(exec, root);
+      const advisoryDir = yield* scratchDir(root, ".fd-advisories-");
       return Layer.mergeAll(
         containerGateExec,
         Layer.succeed(ScanSettings, {
@@ -332,7 +365,7 @@ export const containerScanLayers = (
         }),
         presignedScanBundleStore(config, fetch),
         presignedAdvisorySnapshots(config, advisoryDir, fetch),
-        nodeScanImage(),
+        nodeScanImage({ process, cwd: root }),
       );
     }),
   );
