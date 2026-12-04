@@ -79,7 +79,7 @@ const recordsLayer = (
     /** The run the executions row records; null for no row, `fail` for a failed read. */
     run?: string | null | "fail";
     /** The issue the execution's inputs name; null for none. */
-    issue?: number | null;
+    issue?: number | null | "fail";
   } = {},
 ) =>
   Layer.succeed(WritebackRecords, {
@@ -96,7 +96,10 @@ const recordsLayer = (
           ),
     modelCalls: () => Effect.succeed(opts.modelCalls ?? false),
     issuedCredentials: () => Effect.succeed([]),
-    issueOf: () => Effect.succeed(opts.issue === undefined ? null : opts.issue),
+    issueOf: () =>
+      opts.issue === "fail"
+        ? Effect.fail(new StagedWriteReadFailed({ source: "intake", detail: "down" }))
+        : Effect.succeed(opts.issue === undefined ? null : opts.issue),
     runOf: () =>
       opts.run === "fail"
         ? Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "down" }))
@@ -216,6 +219,34 @@ describe("pr.propose", () => {
         expect((await applyIssue(repoWith(association), fix("flare-dispatch/issue-7")))._tag).toBe(
           "applied",
         );
+    });
+
+    it("[FD-AGT-139] leaves the row retryable, with no write, when the issue or author read fails, and refused on a 4xx", async () => {
+      for (const status of [0, 429, 500, 503]) {
+        const repo = repoWith("MEMBER");
+        repo.failNext = { call: "issueAuthorAssociation", status };
+        expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toMatchObject({
+          _tag: "retryable",
+        });
+        expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+      }
+      const gone = repoWith("MEMBER");
+      gone.failNext = { call: "issueAuthorAssociation", status: 404 };
+      expect(await applyIssue(gone, fix("flare-dispatch/issue-7"))).toMatchObject({
+        _tag: "refused",
+      });
+      expect(gone.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+      // The recorded input that cannot be read leaves the row retryable too.
+      const unread = repoWith("MEMBER");
+      const answer = await Effect.runPromise(
+        applyPrPropose(issuePr)(issueRow(fix("flare-dispatch/issue-7"))).pipe(
+          Effect.provide(
+            Layer.merge(fakeGitLayer(unread), recordsLayer({ run: "issue-pr", issue: "fail" })),
+          ),
+        ),
+      );
+      expect(answer).toMatchObject({ _tag: "retryable" });
+      expect(unread.calls.filter((c) => WRITES.includes(c))).toEqual([]);
     });
 
     it("[FD-AGT-139] refuses a branch other than the one of the issue the inputs name, and an execution whose inputs name none", async () => {

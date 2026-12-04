@@ -260,8 +260,11 @@ export const fakeReadLayer = (state: FakeReads) => {
     requiredChecks: (repo, branch) => read("requiredChecks", repo, (r) => r.required[branch] ?? []),
     refProtected: (repo, ref) => read("refProtected", repo, (r) => r.protectedRefs.includes(ref)),
     permission: (repo, login) => read("permission", repo, (r) => r.permissions[login] ?? "none"),
-    labelledIssues: (repo, label) =>
-      read("labelledIssues", repo, (r) => r.issues.filter((i) => i.labels.includes(label))),
+    labelledIssues: (repo, label, page) =>
+      read("labelledIssues", repo, (r) => {
+        const all = r.issues.filter((i) => i.labels.includes(label));
+        return { issues: all.slice((page - 1) * 100, page * 100), last: all.length <= page * 100 };
+      }),
     labeledEvents: (repo, issue) =>
       read("labeledEvents", repo, (r) => r.labeledEvents[issue] ?? []),
     pullsFromBranch: (repo, branch) =>

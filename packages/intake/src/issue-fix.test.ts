@@ -348,6 +348,29 @@ describe("issue fixes", () => {
     expect(reads).toHaveLength(70);
   });
 
+  it("[FD-AGT-134] leaves issues that concluded and have not changed out of the window, so they never starve a later one", async () => {
+    // 120 labelled issues whose runs concluded, then one that was never run.
+    const served = Array.from({ length: 120 }, (_, i) => i + 1);
+    const h = await setup({
+      issues: [...served.map((n) => issue(n, "MEMBER", [FIX_PENDING_LABEL], BEFORE)), issue(500)],
+      labeledEvents: { 500: [labeled(FIX_PENDING_LABEL, "app[bot]", BEFORE)] },
+    });
+    h.db.sqlite.exec(
+      `insert into mameko_executions (id, scope_id, run, class, status, enqueued_at)
+         select 'e' || value, 'acme/app', 'issue-pr', 'batch', 'success', 1
+         from json_each('${JSON.stringify(served)}')`,
+    );
+    for (const n of served)
+      h.db.sqlite.exec(
+        `insert into intake_records (execution_id, trigger, run, repo, sha, ref, inputs_json, class, labels_json,
+           attempt, family_root, created_at)
+         values ('e${n}', 'cron', 'issue-pr', 'acme/app', '${BASE}', 'refs/heads/main', '{"issue":${n}}', 'batch', '[]',
+           1, 'e${n}', ${AT})`,
+      );
+    expect(await admitted(h)).toHaveLength(1);
+    expect(inputsOf(h).at(-1)?.inputs["issue"]).toBe(500);
+  });
+
   it("[FD-AGT-137] admits one execution per repository: of two labelled issues one starts, and the other waits for it to conclude", async () => {
     const h = await setup({
       issues: [issue(7), issue(8)],

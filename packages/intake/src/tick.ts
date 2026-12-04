@@ -7,7 +7,9 @@
 import {
   GithubRead,
   InstallationQuota,
+  LABELLED_ISSUE_PAGE_SIZE,
   LABELLED_ISSUE_PAGES,
+  type IssueSummary,
   type PullSummary,
 } from "@fractalboxdev/flare-dispatch-github";
 import { IssuePrParams } from "@fractalboxdev/flare-dispatch-agentic";
@@ -23,6 +25,7 @@ import {
   ISSUE_LABEL_TRIGGER,
 } from "./issue-fix.ts";
 import type { WebhookEvent, WebhookFields } from "./event.ts";
+import { IntakeStore } from "./store.ts";
 import { submission } from "./submit.ts";
 import {
   entriesFor,
@@ -204,7 +207,7 @@ const sweep = (unit: TickUnit & { readonly _tag: "sweep" }) =>
       const repo = repos[i]!;
       // A unit that continues another resumes at the pull request its predecessor stopped before.
       const from = i === unit.repoIndex ? (unit.pullIndex ?? 0) : 0;
-      const listed = spent.spend(LABELLED_ISSUE_PAGES, 0);
+      const listed = spent.spend(1, 0);
       if (listed !== null)
         return stop(listed, { repoIndex: i, pullIndex: from, pullsSeen, submitted: made(i, from) });
       const pulls = (yield* github.openPulls(repo))
@@ -395,9 +398,26 @@ const issueFixes = (unit: TickUnit & { readonly _tag: "issues" }) =>
       if (first === undefined) continue;
       const params = Schema.decodeUnknownOption(IssuePrParams)(first.entry.params ?? {});
       if (Option.isNone(params)) continue;
-      const listed = spent.spend(LABELLED_ISSUE_PAGES, 0);
-      if (listed !== null) return stop(listed, i, from);
-      const issues = yield* github.labelledIssues(repo, FIX_PENDING_LABEL);
+      const counted = spent.spend(0, 1);
+      if (counted !== null) return stop(counted, i, from);
+      const starts = yield* (yield* IntakeStore).issueStarts(repo, ISSUE_FIX_RUN);
+      // One fix at a time per repository: nothing is admitted while one has not concluded (FD-AGT-137).
+      if ([...starts.values()].some((s) => s.live)) continue;
+      // Read the labelled issues oldest first, leaving out those whose latest execution concluded and that have not
+      // changed since it started, so they never fill the window (FD-AGT-134).
+      const issues: IssueSummary[] = [];
+      for (let page = 1; page <= LABELLED_ISSUE_PAGES; page++) {
+        const listed = spent.spend(1, 0);
+        if (listed !== null) return stop(listed, i, from);
+        const read = yield* github.labelledIssues(repo, FIX_PENDING_LABEL, page);
+        issues.push(
+          ...read.issues.filter((c) => {
+            const earlier = starts.get(c.number);
+            return earlier === undefined || Date.parse(c.updatedAt) > earlier.started;
+          }),
+        );
+        if (read.last || issues.length >= LABELLED_ISSUE_PAGE_SIZE) break;
+      }
       for (const [k, issue] of [...issues.entries()].slice(from)) {
         const bound = spent.spend(ISSUE_FIX_READS, ISSUE_D1_QUERIES);
         if (bound !== null) return stop(bound, i, k);

@@ -7,7 +7,6 @@ import {
   GithubRead,
   githubReadLayer,
   ISSUE_EVENT_PAGES,
-  LABELLED_ISSUE_PAGES,
   type GithubReadError,
 } from "./read.ts";
 
@@ -84,7 +83,7 @@ describe("issue reads", () => {
     expect(shape._tag).toBe("Failure");
   });
 
-  it("[FD-AGT-134] lists the labelled issues oldest first across pages, leaving out pull requests, to the page cap", async () => {
+  it("[FD-AGT-134] reads one page of the labelled issues oldest first, leaving out pull requests, and reports the last page", async () => {
     const urls: string[] = [];
     const issue = (number: number, extra: object = {}) => ({
       number,
@@ -98,29 +97,29 @@ describe("issue reads", () => {
     const layer = reader(
       (url) =>
         json(
-          Array.from({ length: 100 }, (_, i) =>
-            issue(
-              Number(url.searchParams.get("page")) * 1000 + i,
-              i === 0 ? { pull_request: {} } : {},
-            ),
-          ),
+          url.searchParams.get("page") === "2"
+            ? [issue(200)]
+            : Array.from({ length: 100 }, (_, i) => issue(i, i === 0 ? { pull_request: {} } : {})),
         ),
       urls,
     );
-    const read = await run((g) => g.labelledIssues(REPO, "triage:fix-pending"), layer);
-    expect(read._tag).toBe("Success");
-    if (read._tag !== "Success") return;
-    expect(urls).toHaveLength(LABELLED_ISSUE_PAGES);
-    expect(urls.every((u) => u.includes("direction=asc"))).toBe(true);
-    expect(read.success).toHaveLength(LABELLED_ISSUE_PAGES * 99);
-    expect(read.success[0]).toEqual({
-      number: 1001,
+    const first = await run((g) => g.labelledIssues(REPO, "triage:fix-pending", 1), layer);
+    expect(first._tag).toBe("Success");
+    if (first._tag !== "Success") return;
+    expect(first.success.last).toBe(false);
+    expect(first.success.issues).toHaveLength(99);
+    expect(first.success.issues[0]).toEqual({
+      number: 1,
       authorAssociation: "MEMBER",
       updatedAt: "2026-11-04T10:00:00Z",
       title: "t",
       body: "",
       labels: ["triage:fix-pending"],
     });
+    const second = await run((g) => g.labelledIssues(REPO, "triage:fix-pending", 2), layer);
+    expect(second).toMatchObject({ _tag: "Success", success: { last: true } });
+    expect(urls.every((u) => u.includes("direction=asc"))).toBe(true);
+    expect(urls.map((u) => new URL(`http://x${u}`).searchParams.get("page"))).toEqual(["1", "2"]);
   });
 
   it("[FD-AGT-135] counts write, maintain and admin as write access, and read, which GitHub reports for the triage role, as none", () => {

@@ -98,6 +98,7 @@ export {
   GithubUncredentialed,
   GithubUnexpected,
   ISSUE_EVENT_PAGES,
+  LABELLED_ISSUE_PAGE_SIZE,
   LABELLED_ISSUE_PAGES,
   IssueSummary,
   LabeledEvent,
