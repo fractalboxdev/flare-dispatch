@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer as createHttpsServer } from "node:https";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -17,6 +18,8 @@ import {
   editLoopArgs,
   editLoopEnv,
   exitCodeOf,
+  extraCaOf,
+  TRUSTED_CA,
   permittedCommands,
 } from "./edit-loop.ts";
 
@@ -144,13 +147,72 @@ describe("the edit loop's environment", () => {
   });
 });
 
+describe("the CA certificate", () => {
+  it("[FD-AGT-128] passes the named CA file, else the runtime's where it exists, and none otherwise", () => {
+    expect(extraCaOf({ NODE_EXTRA_CA_CERTS: "/ca.pem" }, () => false)).toBe("/ca.pem");
+    expect(extraCaOf({}, (p) => p === TRUSTED_CA)).toBe(TRUSTED_CA);
+    expect(extraCaOf({ NODE_EXTRA_CA_CERTS: "" }, (p) => p === TRUSTED_CA)).toBe(TRUSTED_CA);
+    expect(extraCaOf({}, () => false)).toBeUndefined();
+    expect(
+      editLoopEnv({}, { baseUrl: "https://x/v1/model", configDir: "/c", extraCa: "/ca.pem" })[
+        "NODE_EXTRA_CA_CERTS"
+      ],
+    ).toBe("/ca.pem");
+    expect(
+      editLoopEnv({ NODE_EXTRA_CA_CERTS: "/ambient" }, { baseUrl: "https://x", configDir: "/c" })[
+        "NODE_EXTRA_CA_CERTS"
+      ],
+    ).toBeUndefined();
+  });
+});
+
 describe("the edit loop's result", () => {
-  it("[FD-AGT-125] exits 0 for a success result, 127 for an error result or a loop that did not start, and Claude Code's own code otherwise, never 126 or 127", () => {
-    const ok = JSON.stringify({ is_error: false, result: "done" });
-    expect(exitCodeOf({ started: true, exitCode: 0, stdout: ok })).toBe(0);
-    expect(exitCodeOf({ started: true, exitCode: 0, stdout: '{"is_error":true}' })).toBe(127);
-    expect(exitCodeOf({ started: true, exitCode: 1, stdout: '{"is_error":true}' })).toBe(127);
+  const result = (over: object, exitCode: number | null = 0) => ({
+    started: true,
+    exitCode,
+    stdout: JSON.stringify({ is_error: false, ...over }),
+  });
+
+  it("[FD-AGT-125] exits 0 for a success result and 127 for a loop that did not start", () => {
+    expect(exitCodeOf(result({ result: "done" }))).toBe(0);
     expect(exitCodeOf({ started: false, exitCode: null, stdout: "" })).toBe(127);
+  });
+
+  it("[FD-AGT-125] exits 127 for an authentication or TLS failure and 1 for any other error result", () => {
+    for (const failure of [
+      { api_error_status: 401, result: "x" },
+      { api_error_status: 403, result: "x" },
+      { api_error_status: null, result: "Not logged in · Please run /login" },
+      {
+        api_error_status: null,
+        result:
+          "API Error: Unable to connect to API: SSL certificate verification failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE).",
+      },
+    ])
+      expect(exitCodeOf(result({ is_error: true, ...failure }, 1)), JSON.stringify(failure)).toBe(
+        127,
+      );
+    for (const failure of [
+      {
+        api_error_status: 402,
+        result: "API Error: allowance_exhausted: the execution's model allowance is spent",
+      },
+      {
+        api_error_status: 400,
+        result: "API Error: model_request_invalid: the field x is not accepted",
+      },
+      {
+        api_error_status: 413,
+        result: "API Error: payload_too_large: the model route reads at most 4194304 bytes",
+      },
+      { api_error_status: 429, result: "rate limited" },
+    ])
+      expect(exitCodeOf(result({ is_error: true, ...failure }, 1)), JSON.stringify(failure)).toBe(
+        1,
+      );
+  });
+
+  it("[FD-AGT-125] otherwise exits with Claude Code's own code, never 126 or 127", () => {
     expect(exitCodeOf({ started: true, exitCode: 2, stdout: "not json" })).toBe(2);
     expect(exitCodeOf({ started: true, exitCode: 127, stdout: "" })).toBe(1);
     expect(exitCodeOf({ started: true, exitCode: 126, stdout: "" })).toBe(1);
@@ -384,5 +446,101 @@ describe("the fd-edit-loop entry", () => {
     const unavailable = await run(sandboxEnv(base));
     expect(unavailable).toEqual({ started: true, exitCode: 127 });
     expect(editLoopUnavailable(unavailable)).toBe(true);
+  }, 60_000);
+
+  it("[FD-AGT-128] reaches an HTTPS model route whose certificate a private CA signed only through the CA file, and reports a TLS failure as unavailable without it", async () => {
+    const root = await scratch();
+    const ssl = (...args: string[]) =>
+      execFileSync("openssl", args, { cwd: root, stdio: "ignore" });
+    ssl(
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      "ca.key",
+      "-out",
+      "ca.pem",
+      "-days",
+      "2",
+      "-subj",
+      "/CN=fd-test-ca",
+    );
+    ssl(
+      "req",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      "s.key",
+      "-out",
+      "s.csr",
+      "-subj",
+      "/CN=127.0.0.1",
+    );
+    await writeFile(join(root, "ext"), "subjectAltName=IP:127.0.0.1\n");
+    ssl(
+      "x509",
+      "-req",
+      "-in",
+      "s.csr",
+      "-CA",
+      "ca.pem",
+      "-CAkey",
+      "ca.key",
+      "-CAcreateserial",
+      "-out",
+      "s.pem",
+      "-days",
+      "2",
+      "-extfile",
+      "ext",
+    );
+    const calls: string[] = [];
+    const server = createHttpsServer(
+      { key: await readFile(join(root, "s.key")), cert: await readFile(join(root, "s.pem")) },
+      (req, res) => {
+        req.resume();
+        req.on("end", () => {
+          calls.push(req.url ?? "");
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          const events = [
+            {
+              type: "message_start",
+              message: {
+                id: "m",
+                type: "message",
+                role: "assistant",
+                model: EDIT_LOOP_MODEL,
+                content: [],
+                usage: { input_tokens: 1, output_tokens: 1 },
+              },
+            },
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+            { type: "content_block_stop", index: 0 },
+            {
+              type: "message_delta",
+              delta: { stop_reason: "end_turn" },
+              usage: { output_tokens: 1 },
+            },
+            { type: "message_stop" },
+          ];
+          for (const e of events) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+          res.end();
+        });
+      },
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const url = `https://127.0.0.1:${(server.address() as AddressInfo).port}/v1/model/completions`;
+    const base = { PATH: process.env["PATH"] ?? "", TMPDIR: root, FD_MODEL_GATEWAY_URL: url };
+    expect((await runLoop(root, base, "x")).code).toBe(127);
+    expect(calls).toEqual([]);
+    expect(
+      (await runLoop(root, { ...base, NODE_EXTRA_CA_CERTS: join(root, "ca.pem") }, "x")).code,
+    ).toBe(0);
+    expect(calls.length).toBe(1);
   }, 60_000);
 });

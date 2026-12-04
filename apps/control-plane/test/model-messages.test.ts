@@ -174,6 +174,7 @@ const send = (
     method?: string;
     headers?: Record<string, string>;
     fetch?: typeof globalThis.fetch;
+    waitUntil?: (work: Promise<unknown>) => void;
   } = {},
 ) =>
   modelGatewayFetch(
@@ -191,6 +192,7 @@ const send = (
     env,
     NOW,
     options.fetch,
+    options.waitUntil,
   ) as Promise<Response>;
 
 const error = async (response: Response) =>
@@ -366,7 +368,7 @@ describe("the Messages route", () => {
     expect(await spend()).toEqual([{ max: reservedDuringCall[0]!.max, settled: 250 }]);
   });
 
-  it("[FD-MDL-080] settles at the call maximum where the answer reports no usage or the upstream fails, and refuses an exhausted allowance with 402", async () => {
+  it("[FD-MDL-080] settles at the call maximum where the answer reports no usage, at 0 where the upstream fails before any byte, and refuses an exhausted allowance with 402", async () => {
     const quiet = await plane();
     const none = aws(() => Response.json({ content: [] }));
     expect((await send(quiet.env, await token(), { fetch: none.fetch })).status).toBe(200);
@@ -379,7 +381,8 @@ describe("the Messages route", () => {
     expect(response.status).toBe(429);
     expect((await error(response)).error.type).toBe("rate_limit_error");
     const [failed] = await throttled.spend();
-    expect(failed!.settled).toBe(failed!.max);
+    // Nothing was generated, so the reservation is released.
+    expect(failed!.settled).toBe(0);
 
     const spent = await plane();
     // 0.5 USD is the allowance: a call whose maximum alone exceeds it reserves nothing.
@@ -470,6 +473,59 @@ describe("the Messages route", () => {
       fetch: fake.fetch,
     });
     expect(await response.text()).toContain("event: error");
+    const [row] = await spend();
+    expect(row!.settled).toBe(row!.max);
+  });
+
+  it("[FD-MDL-082] stops reading a body with no declared length at the size cap", async () => {
+    const { env } = await plane();
+    const fake = aws();
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(32));
+      },
+    });
+    const response = await modelGatewayFetch(
+      new Request(`${ORIGIN}${MODEL_MESSAGES_PATH}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${await token()}` },
+        body: endless,
+        duplex: "half",
+      } as RequestInit),
+      env,
+      NOW,
+      fake.fetch,
+    );
+    expect(response!.status).toBe(413);
+    expect(pulled).toBeLessThan(12);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("[FD-MDL-081] registers the settlement of a streamed call with waitUntil, so a disconnect leaves no reservation open", async () => {
+    const { env, spend } = await plane();
+    const pending: Promise<unknown>[] = [];
+    const fake = aws(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(chunk(ANSWER[0]!));
+            },
+          }),
+        ),
+    );
+    const response = await send(env, await token(), {
+      body: { ...BODY, stream: true },
+      fetch: fake.fetch,
+      waitUntil: (work) => void pending.push(work),
+    });
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
     const [row] = await spend();
     expect(row!.settled).toBe(row!.max);
   });

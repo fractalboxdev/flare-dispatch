@@ -504,9 +504,12 @@ export const relayMessagesStream = (
   const end = async (complete: boolean) => {
     if (ended) return;
     ended = true;
+    // A settlement that fails is logged: it must not turn a complete answer into an error event.
     await onEnd({
       usage: reported ? { inputTokens: input, outputTokens: output } : null,
       complete,
+    }).catch((cause: unknown) => {
+      console.warn("model call settlement failed", { detail: String(cause).slice(0, 300) });
     });
   };
   return new ReadableStream<Uint8Array>({
@@ -533,9 +536,12 @@ export const relayMessagesStream = (
           for (const frame of taken.frames) {
             if (frame.headers[":message-type"] === "exception") {
               const type = EXCEPTION_TYPES[frame.headers[":exception-type"] ?? ""] ?? "api_error";
+              // The stream ends with this one error event, whether or not the upstream closes cleanly after it.
               controller.enqueue(errorEvent(type, "the model stream failed"));
-              queued = true;
-              continue;
+              await end(false);
+              controller.close();
+              await reader.cancel().catch(() => undefined);
+              return;
             }
             const chunk = chunkEvent(frame.payload);
             if (chunk === undefined) continue;

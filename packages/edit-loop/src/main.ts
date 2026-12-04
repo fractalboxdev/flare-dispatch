@@ -2,6 +2,7 @@
 // checkout as its working directory and the prompt on stdin; its exit code is the result. `--version` prints the pinned
 // Claude Code's version, which the image build checks.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,6 +14,7 @@ import {
   editLoopEnv,
   EXIT_UNAVAILABLE,
   exitCodeOf,
+  extraCaOf,
   GATEWAY_ENV,
   permittedCommands,
 } from "./edit-loop.ts";
@@ -86,7 +88,11 @@ const main = async (): Promise<number> => {
   const configDir = await mkdtemp(join(tmpdir(), "fd-edit-loop-"));
   try {
     const result = await run(claude.executable, editLoopArgs(commands), {
-      env: editLoopEnv(process.env, { baseUrl, configDir }),
+      env: editLoopEnv(process.env, {
+        baseUrl,
+        configDir,
+        extraCa: extraCaOf(process.env, existsSync),
+      }),
       stdin: prompt,
     });
     return exitCodeOf(result);

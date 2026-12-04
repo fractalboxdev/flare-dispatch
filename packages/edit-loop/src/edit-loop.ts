@@ -97,6 +97,22 @@ export const editLoopArgs = (commands: readonly string[]): readonly string[] => 
   "json",
 ];
 
+/** Where the image's entry places the CA certificate the Containers runtime mounts for HTTPS interception (FD-EXEC-103). */
+export const TRUSTED_CA = "/usr/local/share/ca-certificates/cloudflare-containers-ca.crt";
+
+/**
+ * The CA certificate file Claude Code trusts beside its own roots: the one the loop's environment names, else the
+ * runtime's, where that file exists. It is a public certificate, so passing its path leaks no credential.
+ */
+export const extraCaOf = (
+  base: NodeJS.ProcessEnv,
+  exists: (path: string) => boolean,
+): string | undefined => {
+  const named = base["NODE_EXTRA_CA_CERTS"];
+  if (named !== undefined && named !== "") return named;
+  return exists(TRUSTED_CA) ? TRUSTED_CA : undefined;
+};
+
 /** The variables of the loop's own environment that Claude Code may read. */
 const PASSED_ENV = ["PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "USER"] as const;
 
@@ -107,12 +123,13 @@ const PASSED_ENV = ["PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "USER"] as
  */
 export const editLoopEnv = (
   base: NodeJS.ProcessEnv,
-  options: { readonly baseUrl: string; readonly configDir: string },
+  options: { readonly baseUrl: string; readonly configDir: string; readonly extraCa?: string },
 ): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {};
   for (const key of PASSED_ENV) if (base[key] !== undefined) env[key] = base[key];
   return {
     ...env,
+    ...(options.extraCa === undefined ? {} : { NODE_EXTRA_CA_CERTS: options.extraCa }),
     HOME: options.configDir,
     CLAUDE_CONFIG_DIR: options.configDir,
     ANTHROPIC_BASE_URL: options.baseUrl,
@@ -133,10 +150,15 @@ export const editLoopEnv = (
   };
 };
 
+/** The words of a Claude Code error result that mean the loop cannot work here: its credential or its TLS trust fails. */
+const UNAVAILABLE_RESULT =
+  /certificate|UNABLE_TO_VERIFY|SELF_SIGNED|TLS|SSL|Unable to connect to API|not logged in|\/login|invalid api key|authentication|unauthori[sz]ed/i;
+
 /**
- * The loop's exit code from Claude Code's result: 0 for a success result; 127, unavailable, where the JSON result
- * marks an error, as a rejected or missing credential does, or where the process did not start; Claude Code's own
- * code otherwise, never 126 or 127, which a recipe reads as unavailable.
+ * The loop's exit code from Claude Code's result: 0 for a success result; 127, unavailable, where the process did not
+ * start or its JSON result marks an authentication or TLS failure; 1 for any other error result, such as a refused
+ * request or an exhausted allowance, which the recipe's check judges; and Claude Code's own code otherwise, never 126 or
+ * 127, which a recipe reads as unavailable.
  */
 export const exitCodeOf = (result: {
   readonly started: boolean;
@@ -145,8 +167,19 @@ export const exitCodeOf = (result: {
 }): number => {
   if (!result.started) return EXIT_UNAVAILABLE;
   try {
-    if ((JSON.parse(result.stdout) as { is_error?: unknown } | null)?.is_error === true)
-      return EXIT_UNAVAILABLE;
+    const parsed = JSON.parse(result.stdout) as {
+      is_error?: unknown;
+      api_error_status?: unknown;
+      result?: unknown;
+    } | null;
+    if (parsed?.is_error === true) {
+      const status = parsed.api_error_status;
+      return status === 401 ||
+        status === 403 ||
+        (typeof parsed.result === "string" && UNAVAILABLE_RESULT.test(parsed.result))
+        ? EXIT_UNAVAILABLE
+        : 1;
+    }
   } catch {
     // A result that is not JSON leaves the verdict to the exit code.
   }

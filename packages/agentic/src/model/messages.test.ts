@@ -358,8 +358,18 @@ describe("the Messages stream relay", () => {
     );
     const { text, outcomes } = await relay([chunk(ANSWER[0]!), exception]);
     expect(text).toContain('"type":"rate_limit_error"');
+    expect(text.match(/event: error/g)).toHaveLength(1);
     expect(text).not.toContain("slow down");
     expect(outcomes[0]?.complete).toBe(false);
+  });
+
+  it("[FD-MDL-081] logs a settlement that throws after message_stop and relays the complete answer with no error event", async () => {
+    const stream = relayMessagesStream(streamOf(ANSWER.map(chunk)), () =>
+      Promise.reject(new Error("d1 unavailable")),
+    );
+    const text = await new Response(stream).text();
+    expect(text).toContain("event: message_stop");
+    expect(text).not.toContain("event: error");
   });
 
   it("[FD-MDL-081] ends an unreadable frame with an error event instead of relaying it", async () => {

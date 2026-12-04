@@ -386,16 +386,35 @@ const authorizeLease = async (
   return { executionId, epoch, execution } as const;
 };
 
-/** The request's text, or the refusal where it exceeds the route's size cap. */
+/**
+ * The request's text, or the refusal where it exceeds the route's size cap. The read stops at the first byte past the
+ * cap, so a body with no declared length never fills the isolate's memory.
+ */
 const readCapped = async (request: Request, refuse: Refuse) => {
   const tooLarge = () =>
     refuse("payload_too_large", `the model route reads at most ${MODEL_REQUEST_MAX_BYTES} bytes`);
   if (Number(request.headers.get("content-length") ?? "0") > MODEL_REQUEST_MAX_BYTES)
     return { refusal: tooLarge() } as const;
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MODEL_REQUEST_MAX_BYTES)
-    return { refusal: tooLarge() } as const;
-  return { text } as const;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = request.body?.getReader();
+  for (;;) {
+    const read = reader === undefined ? { done: true as const } : await reader.read();
+    if (read.done) break;
+    size += read.value.length;
+    if (size > MODEL_REQUEST_MAX_BYTES) {
+      await reader?.cancel().catch(() => undefined);
+      return { refusal: tooLarge() } as const;
+    }
+    chunks.push(read.value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return { text: new TextDecoder().decode(bytes) } as const;
 };
 
 /**
@@ -408,10 +427,11 @@ export const modelGatewayFetch = async (
   env: ModelGatewayEnv,
   now: number = Date.now(),
   fetch: typeof globalThis.fetch = globalThis.fetch,
+  waitUntil: (work: Promise<unknown>) => void = () => undefined,
 ): Promise<Response | null> => {
   const { pathname } = new URL(request.url);
   if (!pathname.startsWith(MODEL_GATEWAY_PATH)) return null;
-  if (pathname === MODEL_MESSAGES_PATH) return messagesFetch(request, env, now, fetch);
+  if (pathname === MODEL_MESSAGES_PATH) return messagesFetch(request, env, now, fetch, waitUntil);
   if (pathname !== MODEL_COMPLETIONS_PATH) return refuse("not_found", "no such route");
   if (request.method !== "POST") return refuse("method_not_allowed", "the model route takes POST");
   const lease = await authorizeLease(request, env, now, refuse);
@@ -540,6 +560,7 @@ const messagesFetch = async (
   env: ModelGatewayEnv,
   now: number,
   fetch: typeof globalThis.fetch,
+  waitUntil: (work: Promise<unknown>) => void,
 ): Promise<Response> => {
   const refuse = refuseMessages;
   if (request.method !== "POST") return refuse("method_not_allowed", "the model route takes POST");
@@ -587,9 +608,16 @@ const messagesFetch = async (
   );
   if (reserved === "exhausted")
     return refuse("allowance_exhausted", "the execution's model allowance is spent");
-  const settle = async (usage: MessagesUsage | null, complete: boolean) => {
-    const costMicroUsd =
-      usage === null || !complete ? maxMicroUsd : messagesCost(hosted, usage, fallback);
+  const settle = async (
+    usage: MessagesUsage | null,
+    complete: boolean,
+    failedBeforeAnyByte = false,
+  ) => {
+    const costMicroUsd = failedBeforeAnyByte
+      ? 0
+      : usage === null || !complete
+        ? maxMicroUsd
+        : messagesCost(hosted, usage, fallback);
     await Effect.runPromise(allowance.settle({ callId, microUsd: costMicroUsd }));
     await Effect.runPromise(
       Effect.logInfo("model call", {
@@ -603,7 +631,7 @@ const messagesFetch = async (
         outputTokens: usage?.outputTokens ?? null,
         costMicroUsd,
         cacheHit: null,
-        result: complete ? "ok" : "incomplete",
+        result: failedBeforeAnyByte ? "failed" : complete ? "ok" : "incomplete",
         callSite: "messages",
       }),
     );
@@ -623,13 +651,19 @@ const messagesFetch = async (
     ),
   );
   if ("failed" in upstream) {
-    await settle(null, false);
+    // The upstream refused or failed the request before any response byte: nothing was generated, so nothing is charged.
+    await settle(null, false, true);
     return failedCall(upstream.failed, refuse);
   }
   const { response } = upstream;
   if (check.stream && response.body !== null)
     return new Response(
-      relayMessagesStream(response.body, ({ usage, complete }) => settle(usage, complete)),
+      relayMessagesStream(response.body, ({ usage, complete }) => {
+        // The settlement outlives a client that disconnects: the platform keeps the work running after the response ends.
+        const settled = settle(usage, complete);
+        waitUntil(settled);
+        return settled;
+      }),
       { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } },
     );
   const text = await response.text().catch(() => "");
