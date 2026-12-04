@@ -1,3 +1,4 @@
+import { ModelCallFailed } from "@fractalboxdev/mameko-gateway";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -436,6 +437,34 @@ describe("the Bedrock Messages call", () => {
     const refused = await Effect.runPromise(
       Effect.flip(bedrockMessages(config, "anthropic.model:0", "{}", false)),
     );
-    expect(refused).toMatchObject({ _tag: "ModelCallFailed", reason: "rate-limited" });
+    expect(refused).toMatchObject({
+      failure: { _tag: "ModelCallFailed", reason: "rate-limited" },
+      released: true,
+    });
+    const dropped = await Effect.runPromise(
+      Effect.flip(
+        bedrockMessages(
+          {
+            ...config,
+            fetch: (() => Promise.reject(new Error("aborted"))) as typeof globalThis.fetch,
+          },
+          "m",
+          "{}",
+          true,
+        ),
+      ),
+    );
+    expect(dropped.released).toBe(false);
+    const unsigned = await Effect.runPromise(
+      Effect.flip(
+        bedrockMessages(
+          { ...config, credentials: Effect.fail(new ModelCallFailed({ reason: "auth-failed" })) },
+          "m",
+          "{}",
+          true,
+        ),
+      ),
+    );
+    expect(unsigned.released).toBe(true);
   });
 });

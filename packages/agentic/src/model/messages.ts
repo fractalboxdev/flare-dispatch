@@ -288,6 +288,17 @@ export const bedrockMessagesBody = (check: Extract<MessagesCheck, { ok: true }>)
 };
 
 /**
+ * A failed Bedrock Messages call and whether the request was never served: `released` is true for a failure before the
+ * request left the control plane (the role's credentials or the signature) and for a non-2xx status, which Bedrock
+ * answers before it generates. A transport error, an abort or a client disconnect leaves it false, since Bedrock may
+ * already be generating (FD-MDL-080).
+ */
+export interface MessagesCallFailure {
+  readonly failure: ModelCallFailed;
+  readonly released: boolean;
+}
+
+/**
  * Sends a Messages body to a `bedrock` entry's model, signed with SigV4 under the assumed role's credentials in the
  * control plane (FD-MDL-024): `InvokeModel`, or `InvokeModelWithResponseStream` for a streamed call. The response is
  * the upstream's, unread; a refusal by the upstream is `ModelCallFailed`.
@@ -298,9 +309,11 @@ export const bedrockMessages = (
   body: string,
   stream: boolean,
   signal?: AbortSignal,
-): Effect.Effect<Response, ModelCallFailed> =>
+): Effect.Effect<Response, MessagesCallFailure> =>
   Effect.gen(function* () {
-    const credentials = yield* config.credentials;
+    const credentials = yield* config.credentials.pipe(
+      Effect.mapError((failure): MessagesCallFailure => ({ failure, released: true })),
+    );
     const host = `bedrock-runtime.${config.region}.amazonaws.com`;
     const model = encodeURIComponent(upstreamModel);
     const action = stream ? "invoke-with-response-stream" : "invoke";
@@ -328,11 +341,14 @@ export const bedrockMessages = (
           redirect: "error",
           ...(signal === undefined ? {} : { signal }),
         }),
-      catch: (cause) => fail(String(cause)),
+      catch: (cause): MessagesCallFailure => ({ failure: fail(String(cause)), released: false }),
     });
     if (!response.ok) {
       const text = yield* Effect.promise(() => response.text().catch(() => ""));
-      return yield* fail(`bedrock ${response.status}: ${text}`);
+      return yield* Effect.fail<MessagesCallFailure>({
+        failure: fail(`bedrock ${response.status}: ${text}`),
+        released: true,
+      });
     }
     return response;
   });

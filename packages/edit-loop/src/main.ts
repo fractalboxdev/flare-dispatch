@@ -3,10 +3,11 @@
 // Claude Code's version, which the image build checks.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   anthropicBaseUrl,
   COMMANDS_ENV,
@@ -15,6 +16,7 @@ import {
   EXIT_UNAVAILABLE,
   exitCodeOf,
   extraCaOf,
+  guardSettings,
   EXIT_USAGE,
   GATEWAY_ENV,
   parseArgs,
@@ -95,7 +97,22 @@ const main = async (): Promise<number> => {
   // the loop or lands outside the checkout.
   const configDir = await mkdtemp(join(tmpdir(), "fd-edit-loop-"));
   try {
-    const result = await run(claude.executable, editLoopArgs(commands), {
+    let settings: string | undefined;
+    if (commands.length > 0) {
+      const permittedFile = join(configDir, "permitted.json");
+      settings = join(configDir, "guard-settings.json");
+      await writeFile(permittedFile, JSON.stringify(commands));
+      await writeFile(
+        settings,
+        guardSettings({
+          node: process.execPath,
+          script: join(dirname(fileURLToPath(import.meta.url)), "bash-guard.ts"),
+          permittedFile,
+        }),
+      );
+    }
+    const checkout = await realpath(process.cwd());
+    const result = await run(claude.executable, editLoopArgs(commands, checkout, settings), {
       env: editLoopEnv(process.env, {
         baseUrl,
         configDir,

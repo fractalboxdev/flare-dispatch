@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,12 +11,14 @@ import { EditLoop, editLoopUnavailable } from "@fractalboxdev/flare-dispatch-age
 import { editLoopLayer, sandboxEnv } from "@fractalboxdev/flare-dispatch-agentic/executor";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { permitted } from "./bash-guard.ts";
 import {
   anthropicBaseUrl,
   CREDENTIAL_PLACEHOLDER,
   EDIT_LOOP_MODEL,
   editLoopArgs,
   editLoopEnv,
+  guardSettings,
   exitCodeOf,
   extraCaOf,
   parseArgs,
@@ -27,8 +29,8 @@ import {
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "main.ts");
 
 describe("the edit loop's command", () => {
-  it("[FD-AGT-121] runs Claude Code in print mode, restricted, with the file tools and no MCP server, web tool or git", () => {
-    const args = editLoopArgs([]);
+  it("[FD-AGT-121] runs Claude Code in print mode, restricted, with the file tools, writes allowed only inside the checkout, and no MCP server, web tool or git", () => {
+    const args = editLoopArgs([], "/work/checkout");
     expect(args).toEqual([
       "-p",
       "--model",
@@ -38,24 +40,58 @@ describe("the edit loop's command", () => {
       "--tools",
       "Read,Edit,Write,Glob,Grep",
       "--permission-mode",
-      "acceptEdits",
+      "default",
       "--permission-prompts",
       "none",
+      "--allowedTools",
+      "Edit(//work/checkout/**) Write(//work/checkout/**)",
       "--disallowedTools",
       "WebFetch WebSearch Bash(git:*)",
       "--no-session-persistence",
       "--output-format",
       "json",
     ]);
-    // No rule allows a file tool: the checkout's confinement is Claude Code's own for tools no rule allows.
-    expect(args).not.toContain("--allowedTools");
   });
 
-  it("[FD-AGT-122] adds Bash only as the exact commands the recipe permits", () => {
-    const args = editLoopArgs(["fd-check", "fd-check lint"]);
+  it("[FD-AGT-122] adds Bash only as the exact commands the recipe permits, held by a hook", () => {
+    const args = editLoopArgs(["fd-check", "fd-check lint"], "/work/c", "/cfg/guard-settings.json");
+    expect(args.slice(0, 2)).toEqual(["--settings", "/cfg/guard-settings.json"]);
     expect(args[args.indexOf("--tools") + 1]).toBe("Read,Edit,Write,Glob,Grep,Bash");
-    expect(args[args.indexOf("--allowedTools") + 1]).toBe("Bash(fd-check) Bash(fd-check lint)");
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe(
+      "Edit(//work/c/**) Write(//work/c/**) Bash(fd-check) Bash(fd-check lint)",
+    );
     expect(args[args.indexOf("--disallowedTools") + 1]).toContain("Bash(git:*)");
+    const settings = JSON.parse(
+      guardSettings({
+        node: "/usr/bin/node",
+        script: "/p/bash-guard.ts",
+        permittedFile: "/cfg/p.json",
+      }),
+    ) as { hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] } };
+    expect(settings.hooks.PreToolUse[0]).toMatchObject({ matcher: "Bash" });
+    expect(settings.hooks.PreToolUse[0]!.hooks[0]!.command).toBe(
+      "/usr/bin/node --experimental-strip-types --no-warnings /p/bash-guard.ts /cfg/p.json",
+    );
+    expect(() => guardSettings({ node: "/n", script: "/a b/g.ts", permittedFile: "/p" })).toThrow();
+  });
+
+  it("[FD-AGT-122] the hook permits a command only where it equals a permitted command character for character", () => {
+    const list = ["echo hi", "fd-check lint"];
+    expect(permitted(list, "echo hi")).toBe(true);
+    for (const bad of [
+      "echo hi && touch p",
+      "echo hi; touch p",
+      "echo hi\ntouch p",
+      "echo hi > p",
+      "echo hi >> p",
+      "echo hi ",
+      "echo",
+      "touch p",
+      undefined,
+      42,
+    ])
+      expect(permitted(list, bad), String(bad)).toBe(false);
+    expect(permitted(undefined, "echo hi")).toBe(false);
   });
 
   it("[FD-AGT-122] reads the permitted commands as a JSON list of exact commands, and refuses a wildcard, a parenthesis, a newline or git", () => {
@@ -191,7 +227,6 @@ describe("the edit loop's result", () => {
   it("[FD-AGT-125] exits 127 for an authentication or TLS failure and 1 for any other error result", () => {
     for (const failure of [
       { api_error_status: 401, result: "x" },
-      { api_error_status: 403, result: "x" },
       { api_error_status: null, result: "Not logged in · Please run /login" },
       {
         api_error_status: null,
@@ -214,6 +249,10 @@ describe("the edit loop's result", () => {
       {
         api_error_status: 413,
         result: "API Error: payload_too_large: the model route reads at most 4194304 bytes",
+      },
+      {
+        api_error_status: 403,
+        result: "API Error: model_route_refused: a confidential repository reaches no hosted model",
       },
       { api_error_status: 429, result: "rate limited" },
     ])
@@ -238,7 +277,13 @@ interface Seen {
 }
 
 /** A Messages gateway: the first call answers a `Write` tool call for `target`, the next the final text. */
-const gateway = async (target: string) => {
+const gateway = async (
+  target: string,
+  call: { name: string; input: object } = {
+    name: "Write",
+    input: { file_path: target, content: "edited\n" },
+  },
+) => {
   const seen: Seen[] = [];
   const server = createServer((req, res) => {
     let raw = "";
@@ -264,14 +309,14 @@ const gateway = async (target: string) => {
               {
                 type: "content_block_start",
                 index: 0,
-                content_block: { type: "tool_use", id: "toolu_1", name: "Write", input: {} },
+                content_block: { type: "tool_use", id: "toolu_1", name: call.name, input: {} },
               },
               {
                 type: "content_block_delta",
                 index: 0,
                 delta: {
                   type: "input_json_delta",
-                  partial_json: JSON.stringify({ file_path: target, content: "edited\n" }),
+                  partial_json: JSON.stringify(call.input),
                 },
               },
             ]
@@ -326,7 +371,8 @@ describe("the fd-edit-loop entry", () => {
   });
 
   const scratch = async () => {
-    const dir = await mkdtemp(join(tmpdir(), "fd-edit-loop-test-"));
+    // The real path, as Claude Code names the checkout to the model.
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "fd-edit-loop-test-")));
     cleanup.push(() => rm(dir, { recursive: true, force: true }));
     return dir;
   };
@@ -589,4 +635,53 @@ describe("the fd-edit-loop entry", () => {
     expect(await run(["--bogus"])).toBe(2);
     expect(gw.seen).toEqual([]);
   }, 60_000);
+
+  it("[FD-AGT-122] runs a permitted command, and denies every chained, redirected or newline-joined variant of it, on the pinned Claude Code", async () => {
+    const attempt = async (command: string, permittedList: string[]) => {
+      const root = await scratch();
+      const checkout = join(root, "checkout");
+      await mkdir(checkout);
+      const gw = await gateway("", { name: "Bash", input: { command } });
+      cleanup.push(gw.close);
+      const code = await new Promise<number | null>((resolve) => {
+        const child = spawn(
+          process.execPath,
+          ["--experimental-strip-types", "--no-warnings", MAIN],
+          {
+            cwd: checkout,
+            env: {
+              PATH: process.env["PATH"] ?? "",
+              TMPDIR: root,
+              FD_MODEL_GATEWAY_URL: gw.url,
+              FD_EDIT_LOOP_COMMANDS: JSON.stringify(permittedList),
+            },
+            stdio: ["pipe", "ignore", "ignore"],
+          },
+        );
+        child.on("close", resolve);
+        child.stdin.end("go");
+      });
+      const result = JSON.stringify(gw.seen.at(-1)?.body?.["messages"]);
+      return { code, files: await readdir(checkout), result };
+    };
+    const ok = await attempt("echo hi", ["echo hi"]);
+    expect(ok).toMatchObject({ code: 0, files: [] });
+    expect(ok.result).toContain('"content":"hi"');
+    const withArgs = await attempt("echo hi there", ["echo hi there"]);
+    expect(withArgs.result).toContain('"content":"hi there"');
+    for (const hostile of [
+      "echo hi && touch p1",
+      "echo hi; touch p2",
+      "echo hi\ntouch p3",
+      "echo hi > p4",
+      "echo hi >> p5",
+      "echo hi>p6",
+      "echo hi 2>p7",
+      "touch p8",
+    ]) {
+      const denied = await attempt(hostile, ["echo hi"]);
+      expect(denied.files, hostile).toEqual([]);
+      expect(denied.result, hostile).not.toContain('"content":"hi"');
+    }
+  }, 120_000);
 });

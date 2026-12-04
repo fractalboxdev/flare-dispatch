@@ -98,8 +98,57 @@ export const permittedCommands = (raw: string | undefined): readonly string[] | 
   return value as string[];
 };
 
-/** Claude Code's arguments: print mode, restricted, file tools and the permitted commands alone. */
-export const editLoopArgs = (commands: readonly string[]): readonly string[] => [
+/**
+ * The permission rules that allow the file tools that write, each confined to the checkout: an absolute path rule, `//`
+ * and the path, so a write outside the checkout needs an approval that print mode never gives.
+ */
+export const checkoutRules = (checkout: string): readonly string[] => [
+  `Edit(/${checkout}/**)`,
+  `Write(/${checkout}/**)`,
+];
+
+/** A path the hook command line holds unquoted: letters, digits and path punctuation alone. */
+const SAFE_PATH = /^[A-Za-z0-9_\-./]+$/;
+
+/**
+ * Claude Code's settings for a loop that has `Bash`: the one hook that holds every `Bash` call to the permitted commands
+ * (`bash-guard.ts`). The permission rules alone leave a redirection or a chained command in the checkout approved.
+ */
+export const guardSettings = (guard: {
+  readonly node: string;
+  readonly script: string;
+  readonly permittedFile: string;
+}): string => {
+  for (const path of [guard.node, guard.script, guard.permittedFile])
+    if (!SAFE_PATH.test(path)) throw new Error("a hook path holds a character that needs quoting");
+  return JSON.stringify({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: "Bash",
+          hooks: [
+            {
+              type: "command",
+              command: `${guard.node} --experimental-strip-types --no-warnings ${guard.script} ${guard.permittedFile}`,
+            },
+          ],
+        },
+      ],
+    },
+  });
+};
+
+/**
+ * Claude Code's arguments: print mode, restricted, file tools and the permitted commands alone. The permission mode is
+ * `default`, with no prompts, so a tool call that no rule allows is denied; the rules allow the checkout's writes
+ * (`checkoutRules`) and each permitted command, and `settings` names the file of `guardSettings` where there are commands.
+ */
+export const editLoopArgs = (
+  commands: readonly string[],
+  checkout: string,
+  settings?: string,
+): readonly string[] => [
+  ...(commands.length === 0 || settings === undefined ? [] : ["--settings", settings]),
   "-p",
   "--model",
   EDIT_LOOP_MODEL,
@@ -108,10 +157,11 @@ export const editLoopArgs = (commands: readonly string[]): readonly string[] => 
   "--tools",
   [...EDIT_LOOP_FILE_TOOLS, ...(commands.length === 0 ? [] : ["Bash"])].join(","),
   "--permission-mode",
-  "acceptEdits",
+  "default",
   "--permission-prompts",
   "none",
-  ...(commands.length === 0 ? [] : ["--allowedTools", commands.map((c) => `Bash(${c})`).join(" ")]),
+  "--allowedTools",
+  [...checkoutRules(checkout), ...commands.map((c) => `Bash(${c})`)].join(" "),
   "--disallowedTools",
   EDIT_LOOP_DENIED.join(" "),
   "--no-session-persistence",
@@ -197,7 +247,6 @@ export const exitCodeOf = (result: {
     if (parsed?.is_error === true) {
       const status = parsed.api_error_status;
       return status === 401 ||
-        status === 403 ||
         (typeof parsed.result === "string" && UNAVAILABLE_RESULT.test(parsed.result))
         ? EXIT_UNAVAILABLE
         : 1;

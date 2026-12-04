@@ -645,14 +645,15 @@ const messagesFetch = async (
       request.signal,
     ).pipe(
       Effect.match({
-        onFailure: (e) => ({ failed: e.reason }) as const,
+        onFailure: (e) => ({ failed: e.failure.reason, released: e.released }) as const,
         onSuccess: (response) => ({ response }) as const,
       }),
     ),
   );
   if ("failed" in upstream) {
-    // The upstream refused or failed the request before any response byte: nothing was generated, so nothing is charged.
-    await settle(null, false, true);
+    // A status the upstream answered before generating, or a failure before the request left, charges nothing; a
+    // transport error, an abort or a disconnect may have left the upstream generating, so it charges the maximum.
+    await settle(null, false, upstream.released);
     return failedCall(upstream.failed, refuse);
   }
   const { response } = upstream;

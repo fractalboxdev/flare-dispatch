@@ -477,6 +477,39 @@ describe("the Messages route", () => {
     expect(row!.settled).toBe(row!.max);
   });
 
+  it("[FD-MDL-080] charges the call maximum for a transport error or an abort, which may leave the upstream generating, and nothing for an STS failure before the request", async () => {
+    const dropped = await plane();
+    const reject = (async (input: string | URL, init?: RequestInit) => {
+      if (new URL(String(input)).host.startsWith("sts."))
+        return aws().fetch(input, init as RequestInit);
+      throw new TypeError("connection reset");
+    }) as unknown as typeof globalThis.fetch;
+    expect((await send(dropped.env, await token(), { fetch: reject })).status).toBe(503);
+    const [row] = await dropped.spend();
+    expect(row!.settled).toBe(row!.max);
+
+    const aborted = await plane();
+    const abort = new AbortController();
+    const hung = (async (input: string | URL, init?: RequestInit) => {
+      if (new URL(String(input)).host.startsWith("sts."))
+        return aws().fetch(input, init as RequestInit);
+      abort.abort();
+      throw new DOMException("aborted", "AbortError");
+    }) as unknown as typeof globalThis.fetch;
+    await send(aborted.env, await token(), { fetch: hung });
+    const [cut] = await aborted.spend();
+    expect(cut!.settled).toBe(cut!.max);
+
+    const unsigned = await plane();
+    const denied = (async () =>
+      new Response("<Error><Code>AccessDenied</Code></Error>", {
+        status: 403,
+      })) as unknown as typeof globalThis.fetch;
+    expect((await send(unsigned.env, await token(), { fetch: denied })).status).toBe(503);
+    const [free] = await unsigned.spend();
+    expect(free!.settled).toBe(0);
+  });
+
   it("[FD-MDL-082] stops reading a body with no declared length at the size cap", async () => {
     const { env } = await plane();
     const fake = aws();
