@@ -107,6 +107,9 @@ export const checkoutRules = (checkout: string): readonly string[] => [
   `Write(/${checkout}/**)`,
 ];
 
+/** How long the hook may run before Claude Code gives up on it. */
+export const GUARD_TIMEOUT_SECONDS = 10;
+
 /** A path the hook command line holds unquoted: letters, digits and path punctuation alone. */
 const SAFE_PATH = /^[A-Za-z0-9_\-./]+$/;
 
@@ -129,6 +132,7 @@ export const guardSettings = (guard: {
           hooks: [
             {
               type: "command",
+              timeout: GUARD_TIMEOUT_SECONDS,
               command: `${guard.node} --experimental-strip-types --no-warnings ${guard.script} ${guard.permittedFile}`,
             },
           ],

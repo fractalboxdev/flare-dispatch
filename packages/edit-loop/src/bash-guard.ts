@@ -10,10 +10,13 @@ export const permitted = (permitted: unknown, command: unknown): boolean =>
   Array.isArray(permitted) && typeof command === "string" && permitted.includes(command);
 
 if (process.argv[1]?.endsWith("bash-guard.ts")) {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += String(chunk);
+  // Exit 2 blocks the call; any other failing exit is non-blocking, so every failure path ends in 2.
+  process.on("uncaughtException", () => process.exit(2));
+  process.on("unhandledRejection", () => process.exit(2));
   let verdict = false;
   try {
+    let raw = "";
+    for await (const chunk of process.stdin) raw += String(chunk);
     const list = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8")) as unknown;
     const input = JSON.parse(raw) as { tool_input?: { command?: unknown } } | null;
     verdict = permitted(list, input?.tool_input?.command);

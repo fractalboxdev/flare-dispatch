@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { openSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -92,6 +93,36 @@ describe("the edit loop's command", () => {
     ])
       expect(permitted(list, bad), String(bad)).toBe(false);
     expect(permitted(undefined, "echo hi")).toBe(false);
+  });
+
+  it("[FD-AGT-122] the hook exits 2, which blocks the call, for every failure: a stdin that cannot be read, a bad input and a missing list", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fd-guard-test-"));
+    await writeFile(join(root, "list.json"), JSON.stringify(["echo hi"]));
+    const guard = join(dirname(fileURLToPath(import.meta.url)), "bash-guard.ts");
+    const run = (stdin: number | "pipe", input: string | null, list: string) =>
+      new Promise<number | null>((resolve) => {
+        const child = spawn(
+          process.execPath,
+          ["--experimental-strip-types", "--no-warnings", guard, list],
+          { stdio: [stdin, "ignore", "ignore"] },
+        );
+        child.on("close", resolve);
+        if (input !== null) child.stdin?.end(input);
+      });
+    const good = JSON.stringify({ tool_input: { command: "echo hi" } });
+    expect(await run("pipe", good, join(root, "list.json"))).toBe(0);
+    // A directory as stdin: the read throws EISDIR.
+    expect(await run(openSync(root, "r"), null, join(root, "list.json"))).toBe(2);
+    expect(await run("pipe", "not json", join(root, "list.json"))).toBe(2);
+    expect(await run("pipe", good, join(root, "missing.json"))).toBe(2);
+    expect(
+      await run(
+        "pipe",
+        JSON.stringify({ tool_input: { command: "echo hi; id" } }),
+        join(root, "list.json"),
+      ),
+    ).toBe(2);
+    await rm(root, { recursive: true, force: true });
   });
 
   it("[FD-AGT-122] reads the permitted commands as a JSON list of exact commands, and refuses a wildcard, a parenthesis, a newline or git", () => {
