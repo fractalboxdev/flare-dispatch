@@ -41,3 +41,6 @@ b70b086d22190fe53a5ea9d6fc7f4248edecd4f6:packages/fd/src/commands.test.ts:generi
 940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:1009
 940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:670
 940029c8456ecf58c0a25c178b8afd040db1934e:runs/offload-test.test.ts:curl-auth-header:678
+febf0d2eca6261203859a91d0001b15931943ff0:packages/ops/test/registry-proxy.test.ts:generic-api-key:137
+febf0d2eca6261203859a91d0001b15931943ff0:packages/ops/test/registry-proxy.test.ts:generic-api-key:150
+febf0d2eca6261203859a91d0001b15931943ff0:packages/ops/test/registry-proxy.test.ts:generic-api-key:156
