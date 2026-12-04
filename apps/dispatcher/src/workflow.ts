@@ -131,6 +131,8 @@ import { renderResultEmail } from "./notify";
 import { workflowDashboardUrl } from "./dashboard-url";
 import { checkRunNameFor, checkRunTitleFor } from "./check-name";
 import { buildLogsUrl, resolveLogLinkSecret, signLogToken } from "./log-token";
+import { buildArtifactUrl, resolveArtifactSecret } from "./artifact-token";
+import { lookupRunSecret } from "./worker-signing-secret";
 import { logLinksSuffix, startedSummary } from "./summary-links";
 import { resolveMailboxLinkSecret, signMailboxToken } from "./mailbox-token";
 import { resolveAgentProxySecret, signAgentToken } from "./agent-token";
@@ -607,6 +609,11 @@ export class RunWorkflow extends WorkflowEntrypoint<Env> {
         : undefined;
 
     const runtime = makeCFRuntimeLive({
+      signArtifactUrl: (execution, name, origin, ttl) => {
+        const secret = resolveArtifactSecret(this.env);
+        if (secret === undefined) return Promise.reject(new Error("artifact signing unavailable"));
+        return buildArtifactUrl(secret, execution, name, origin, ttl);
+      },
       ...(payload.run === contextfulReleaseCell.name ? {
         nativeExecution: makeNativeReleaseLayer(this.env, { executionId: event.instanceId,
           repo: payload.github.repo, head: payload.github.sha }),
@@ -693,10 +700,7 @@ export class RunWorkflow extends WorkflowEntrypoint<Env> {
       configKv: this.env.CONFIG_KV,
       ...(configOverrides !== undefined ? { configOverrides } : {}),
       // Secrets capability — Worker string bindings only (never CONFIG_KV).
-      secretsLookup: (name) => {
-        const v = (this.env as unknown as Record<string, unknown>)[name];
-        return typeof v === "string" && v !== "" ? v : undefined;
-      },
+      secretsLookup: (name) => lookupRunSecret(this.env, name),
       browser: resolveBrowserConfig(this.env),
       email: resolveEmailConfig(this.env),
       // `mailbox` capability — live when an INBOX_DOMAIN + mailbox-link secret

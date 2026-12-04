@@ -29,9 +29,8 @@ const json = (body: unknown, status: number): Response =>
     headers: { "content-type": "application/json" },
   });
 
-/** Immutable once the execution is terminal; never cache a running run's logs. */
-const cacheFor = (terminal: boolean): string =>
-  terminal ? "private, max-age=31536000, immutable" : "no-store";
+/** Every read rechecks the signed deadline, including terminal executions. */
+const cacheFor = (_terminal: boolean): string => "no-store";
 
 // ---------------------------------------------------------------------------
 // NDJSON → text transform (streaming, never buffers the whole log)

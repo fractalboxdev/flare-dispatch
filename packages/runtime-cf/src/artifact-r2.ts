@@ -22,15 +22,7 @@
 // Either way, the returned URL is `/v1/artifacts/<execId>/<name>` — a stable
 // path served by the Dispatcher's `GET /v1/artifacts/:execution/:name` route.
 //
-// --- Scope, documented (specs/pm/plan.md § 6 "Artifact endpoint scope") ------
-//
-// `signedUrlTTL` is accepted on the `upload` opts (the `ArtifactService`
-// interface declares it) but is **not yet enforced** by this layer — every
-// caller receives the same `/v1/artifacts/...` URL the dispatcher serves
-// without per-request TTL semantics. Wiring a signed-token query param +
-// TTL check on the artifact route is the natural next step; the current
-// behaviour matches the V0 commitment ("a stable `/v1/artifacts/...`-shaped
-// path is fine — the signing endpoint itself is PR5").
+// The dispatcher supplies a URL signer; signing material stays in the Worker.
 //
 // --- Verification scope -------------------------------------------------------
 //
@@ -52,7 +44,7 @@
 // `sandbox-cf.ts`; here both branches live in one file because they share the
 // `R2ArtifactLive` Service shape.
 import type { Sandbox } from "@cloudflare/sandbox";
-import { Effect, Layer } from "effect";
+import { Duration, Effect, Layer, Option } from "effect";
 import {
   Artifact,
   ArtifactUploadFailed,
@@ -66,6 +58,10 @@ import { expandTarGzToR2 } from "./tar-extract";
 /** R2 key prefix for per-execution artifacts. */
 export const artifactKey = (executionId: string, name: string): string =>
   `artifacts/${executionId}/${name}`;
+
+/** Artifact names occupy one URL segment; expanded files belong to the bundle subtree. */
+const isArtifactName = (name: string): boolean =>
+  name.length > 0 && name !== "." && name !== ".." && !/[/\\]/.test(name);
 
 /**
  * The stable, PR5-signable artifact path embedded in the check-run summary.
@@ -101,7 +97,11 @@ export const makeR2ArtifactLive = <T extends Sandbox>(
   executionId: string,
   ns?: DurableObjectNamespace<T>,
   publicOrigin?: string,
+  signUrl?: (execution: string, name: string, origin?: string, ttl?: number) => Promise<string>,
 ): Layer.Layer<Artifact> => {
+const url = (execution: string, name: string, ttl?: Duration.Duration | string): Promise<string> =>
+  signUrl === undefined ? Promise.resolve(artifactUrl(execution, name, publicOrigin))
+    : signUrl(execution, name, publicOrigin, ttl === undefined ? undefined : Duration.toSeconds(Option.getOrThrow(Duration.decodeUnknown(ttl))));
 const service: ArtifactService = {
     uploadVerified: ({ name, body, size, sha256, contentType }) => Effect.tryPromise({
       try: async () => {
@@ -109,13 +109,14 @@ const service: ArtifactService = {
           await body.cancel(); throw new Error("verified artifact name invalid");
         }
         await putStream(bucket, artifactKey(executionId, name), body, size, { contentType }, sha256);
-        return artifactUrl(executionId, name, publicOrigin);
+        return url(executionId, name);
       },
       catch: cause => new ArtifactUploadFailed({ name, cause }),
     }),
-    upload: ({ name, path, contentType, container }) =>
+    upload: ({ name, path, contentType, container, signedUrlTTL }) =>
       Effect.tryPromise({
         try: async () => {
+          if (!isArtifactName(name)) throw new Error("artifact name must be one nonempty path segment");
           const key = artifactKey(executionId, name);
 
           if (container !== undefined) {
@@ -141,7 +142,7 @@ const service: ArtifactService = {
               await putStream(bucket, key, content, size, {
                 contentType: contentType ?? "application/octet-stream",
               });
-              return artifactUrl(executionId, name, publicOrigin);
+              return url(executionId, name, signedUrlTTL);
             }
 
             const { parent, basename } = splitTarPath(path);
@@ -173,7 +174,7 @@ const service: ArtifactService = {
             } catch (cause) {
               console.warn(`artifact "${name}": browse expansion skipped — ${String(cause)}`);
             }
-            return artifactUrl(executionId, name, publicOrigin);
+            return url(executionId, name, signedUrlTTL);
           }
 
           // R2-source-key mode — `path` is an existing R2 object (a step log
@@ -188,25 +189,27 @@ const service: ArtifactService = {
             contentType:
               contentType ?? source.httpMetadata?.contentType ?? "application/octet-stream",
           });
-          return artifactUrl(executionId, name, publicOrigin);
+          return url(executionId, name, signedUrlTTL);
         },
         catch: (cause) => new ArtifactUploadFailed({ name, cause }),
       }),
 
     list: ({ executionId: forExecution }) =>
       Effect.promise(async () => {
+        const prefix = `artifacts/${forExecution}/`;
         const listed = await bucket.list({
-          prefix: `artifacts/${forExecution}/`,
+          prefix,
         });
-        return listed.objects.map((obj) => {
-          const name = obj.key.slice(`artifacts/${forExecution}/`.length);
+        const artifacts = listed.objects.filter(obj => isArtifactName(obj.key.slice(prefix.length)));
+        return Promise.all(artifacts.map(async (obj) => {
+          const name = obj.key.slice(prefix.length);
           return {
             name,
             size: obj.size,
             contentType: obj.httpMetadata?.contentType ?? "application/octet-stream",
-            url: artifactUrl(forExecution, name, publicOrigin),
+            url: await url(forExecution, name),
           };
-        });
+        }));
       }),
   };
 

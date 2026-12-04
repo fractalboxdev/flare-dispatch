@@ -1,7 +1,7 @@
 # flare-dispatch-action
 
 Composite GitHub Action that dispatches a [FlareDispatch](../../README.md) run.
-It HMAC-signs a dispatch body and POSTs it to your Dispatcher Worker; the run
+It sends a GitHub Actions OIDC token and HMAC-signed body to your Dispatcher Worker; the run
 executes **asynchronously on Cloudflare** and reports its result back to the PR
 via a `flare-dispatch/<run>` **check-run** — not via this step.
 
@@ -11,6 +11,27 @@ runtime to keep in sync — the logic is in [`dispatch.sh`](./dispatch.sh). Runs
 seconds on a normal hosted runner; no `self-hosted`, no PAT.
 
 ## Usage
+
+The calling job requires `permissions: id-token: write`:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+```
+
+The action requests the fixed audience `flare-dispatch` using GitHub's
+`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` environment
+variables. The dispatcher verifies GitHub's signature and binds `repository` and
+`repository_owner` to the request. These variables come from GitHub; they are not
+action inputs or consumer secrets. See the [GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc).
+
+Migration: pin the action commit containing OIDC support and grant `id-token: write`
+**before** deploying the dispatcher. Requests from older action commits without
+OIDC receive `401`; the current action reports a missing permission locally
+before sending a dispatch. The dispatcher has no HMAC-only compatibility mode.
+Artifact and log links expire after 30 days. Unsigned artifact links and legacy
+log tokens are invalid after deployment; fresh executions publish signed links.
 
 ```yaml
 # .github/workflows/ci.yml
@@ -57,7 +78,7 @@ sequenceDiagram
 | ----------------- | -------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `run`             | yes      | —                 | Run slug. Must exist on the target Dispatcher deploy.                                                                                                                                          |
 | `endpoint`        | yes      | —                 | Dispatcher base URL, e.g. `https://flare-dispatch.<account>.workers.dev`.                                                                                                                      |
-| `hmac-secret`     | yes      | —                 | Shared HMAC secret. Same value as the Worker's `HMAC_SECRET`.                                                                                                                                  |
+| `hmac-secret`     | yes      | —                 | Shared HMAC secret matching the Worker's `HMAC_SECRET`; calling job requires `permissions: id-token: write`.                                                                                                                                  |
 | `inputs`          | no       | `{}`              | JSON object of run inputs. Validated against the run's Schema on the Worker side.                                                                                                              |
 | `collect-command` | no       | `""`              | Optional consumer-side observability collector — see [Collecting signals](#collecting-signals-collect-command).                                                                                |
 | `mode`            | no       | `fire-and-forget` | **V0 supports `fire-and-forget` only.** Any other value fails the step before the network is touched.                                                                                          |
@@ -150,6 +171,7 @@ flowchart TB
 
 - **Dispatcher unreachable / `429` / `5xx`** — retried with backoff, 3 attempts in total; every status other than `202`, `400`, `401` and `404` (including a `403` refusal) counts as transient
   (`attempt × 5s`, override via `FLARE_RETRY_BACKOFF_MS`), then the step fails.
+- **`401`** with `reason: oidc_…` — the step fails without retry. Check the action pin, `id-token: write`, audience and repository.
 - **`401`** (HMAC rejected) — config bug; the step fails immediately, no retry.
   Neither the response nor the job log carries any value derived from the
   secret. Set both sides from the same value (`gh secret set

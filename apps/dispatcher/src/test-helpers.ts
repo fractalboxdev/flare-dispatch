@@ -265,6 +265,7 @@ export const makeFakeEnv = (opts: {
   githubAppId?: string;
   adminToken?: string;
   logLinkSecret?: string;
+  workerSigningSecret?: string;
   metadata?: FakeD1;
   publicOrigin?: string;
   cloudflareAccountId?: string;
@@ -280,6 +281,10 @@ export const makeFakeEnv = (opts: {
 }): Env =>
   ({
     HMAC_SECRET: opts.hmacSecret,
+    // Dedicated capability bindings keep App authentication absent in route fixtures.
+    LOG_LINK_SECRET: opts.logLinkSecret ?? opts.hmacSecret,
+    AGENT_PROXY_SECRET: opts.hmacSecret,
+    ...(opts.workerSigningSecret !== undefined ? { GITHUB_APP_PRIVATE_KEY: opts.workerSigningSecret } : {}),
     VIEWER_ACCESS_MODE: opts.viewerAccessMode ?? "token-only",
     RUNS_WORKFLOW: opts.workflow.binding,
     RUNS_STORAGE: opts.storage.binding,
@@ -290,7 +295,6 @@ export const makeFakeEnv = (opts: {
       : {}),
     ...(opts.githubAppId !== undefined ? { GITHUB_APP_ID: opts.githubAppId } : {}),
     ...(opts.adminToken !== undefined ? { ADMIN_TOKEN: opts.adminToken } : {}),
-    ...(opts.logLinkSecret !== undefined ? { LOG_LINK_SECRET: opts.logLinkSecret } : {}),
     ...(opts.publicOrigin !== undefined ? { PUBLIC_ORIGIN: opts.publicOrigin } : {}),
     ...(opts.cloudflareAccountId !== undefined
       ? { CLOUDFLARE_ACCOUNT_ID: opts.cloudflareAccountId }

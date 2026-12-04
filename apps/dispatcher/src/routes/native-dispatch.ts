@@ -3,6 +3,7 @@ import { NativeReceiptRefused, admitNativeRequest } from "@fractalboxdev/flare-d
 import { parseNativeControllerAppId } from "@fractalboxdev/flare-dispatch-github-app";
 import type { Env } from "../env";
 import { SIGNATURE_HEADER, verify } from "../hmac";
+import { authenticateGithubOidc, gateGithubOidc } from "../github-oidc";
 import { NativeBodyRefused, decodeNativeBody, readNativeBody } from "../native-body";
 import { nativeWorkflowId, readNativeWorkflowPolicy } from "../native-workflow-policy";
 
@@ -26,11 +27,15 @@ export const handleNativeDispatch = (request: Request, env: Env) => Effect.runPr
   const valid = yield* Effect.tryPromise({ try: () => verify(env.HMAC_SECRET, request.headers.get(SIGNATURE_HEADER), bytes),
     catch: () => new NativeBodyRefused({ status: 400 }) });
   if (!valid) return json({ error: "native_dispatch_unauthorized" }, 401);
+  const authenticated = yield* Effect.promise(() => authenticateGithubOidc(request, env.DISPATCH_OIDC_AUDIENCE));
+  if (!authenticated.ok) return authenticated.response;
   const text = yield* decodeNativeBody(bytes);
   const raw = yield* Schema.decodeUnknown(Schema.parseJson(Schema.Unknown))(text).pipe(
     Effect.mapError(() => new NativeBodyRefused({ status: 400 })),
   );
   const admitted = yield* admitNativeRequest(raw).pipe(Effect.mapError(() => new NativeBodyRefused({ status: 400 })));
+  const oidcRefusal = gateGithubOidc(authenticated.identity, admitted.repo);
+  if (oidcRefusal !== null) return oidcRefusal;
   if (admitted.repo !== policy.repo || admitted.executor_ref !== policy.executor_ref || admitted.dispatch_ref !== policy.dispatch_ref)
     return json({ error: "native_dispatch_scope_refused" }, 403);
   const id = yield* Effect.promise(() => nativeWorkflowId(admitted));

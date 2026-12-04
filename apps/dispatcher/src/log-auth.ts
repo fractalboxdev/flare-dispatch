@@ -19,7 +19,7 @@ const json = (body: unknown, status: number): Response =>
  * may proceed, or an error `Response` to return as-is:
  *
  *   400 invalid_execution_id — the id is malformed (never reaches R2/D1)
- *   503 logs_not_configured  — neither LOG_LINK_SECRET nor HMAC_SECRET set
+ *   503 logs_not_configured  — neither LOG_LINK_SECRET nor GITHUB_APP_PRIVATE_KEY set
  *   403 forbidden            — token missing or invalid for this execution
  *
  * The token is read from the `t` query param (works for links and the
@@ -39,7 +39,7 @@ export const gateLogAccess = async (
     return json(
       {
         error: "logs_not_configured",
-        message: "log viewing is off on this deploy (set LOG_LINK_SECRET, or HMAC_SECRET)",
+        message: "log viewing is off on this deploy (Worker-only signing material unavailable)",
       },
       503,
     );

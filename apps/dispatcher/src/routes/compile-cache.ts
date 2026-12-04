@@ -15,7 +15,7 @@
 //
 // Every request carries `Authorization: Bearer <token>` (compile-cache-token.ts)
 // minted for the repository the path names. Missing → 401; a token for another
-// repository, a forged or an expired one → 403; no `HMAC_SECRET` → 503.
+// repository, a forged or an expired one → 403; no Worker-only signing material → 503.
 //
 // Entries live in `RUNS_STORAGE` under `compile-cache/<owner>/<name>/@<lane>/<path>`,
 // where `<path>` is the client's `SCCACHE_WEBDAV_KEY_PREFIX` remainder and
@@ -213,7 +213,7 @@ export const handleCompileCache = async (
   request: Request,
   env: Pick<
     Env,
-    | "HMAC_SECRET"
+    | "GITHUB_APP_PRIVATE_KEY"
     | "COMPILE_CACHE_MAX_OBJECT_BYTES"
     | "COMPILE_CACHE_MAX_REPO_BYTES"
     | "COMPILE_CACHE_MAX_EXECUTION_BYTES"

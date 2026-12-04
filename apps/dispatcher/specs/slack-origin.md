@@ -9,6 +9,11 @@ This document is the **dispatcher's** half of that split: the envelope a slack-o
 held to, enforced here, on this deploy, against this deploy's config. The ingress is expected to
 send only what the envelope allows; the dispatcher does not depend on it having done so.
 
+The dispatch route also requires the repository-bound GitHub Actions OIDC token
+specified in [Dispatch identity and review links](../../../specs/dispatch-security.md).
+The ingress submits through an authorized GitHub Actions job; a direct HMAC-only
+Slack request receives `401`.
+
 Implementation: [`../src/slack-origin.ts`](../src/slack-origin.ts) (policy),
 [`../src/slack-notify.ts`](../src/slack-notify.ts) (the verdict callback and the notice),
 [`../src/routes/dispatch.ts`](../src/routes/dispatch.ts) § 4.5 / § 5.5 (enforcement points).

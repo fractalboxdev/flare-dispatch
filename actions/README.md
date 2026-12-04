@@ -4,6 +4,21 @@ Reusable GitHub Actions for consuming [FlareDispatch](../README.md) from your ow
 repositories. Both are self-contained composite actions — no bundled runtime, no
 `npm install`, nothing to keep in sync.
 
+The dispatching job requires `permissions: id-token: write`. The action sends a
+GitHub Actions OIDC token with fixed audience `flare-dispatch` alongside its HMAC;
+the dispatcher binds the token's repository and owner to the dispatch body.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+```
+
+Migration: pin the action commit containing OIDC support and grant `id-token: write`
+in every consumer **before** deploying the dispatcher. Older action commits and
+unsigned requests receive `401`. The current action reports a missing
+`id-token: write` permission locally before sending a dispatch. There is no HMAC-only mode.
+
 | Action                                                    | What it does                                                                                                                                                                                      |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`flare-dispatch-action`](./flare-dispatch-action/)       | **Dispatch a run.** HMAC-signs a dispatch body and POSTs it to your Dispatcher Worker from a CI workflow. The run executes on Cloudflare and reports back via a `flare-dispatch/<run>` check-run. |

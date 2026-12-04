@@ -1,3 +1,4 @@
+import { buildArtifactUrl } from "../artifact-token";
 // FlareDispatch Dispatcher — log + executions route tests.
 //
 // Drives the `handleRequest` router with a hand-built `Request` + fake Env
@@ -217,7 +218,7 @@ describe("log routes — token gate", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/x-ndjson");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(res.headers.get("cache-control")).toContain("immutable"); // terminal
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
   it("serves ?format=text rendered output", async () => {
@@ -471,12 +472,12 @@ describe("router viewer-Access gate (default-secure)", () => {
     expect(await res.json()).toMatchObject({ error: "access_not_configured" });
   });
 
-  it("does NOT gate /v1/artifacts (curated media, embedded in GitHub check-runs)", async () => {
+  it("requires signed artifact links independently of viewer Access", async () => {
     // Even in required mode the artifact surface is reachable — it streams the
     // stored object directly, never the Access 503.
     const res = await get(
       requiredEnv(),
-      `/v1/artifacts/${encodeURIComponent(EXEC)}/pr-review.diff`,
+      await buildArtifactUrl(SECRET, EXEC, "pr-review.diff"),
     );
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("diff --git");

@@ -1,3 +1,6 @@
+import { repositoryInstanceId } from "./instance-id";
+import { signArtifactToken } from "./artifact-token";
+import { installOidcFixture, oidcAuthorization } from "./testing/github-oidc";
 // FlareDispatch Dispatcher — route acceptance tests (PR5).
 //
 // Drives the `handleRequest` router directly with a hand-built `Request` + a
@@ -12,7 +15,7 @@
 //   unknown run → 404; valid HMAC + valid body → 202 { executionId }.
 // Plus the artifact endpoint (streams the R2 object) and /health.
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { checkRunNameFor } from "./check-name";
 import { handleRequest } from "./router";
 import { sign } from "./hmac";
@@ -52,6 +55,7 @@ const dispatchRequest = async (
 ): Promise<Request> => {
   const headers: Record<string, string> = {
     "content-type": "application/json",
+    authorization: await oidcAuthorization("owner/test-repo"),
   };
   if (opts.signature !== undefined) {
     headers["X-FlareDispatch-Signature"] = opts.signature;
@@ -288,7 +292,7 @@ describe("POST /v1/dispatch/:run — success", () => {
     // Semantic instanceId per spec 04-gha § Receiver dedup —
     // `{run}:{repo}:{sha[:12]}`, sanitized to a valid CF Workflows id by
     // `toInstanceId` (disallowed chars — `:` and `/` — become `_`).
-    expect(payload.executionId).toBe("offload-test_owner_test-repo_abc123def456");
+    expect(payload.executionId).toBe(await repositoryInstanceId("owner/test-repo", "offload-test:owner_test-repo:abc123def456"));
 
     expect(workflow.calls).toHaveLength(1);
     const call = workflow.calls[0]!;
@@ -445,7 +449,7 @@ describe("GET /v1/artifacts/:execution/:name", () => {
     storage.put(`artifacts/${execution}/step.log`, ndjson, "application/x-ndjson");
 
     const res = await handleRequest(
-      new Request(`https://dispatcher.example/v1/artifacts/${execution}/step.log`),
+      await artifactRequest(`https://dispatcher.example/v1/artifacts/${execution}/step.log`),
       env,
     );
     expect(res.status).toBe(200);
@@ -456,7 +460,7 @@ describe("GET /v1/artifacts/:execution/:name", () => {
   it("404s when the artifact does not exist", async () => {
     const { env } = fixture();
     const res = await handleRequest(
-      new Request("https://dispatcher.example/v1/artifacts/01MISSING/step.log"),
+      await artifactRequest("https://dispatcher.example/v1/artifacts/01MISSING/step.log"),
       env,
     );
     expect(res.status).toBe(404);
@@ -466,7 +470,7 @@ describe("GET /v1/artifacts/:execution/:name", () => {
   it("405s a non-GET method on the artifact path", async () => {
     const { env } = fixture();
     const res = await handleRequest(
-      new Request("https://dispatcher.example/v1/artifacts/01X/step.log", {
+      await artifactRequest("https://dispatcher.example/v1/artifacts/01X/step.log", {
         method: "POST",
       }),
       env,
@@ -493,7 +497,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
 
   it("bare name still streams the tarball (download contract unchanged)", async () => {
     const { env } = seeded();
-    const res = await handleRequest(new Request(base), env);
+    const res = await handleRequest(await artifactRequest(base), env);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/gzip");
     expect(await res.text()).toBe("tarball-bytes");
@@ -501,7 +505,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
 
   it("serves a nested expanded file with its stored content-type", async () => {
     const { env } = seeded();
-    const res = await handleRequest(new Request(`${base}/data/shot.png`), env);
+    const res = await handleRequest(await artifactRequest(`${base}/data/shot.png`), env);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("image/png");
     expect(await res.text()).toBe("PNG");
@@ -509,7 +513,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
 
   it("trailing slash serves the bundle's own index.html", async () => {
     const { env } = seeded();
-    const res = await handleRequest(new Request(`${base}/`), env);
+    const res = await handleRequest(await artifactRequest(`${base}/`), env);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     expect(await res.text()).toBe("<html>report</html>");
@@ -523,7 +527,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
       "text/plain; charset=utf-8",
     );
     const res = await handleRequest(
-      new Request(`https://dispatcher.example/v1/artifacts/${execution}/screenshots/`),
+      await artifactRequest(`https://dispatcher.example/v1/artifacts/${execution}/screenshots/`),
       env,
     );
     expect(res.status).toBe(200);
@@ -537,7 +541,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
     const { env, storage } = fixture();
     storage.put(`artifacts/${execution}/legacy`, "tar", "application/gzip");
     const res = await handleRequest(
-      new Request(`https://dispatcher.example/v1/artifacts/${execution}/legacy/`),
+      await artifactRequest(`https://dispatcher.example/v1/artifacts/${execution}/legacy/`),
       env,
     );
     expect(res.status).toBe(404);
@@ -546,7 +550,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
 
   it("404s a missing nested path", async () => {
     const { env } = seeded();
-    const res = await handleRequest(new Request(`${base}/data/nope.png`), env);
+    const res = await handleRequest(await artifactRequest(`${base}/data/nope.png`), env);
     expect(res.status).toBe(404);
     expect(await errorOf(res)).toBe("artifact_not_found");
   });
@@ -565,7 +569,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
       `${base}/data/nope.png`, // 404
     ];
     for (const url of urls) {
-      const res = await handleRequest(new Request(url), env);
+      const res = await handleRequest(await artifactRequest(url), env);
       expect(res.headers.get("content-security-policy"), url).toBe("sandbox allow-scripts");
       expect(res.headers.get("x-content-type-options"), url).toBe("nosniff");
       expect(res.headers.get("cache-control"), url).toMatch(/^private,/);
@@ -580,7 +584,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
       "text/html; charset=utf-8",
     );
     const res = await handleRequest(
-      new Request(`https://dispatcher.example/v1/artifacts/${execution}/playwright-report/`),
+      await artifactRequest(`https://dispatcher.example/v1/artifacts/${execution}/playwright-report/`),
       env,
     );
     expect(res.status).toBe(200);
@@ -592,7 +596,7 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
 });
 
 describe("POST /v1/dispatch/:run — dedup", () => {
-  it("explicit Idempotency-Key header → executionId equals the header value", async () => {
+  it("explicit Idempotency-Key header → executionId binds the header key to its repository", async () => {
     const { env, workflow } = fixture();
     const bodyText = JSON.stringify(validBody);
     const req = await dispatchRequest("offload-test", bodyText, {
@@ -602,9 +606,9 @@ describe("POST /v1/dispatch/:run — dedup", () => {
 
     expect(res.status).toBe(202);
     const payload = (await res.json()) as { executionId: string };
-    expect(payload.executionId).toBe("caller-supplied-key-2026");
+    expect(payload.executionId).toBe(await repositoryInstanceId("owner/test-repo", "caller-supplied-key-2026"));
     expect(workflow.calls).toHaveLength(1);
-    expect(workflow.calls[0]!.id).toBe("caller-supplied-key-2026");
+    expect(workflow.calls[0]!.id).toBe(await repositoryInstanceId("owner/test-repo", "caller-supplied-key-2026"));
   });
 
   it("second dispatch with same semantic key collapses — one Workflow.create, same executionId", async () => {
@@ -694,7 +698,7 @@ describe("POST /v1/dispatch/:run — dedup", () => {
       inputs: { repo: "owner/test-repo", sha: "abc123def456" },
     });
     await handleRequest(await dispatchRequest("check", bodyText), env);
-    expect(workflow.calls[0]!.id).toBe("check_owner_test-repo_abc123def456");
+    expect(workflow.calls[0]!.id).toBe(await repositoryInstanceId("owner/test-repo", "check:owner_test-repo:abc123def456"));
   });
 
   it("a labelled worker-deploy dispatch keeps its label through decode — own check-run name, own execution", async () => {
@@ -722,7 +726,7 @@ describe("POST /v1/dispatch/:run — dedup", () => {
     expect(checkRunNameFor("worker-deploy", params.inputs)).toBe(
       "flare-dispatch/worker-deploy:containers",
     );
-    expect(workflow.calls[0]!.id).toBe("worker-deploy_containers_owner_test-repo_abc123def456");
+    expect(workflow.calls[0]!.id).toBe(await repositoryInstanceId("owner/test-repo", "worker-deploy:containers:owner_test-repo:abc123def456"));
   });
 
   it("without IDEMPOTENCY_KV bound, semantic id is still used — duplicate Workflow.create is the dedup", async () => {
@@ -739,7 +743,7 @@ describe("POST /v1/dispatch/:run — dedup", () => {
   });
 
   it("Workflow.create raising instance.already_exists → 202, no error to caller", async () => {
-    const semanticId = "offload-test_owner_test-repo_abc123def456";
+    const semanticId = await repositoryInstanceId("owner/test-repo", "offload-test:owner_test-repo:abc123def456");
     const { env, workflow } = fixture({
       throwAlreadyExistsFor: new Set([semanticId]),
     });
@@ -855,3 +859,18 @@ describe("unmatched routes", () => {
     expect(res.status).toBe(404);
   });
 });
+
+beforeAll(installOidcFixture);
+
+const artifactRequest = async (raw: string, init?: RequestInit): Promise<Request> => {
+  const url = new URL(raw);
+  const segments = url.pathname.split("/");
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  url.searchParams.set("exp", String(exp));
+  url.searchParams.set("sig", await signArtifactToken(HMAC_SECRET, decodeURIComponent(segments[3]!), decodeURIComponent(segments[4]!), exp));
+  if (url.pathname.endsWith("/")) {
+    url.pathname += `_signed/${exp}/${url.searchParams.get("sig")}/`;
+    url.search = "";
+  }
+  return new Request(url, init);
+};

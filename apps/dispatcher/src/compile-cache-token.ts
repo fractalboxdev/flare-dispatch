@@ -1,29 +1,4 @@
-// FlareDispatch Dispatcher — compile-cache tokens.
-//
-// The compile-cache route (routes/compile-cache.ts) admits a request carrying
-// a token minted for one repository, one execution and one lane, valid until
-// that execution's ceiling:
-//
-//   token = "cc2." <expiresAt> "." base64url(executionId) "." lane "." mac
-//   mac   = base64url( HMAC-SHA256( k_cc, "cc2\n" repo "\n" executionId "\n" lane "\n" expiresAt ) )
-//   k_cc  = HKDF-SHA256( HMAC_SECRET, salt="", info="flare-dispatch/compile-cache/v1" )
-//
-// `lane` (primitives/compile-cache.ts `CompileCacheLane`) decides where the
-// token's writes land and which entries it reads: `base`, `pr-<n>` or
-// `read-only`. The run definition names it from the execution's trigger; a
-// dispatch caller able to name `base` holds `HMAC_SECRET`, the key this MAC
-// derives from, so the lane adds no authority the caller lacks.
-//
-// `repo` is lowercase `owner/name` and is not in the token: the route takes it
-// from the request path, so a token presented under another repository's
-// prefix fails the MAC. `expiresAt` is epoch seconds. The HKDF label keeps
-// `k_cc` independent of the dispatch HMAC and of every other capability token
-// derived from `HMAC_SECRET`.
-//
-// The workflow mints the token on every invocation of the execution and
-// derives `expiresAt` from the instance's creation time, so each invocation
-// mints the identical token: a check command's fingerprint covers its env,
-// and a token that changed across a replay would refuse the command's launch.
+// Compile-cache capabilities bind repository, execution, lane and deadline.
 
 import {
   COMPILE_CACHE_ENDPOINT_KEY,
@@ -32,7 +7,7 @@ import {
   isCompileCacheLane,
 } from "@fractalboxdev/flare-dispatch-core/primitives";
 import { deriveSecret } from "./capability-token";
-import type { Env } from "./env";
+import { resolveWorkerSigningSecret } from "./worker-signing-secret";
 
 const HKDF_INFO = "flare-dispatch/compile-cache/v1";
 const VERSION = "cc2";
@@ -81,9 +56,7 @@ const message = (scope: CompileCacheScope): Uint8Array =>
     `${VERSION}\n${scope.repo.toLowerCase()}\n${scope.executionId}\n${scope.lane}\n${scope.expiresAt}`,
   );
 
-/** The key material: the Worker's `HMAC_SECRET`; `undefined` when unset (the route then refuses). */
-export const resolveCompileCacheSecret = (env: Pick<Env, "HMAC_SECRET">): string | undefined =>
-  typeof env.HMAC_SECRET === "string" && env.HMAC_SECRET.length > 0 ? env.HMAC_SECRET : undefined;
+export const resolveCompileCacheSecret = resolveWorkerSigningSecret;
 
 /** Mint the token for `scope`. */
 export const signCompileCacheToken = async (ikm: string, scope: CompileCacheScope): Promise<string> => {

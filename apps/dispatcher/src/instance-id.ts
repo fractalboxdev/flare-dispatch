@@ -44,3 +44,16 @@ export const toInstanceId = (raw: string): string => {
   const suffix = djb2(raw).toString(36);
   return `${safe.slice(0, MAX_INSTANCE_ID_LEN - suffix.length - 1)}_${suffix}`;
 };
+
+/** The cryptographic repository prefix survives sanitization and truncation. */
+export const repositoryInstanceId = async (repo: string, key: string): Promise<string> => {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(repo.toLowerCase()),
+  );
+  const namespace = Array.from(new Uint8Array(digest))
+    .slice(0, 16)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return toInstanceId(`${namespace}:${key}`);
+};

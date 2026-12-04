@@ -1,3 +1,4 @@
+import { installOidcFixture, oidcAuthorization } from "./testing/github-oidc";
 // The slack-origin policy — the dispatcher's half of the Slack batch path.
 //
 // Two layers of assertion here, and both matter:
@@ -17,7 +18,7 @@
 // an allowlisted run breaks this suite rather than quietly opening a shell to
 // a chat message.
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { sign } from "./hmac";
 import { lookupRun, runNames } from "./registry";
 import { handleDispatch } from "./routes/dispatch";
@@ -347,6 +348,7 @@ const dispatch = async (opts: DispatchOpts) => {
       method: "POST",
       headers: {
         "X-FlareDispatch-Signature": await sign(key, bytes),
+        authorization: await oidcAuthorization(opts.repo ?? PINNED),
         ...(idempotencyKey === null ? {} : { "Idempotency-Key": idempotencyKey }),
       },
       body,
@@ -528,3 +530,5 @@ describe("POST /v1/dispatch/:run — slack origin", () => {
     expect(response.status).toBe(401);
   });
 });
+
+beforeAll(installOidcFixture);

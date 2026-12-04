@@ -9,7 +9,7 @@
 // token embedded in a check-run is shareable by anyone who can see that
 // check-run.
 //
-// (`/v1/artifacts/...` is intentionally NOT gated — it is an operator-curated,
+// (`/v1/artifacts/...` uses its separate signature gate — it is an operator-curated,
 // ULID-addressed open surface whose bytes are embedded as media in GitHub
 // check-run summaries and the `/demos` gallery; see router.ts `isViewerSurface`.)
 //

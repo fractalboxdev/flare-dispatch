@@ -209,6 +209,8 @@ export type CFRuntimeLiveOptions<T extends Sandbox = Sandbox> = {
    * Children inherit it via the `childRuns` dispatch payload.
    */
   readonly publicOrigin?: string;
+  /** Worker-owned signing callback for every artifact URL. */
+  readonly signArtifactUrl?: (execution: string, name: string, origin?: string, ttl?: number) => Promise<string>;
   /**
    * The tokened log-viewer base URL for this execution
    * (`https://<origin>/logs/<id>?t=<token>`). Threaded into the `Sandbox`
@@ -315,6 +317,7 @@ export const makeCFRuntimeLive = <T extends Sandbox>(
     opts.executionId,
     opts.sandboxNs,
     opts.publicOrigin,
+    opts.signArtifactUrl,
   );
   // The App credentials, resolved once for every capability that authenticates
   // as the App, plus what `gitClone` rides on. Neither carries an installation

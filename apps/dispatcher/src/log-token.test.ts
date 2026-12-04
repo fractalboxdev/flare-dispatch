@@ -16,7 +16,7 @@ const EXEC = "offload-test:owner_repo:abc123def456";
 describe("log-token", () => {
   it("signs and verifies a token bound to the execution id", async () => {
     const token = await signLogToken("secret-a", EXEC);
-    expect(token).toHaveLength(22);
+    expect(token).toMatch(/^[0-9]+\.[A-Za-z0-9_-]{22}$/);
     expect(await verifyLogToken("secret-a", EXEC, token)).toBe(true);
   });
 
@@ -66,12 +66,12 @@ describe("log-token", () => {
     expect(EXECUTION_ID_RE.test("a)b")).toBe(false); // no markdown-breaking
   });
 
-  it("resolves key material: LOG_LINK_SECRET, then HMAC_SECRET, else undefined", () => {
-    expect(resolveLogLinkSecret({ LOG_LINK_SECRET: "dedicated", HMAC_SECRET: "h" } as Env)).toBe(
+  it("resolves key material: LOG_LINK_SECRET, then GITHUB_APP_PRIVATE_KEY, else undefined", () => {
+    expect(resolveLogLinkSecret({ LOG_LINK_SECRET: "dedicated", GITHUB_APP_PRIVATE_KEY: "h" } as Env)).toBe(
       "dedicated",
     );
-    expect(resolveLogLinkSecret({ HMAC_SECRET: "h" } as Env)).toBe("h");
-    expect(resolveLogLinkSecret({ HMAC_SECRET: "" } as unknown as Env)).toBe(undefined);
+    expect(resolveLogLinkSecret({ GITHUB_APP_PRIVATE_KEY: "h" } as Env)).toBe("h");
+    expect(resolveLogLinkSecret({ GITHUB_APP_PRIVATE_KEY: "" } as unknown as Env)).toBe(undefined);
   });
 
   it("builds tokened viewer URLs, encoding the id and fragment", () => {

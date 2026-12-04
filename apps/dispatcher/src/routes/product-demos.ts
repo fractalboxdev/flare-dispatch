@@ -9,7 +9,7 @@
 // Data source: the execution's `summary_json` (the `product-demo` run's typed
 // Output — `replayUri`, `stories[]` with per-chapter `chapterGifUri` /
 // `keyScreenshotUri` / `narrative` / `replayUri`). The GIFs + screenshots are
-// served openly by the `/v1/artifacts/...` route (the same as the PR-embedded
+// served with expiring signatures by the `/v1/artifacts/...` route (the same as the PR-embedded
 // `demo.gif`); only THIS page is gated, via the per-execution capability token
 // (`?t=`) shared with the log viewer — so the page never enumerates and a link
 // stays scoped to one demo.
@@ -241,7 +241,7 @@ const htmlResponse = (body: string, status = 200): Response =>
     headers: {
       "content-type": "text/html; charset=utf-8",
       // The demo result is immutable once the execution completes; cache briefly.
-      "cache-control": "private, max-age=300",
+      "cache-control": "no-store",
     },
   });
 

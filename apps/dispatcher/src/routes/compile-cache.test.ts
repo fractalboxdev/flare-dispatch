@@ -111,7 +111,7 @@ beforeEach(() => {
 });
 
 const envWith = (bucket: CompileCacheBucket, over: Partial<Env> = {}) => ({
-  HMAC_SECRET: SECRET,
+  GITHUB_APP_PRIVATE_KEY: SECRET,
   RUNS_STORAGE: bucket,
   COMPILE_CACHE_LEDGER: ledgers.namespace,
   ...over,
@@ -193,7 +193,7 @@ describe("compile-cache auth", () => {
   });
 
   it("answers 503 on a deploy without a signing secret", async () => {
-    const res = await call(makeBucket().bucket, "GET", `${BASE}/a/b/c/abc`, { env: { HMAC_SECRET: "" } });
+    const res = await call(makeBucket().bucket, "GET", `${BASE}/a/b/c/abc`, { env: { GITHUB_APP_PRIVATE_KEY: "" } });
     expect(res.status).toBe(503);
   });
 
@@ -336,7 +336,7 @@ describe("compile-cache WebDAV", () => {
   });
 
   it("is reachable through the dispatcher router", async () => {
-    const env = makeFakeEnv({ hmacSecret: SECRET, workflow: makeFakeWorkflow(), storage: makeFakeR2() });
+    const env = makeFakeEnv({ hmacSecret: "fixture-consumer", workerSigningSecret: SECRET, workflow: makeFakeWorkflow(), storage: makeFakeR2() });
     const res = await handleRequest(new Request(`${BASE}/a/b/c/abc`), env);
     expect(res.status).toBe(401);
   });

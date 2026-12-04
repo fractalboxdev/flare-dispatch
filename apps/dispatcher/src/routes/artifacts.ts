@@ -1,49 +1,13 @@
-// FlareDispatch Dispatcher — `GET /v1/artifacts/:execution/:name`.
-//
-// Serves a per-execution artifact (V0: the `offload-test` step log) so the
-// check-run summary's "view logs" / "Full report" links resolve. The artifact
-// lives in R2 at `artifacts/<execution>/<name>` — exactly the key
-// `R2ArtifactLive.upload` (packages/runtime-cf) writes; this route is the read
-// side of that contract.
-//
-// --- Design decision: STREAM the R2 body, do NOT 302 to a presigned URL -----
-//
-// specs/pm/plan.md § 1 sketches "302-redirect to a short-lived R2 signed URL",
-// but a *true* R2 presigned URL is an S3-API signature requiring an R2 S3
-// access-key-id + secret — credentials that are NOT in the V0 secret set
-// (specs/05-byoc.md § Secrets lists only `HMAC_SECRET`, `GITHUB_APP_ID`,
-// `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`). PR5's mandate (plan § 6,
-// "Artifact endpoint scope") is only that the endpoint EXISTS so the link
-// resolves.
-//
-// Two correct options were available:
-//   (a) stream the R2 object body straight through this Worker, or
-//   (b) 302 to a Worker-self-signed expiring URL that the same Worker verifies
-//       on a follow-up GET.
-//
-// This route implements (a). Rationale: (a) is one R2 `get` + one `Response`;
-// (b) adds a second round-trip, an HMAC sign/verify of a query param, an
-// expiry clock, and a second code path — all to reach the same bytes through
-// the same Worker, since without S3 credentials the "signed URL" can only
-// point back at this Worker anyway. Streaming is the strictly simpler correct
-// option and the link resolves in one hop. When real R2 S3 credentials enter
-// the secret set (V1+), this route can switch to issuing a genuine presigned
-// URL + 302 with no change to its callers — the `/v1/artifacts/...` path is
-// stable.
-//
-// The R2 `get` returns the body as a `ReadableStream`, so large artifacts are
-// streamed, never buffered. `content-type` is taken from the stored object's
-// `httpMetadata` (set at upload time), defaulting to `application/octet-stream`.
-//
-// Spec: specs/pm/plan.md § PR5 + § 6, specs/03-dsl.md § artifact,
-//       specs/05-byoc.md § R2 layout.
+// Signed artifacts stream from R2; signatures cover execution, artifact scope and expiry.
 
 import type { Env } from "../env";
+import { resolveArtifactSecret, verifyArtifactToken } from "../artifact-token";
+import { isValidExecutionId } from "../log-token";
 import { artifactKey, jsonError, streamObject } from "../r2-object";
 import { sealed } from "../sealed";
 
 /** Artifacts are immutable per execution+name — safe to cache hard. */
-const ARTIFACT_CACHE = "private, max-age=31536000, immutable";
+const ARTIFACT_CACHE = "private, no-store";
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -57,6 +21,7 @@ const directoryIndex = async (
   env: Env,
   execution: string,
   name: string,
+  downloadUrl: string,
 ): Promise<Response | null> => {
   const prefix = `${artifactKey(execution, name)}/`;
   const listed = await env.RUNS_STORAGE.list({ prefix, limit: 1000 });
@@ -72,22 +37,38 @@ const directoryIndex = async (
     .join("\n");
   const html = `<!doctype html><meta charset="utf-8"><title>${escapeHtml(
     name,
-  )} — ${escapeHtml(execution)}</title><h1>${escapeHtml(name)}</h1><p><a href="../${encodeURIComponent(
-    name,
-  )}">download .tar.gz</a></p><ul>\n${rows}\n</ul>`;
+  )} — ${escapeHtml(execution)}</title><h1>${escapeHtml(name)}</h1><p><a href="${escapeHtml(downloadUrl)}">download .tar.gz</a></p><ul>\n${rows}\n</ul>`;
   return new Response(html, {
     status: 200,
     headers: { "content-type": "text/html; charset=utf-8" },
   });
 };
 
-/** Resolve the artifact response before `sealed` applies the origin headers. */
-const resolveArtifact = async (
+/**
+ * Handle `GET /v1/artifacts/:execution/:name[/...path]`.
+ *
+ * - Bare `:name` — stream the artifact object itself (a step log, or a
+ *   container-tar bundle's `.tar.gz`): the stable download URL.
+ * - `:name/<path>` — stream one file the upload-time browse expansion stored
+ *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
+ *   served as a working static site.
+ * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
+ *   `index.html` when it has one, else a generated directory listing.
+ *
+ * @param env        binding env (`RUNS_STORAGE`).
+ * @param execution  the execution ULID path segment.
+ * @param name       the artifact name path segment.
+ * @param subPath    path inside the expanded bundle; `""` with
+ *                   `wantsIndex: true` for the trailing-slash entrypoint.
+ * @returns `200` streaming the body, or `404` if no such object.
+ */
+const readArtifact = async (
   env: Env,
   execution: string,
   name: string,
-  subPath: string,
-  wantsIndex: boolean,
+  subPath = "",
+  wantsIndex = false,
+  downloadUrl = "",
 ): Promise<Response> => {
   if (wantsIndex && subPath === "") {
     const index = await streamObject(
@@ -96,7 +77,7 @@ const resolveArtifact = async (
       { cacheControl: ARTIFACT_CACHE },
     );
     if (index !== null) return index;
-    const listing = await directoryIndex(env, execution, name);
+    const listing = await directoryIndex(env, execution, name, downloadUrl);
     if (listing !== null) return listing;
     return jsonError(
       "artifact_not_browsable",
@@ -113,29 +94,60 @@ const resolveArtifact = async (
   return response ?? jsonError("artifact_not_found", `no artifact at "${key}"`, 404);
 };
 
-/**
- * Handle `GET /v1/artifacts/:execution/:name[/...path]`.
- *
- * - Bare `:name` — stream the artifact object itself (a step log, or a
- *   container-tar bundle's `.tar.gz`): the stable download URL.
- * - `:name/<path>` — stream one file the upload-time browse expansion stored
- *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
- *   browsable as a static site; its scripts run in an opaque origin.
- * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
- *   `index.html` when it has one, else a generated directory listing.
- *
- * @param env        binding env (`RUNS_STORAGE`).
- * @param execution  the execution ULID path segment.
- * @param name       the artifact name path segment.
- * @param subPath    path inside the expanded bundle; `""` with
- *                   `wantsIndex: true` for the trailing-slash entrypoint.
- * @returns `200` streaming the body, or `404` if no such object — every
- *          response sealed (sealed.ts).
- */
+/** A signed bundle grants its expanded files through a signed directory prefix. */
 export const handleArtifact = async (
+  request: Request,
   env: Env,
   execution: string,
   name: string,
   subPath = "",
   wantsIndex = false,
-): Promise<Response> => sealed(await resolveArtifact(env, execution, name, subPath, wantsIndex));
+): Promise<Response> => {
+  const deny = () =>
+    sealed(jsonError("artifact_unauthorized", "missing, expired or invalid artifact signature", 401));
+  if (
+    !isValidExecutionId(execution) ||
+    !name ||
+    /[/\\]/.test(name) ||
+    [name, ...subPath.split("/")].some(
+      (part) => part === "." || part === ".." || part.includes("\\"),
+    )
+  )
+    return deny();
+  const secret = resolveArtifactSecret(env);
+  if (secret === undefined) return deny();
+  const url = new URL(request.url);
+  let expText = url.searchParams.get("exp");
+  let sig = url.searchParams.get("sig");
+  const queryGrant = expText !== null || sig !== null;
+  if (
+    queryGrant &&
+    (url.searchParams.getAll("exp").length !== 1 || url.searchParams.getAll("sig").length !== 1)
+  )
+    return deny();
+  if (!queryGrant && subPath.startsWith("_signed/")) {
+    const parts = subPath.split("/");
+    expText = parts[1] ?? null;
+    sig = parts[2] ?? null;
+    subPath = parts.slice(3).join("/");
+  }
+  if (expText === null || !/^[1-9][0-9]{0,15}$/.test(expText)) return deny();
+  const exp = Number(expText);
+  if (!(await verifyArtifactToken(secret, execution, name, exp, sig))) return deny();
+  // Relative CSS, scripts and screenshots retain the signed directory prefix.
+  if (queryGrant && wantsIndex && subPath === "") {
+    const location = `${url.origin}${url.pathname}_signed/${exp}/${sig}/`;
+    return new Response(null, {
+      status: 302,
+      headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer" },
+    });
+  }
+  const downloadUrl = `/v1/artifacts/${encodeURIComponent(execution)}/${encodeURIComponent(name)}?exp=${exp}&sig=${sig}`;
+  const response = await readArtifact(env, execution, name, subPath, wantsIndex, downloadUrl);
+  response.headers.set("cache-control", ARTIFACT_CACHE);
+  response.headers.set("referrer-policy", "no-referrer");
+  response.headers.set("x-content-type-options", "nosniff");
+  // Signed URLs also authorize credential-free fetches from sandboxed report pages.
+  response.headers.set("access-control-allow-origin", "*");
+  return sealed(response);
+};
