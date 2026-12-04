@@ -53,3 +53,6 @@ allowBuilds:
   # The postinstall copies the service worker into the `msw.workerDirectory` a
   # package.json names; no package names one.
   msw: false
+
+patchedDependencies:
+  wrangler@4.140.0: patches/wrangler@4.140.0.patch

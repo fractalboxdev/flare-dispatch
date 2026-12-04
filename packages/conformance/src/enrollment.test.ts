@@ -411,13 +411,13 @@ describe("device enrollment", () => {
       const body = registration("parity-device", identity, ["isolation:none", "runner:separated"]);
       const r = await register(plane.mf, body);
       expect(r.status).toBe(201);
+      const answer = (await r.json()) as Record<string, unknown>;
       const reference = await referenceDb();
       const result = await mamekoRegister(reference, plane.deployment, body);
       expect(result).toMatchObject({
         _tag: "Registered",
         executorId: "parity-device",
       });
-      const answer = (await r.json()) as Record<string, unknown>;
       expect(answer).toMatchObject({
         executor_id: "parity-device",
         posture_tier: result._tag === "Registered" ? result.postureTier : null,

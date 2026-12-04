@@ -2,14 +2,12 @@
 import { RUN_CATALOG } from "@fractalboxdev/flare-dispatch-catalog";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
 import { decide } from "@fractalboxdev/mameko-egress";
-import { migratedD1 } from "@fractalboxdev/flare-dispatch-intake/testing";
 import { launchGrants, mintGrants } from "@fractalboxdev/mameko-host-cloudflare";
 import { describe, expect, it } from "vitest";
 import type { ControlPlaneEnv } from "../src/config.ts";
 import {
   launchKeysOf,
   mintedGrants,
-  mintPoolCredential,
   POOL_DECLARATIONS,
   poolSettings,
   poolsServing,
@@ -83,89 +81,6 @@ describe("Container pools", () => {
     expect(woken).toEqual([]);
   });
 
-  it("[FD-GATE-066] [FD-GATE-144] worker-deploy's setup grants reach the Cloudflare API only through cf-api, whose launch credential is the deploy token where the manifest grants cf-api, empty where it does not, and none without the token", async () => {
-    const db = await migratedD1();
-    const deadlineAt = Date.now() + 3_600_000;
-    for (const [id, grants] of [
-      ["e-granted", ["cf-api"]],
-      ["e-ungranted", []],
-      ["e-unnamed", undefined],
-    ] as const)
-      await db
-        .prepare(
-          `insert into intake_records (execution_id, trigger, run, repo, sha, ref, inputs_json, class, labels_json,
-             attempt, family_root, created_at)
-           values (?, 'webhook', 'worker-deploy', 'acme/app', ?, 'refs/heads/main', ?, 'release', '[]', 1, ?, 0)`,
-        )
-        .bind(
-          id,
-          "a".repeat(40),
-          JSON.stringify({
-            repo: "https://github.com/acme/app.git",
-            sha: "a".repeat(40),
-            ref: "refs/heads/main",
-            scope: "acme/app",
-            branch: "main",
-            entry: { command: "pnpm wrangler deploy", ...(grants === undefined ? {} : { grants }) },
-          }),
-          id,
-        )
-        .run();
-    const deploy = env({
-      DB: db,
-      DEPLOY_API_TOKEN: "cf-token",
-      PUBLIC_ORIGIN: "https://ci.example.com",
-    } as Partial<ControlPlaneEnv>);
-    const withToken = poolSettings(deploy, profile);
-    const grants = launchGrants(withToken, "worker-deploy");
-    expect(grants.setup.map((g) => g.name)).toEqual(["git-remote", "cf-api", "deploy-claim"]);
-    expect(grants.agent).toEqual([]);
-    expect(withToken.mintedGrants).toEqual(["cf-api"]);
-    // The launch's grants as mameko's controller builds them, each minted grant through the controller's minter.
-    const cfApiOf = async (executionId: string) =>
-      (
-        await mintGrants(grants, withToken.mintedGrants ?? [], deadlineAt, (grant) =>
-          mintPoolCredential(deploy)(grant, { executionId, epoch: 1, deadlineAt }),
-        )
-      ).setup.filter((g) => g.host === "api.cloudflare.com");
-    expect(await cfApiOf("e-granted")).toEqual([
-      expect.objectContaining({ name: "cf-api", credential: "Bearer cf-token" }),
-    ]);
-    // A manifest that names no cf-api grant gets an empty credential, which replaces any the job sends.
-    for (const id of ["e-ungranted", "e-unnamed", "e-unrecorded"])
-      expect((await cfApiOf(id))[0]!.credential, id).toBe("");
-    // A deploy without the deploy token still mints cf-api, with an empty credential that replaces the job's own.
-    const tokenless = env({ DB: db } as Partial<ControlPlaneEnv>);
-    const withoutToken = poolSettings(tokenless, profile);
-    expect(withoutToken.mintedGrants).toEqual(["cf-api"]);
-    const unattached = (
-      await mintGrants(
-        launchGrants(withoutToken, "worker-deploy"),
-        withoutToken.mintedGrants ?? [],
-        deadlineAt,
-        (grant) =>
-          mintPoolCredential(tokenless)(grant, { executionId: "e-granted", epoch: 1, deadlineAt }),
-      )
-    ).setup;
-    expect(unattached.find((g) => g.name === "cf-api")!.credential).toBe("");
-    expect(
-      decide(
-        {
-          scheme: "https",
-          host: "api.cloudflare.com",
-          method: "GET",
-          path: "/client/v4/accounts",
-          bodyBytes: 0,
-          headers: ["authorization", "user-agent"],
-        },
-        unattached,
-        "enforce",
-      ),
-    ).toEqual({ _tag: "Admit", grant: "cf-api", credential: "" });
-    // A run the catalogue does not declare gets no grant.
-    expect(launchGrants(withToken, "no-such-run")).toEqual({ setup: [], agent: [] });
-  });
-
   it("[FD-GATE-067] worker-deploy's deploy-claim grant covers POST to the dispatcher's deploy-claim route alone, with no credential, and exists only on a deploy with a public origin", () => {
     const settings = poolSettings(env({ PUBLIC_ORIGIN: "https://ci.example.com/" }), profile);
     const claim = launchGrants(settings, "worker-deploy").setup.find(
@@ -187,7 +102,7 @@ describe("Container pools", () => {
           "worker-deploy",
         ).setup.map((g) => g.name),
         String(origin),
-      ).toEqual(["git-remote", "cf-api"]);
+      ).toEqual(["git-remote"]);
   });
 
   it("[FD-AGT-010] an agentic recipe that calls models reaches the dispatcher's model route in its agent phase alone, with no credential, and its setup phase reaches the git host alone", () => {
@@ -232,11 +147,8 @@ describe("Container pools", () => {
     const deadlineAt = Date.now() + 60_000;
     for (const run of ["pr-review", "improve-pr", "self-heal-pr"]) {
       const agent = (
-        await mintGrants(
-          launchGrants(settings, run),
-          settings.mintedGrants ?? [],
-          deadlineAt,
-          () => Promise.resolve({ credential: "Bearer lease-token", expiresAt: deadlineAt }),
+        await mintGrants(launchGrants(settings, run), settings.mintedGrants ?? [], deadlineAt, () =>
+          Promise.resolve({ credential: "Bearer lease-token", expiresAt: deadlineAt }),
         )
       ).agent;
       const request = (over: {
@@ -343,7 +255,14 @@ describe("Container pools", () => {
     const agent = launchGrants(settings, "triage-prs").agent;
     const request = (method: string, path: string, headers = ["accept", "x-github-api-version"]) =>
       decide(
-        { scheme: "https", host: "api.github.com", method, path, bodyBytes: 0, headers },
+        {
+          scheme: "https",
+          host: "api.github.com",
+          method,
+          path: new URL(path, "https://example.com").pathname,
+          bodyBytes: 0,
+          headers,
+        },
         agent,
         "enforce",
       );
@@ -403,18 +322,24 @@ describe("Container pools", () => {
       mintedGrants(
         env({ PUBLIC_ORIGIN: "https://ci.example.com/", CONTROL_PLANE_READ_SECRET: "s" }),
       ),
-    ).toEqual(["cf-api", "control-plane-read"]);
+    ).toEqual(["control-plane-read"]);
     expect(launchGrants(settings, "ci-triage-pr").setup.map((g) => g.name)).toEqual(["git-remote"]);
     const request = (method: string, path: string, host = "ci.example.com") =>
       decide(
-        { scheme: "https", host, method, path, bodyBytes: 0, headers: ["accept", "authorization"] },
+        {
+          scheme: "https",
+          host,
+          method,
+          path: new URL(path, "https://example.com").pathname,
+          bodyBytes: 0,
+          headers: ["accept", "authorization"],
+        },
         agent,
         "enforce",
       );
     for (const path of [
       "/v1/executions?repository=acme%2Fapp&status=done&finished_since=0&limit=200",
       "/v1/logs/01JEXEC0000000000000000000?format=text",
-      `/v1/logs/01JEXEC0000000000000000000/${encodeURIComponent("1/abc/stdout-0-1.ndjson")}`,
     ])
       expect(request("GET", path), path).toEqual({
         _tag: "Admit",
@@ -425,6 +350,12 @@ describe("Container pools", () => {
     expect(request("GET", "/v1/ops/health")._tag).toBe("Deny");
     expect(request("GET", "/v1/artifacts/a1")._tag).toBe("Deny");
     expect(request("POST", "/v1/logs/01JEXEC0000000000000000000")._tag).toBe("Deny");
+    expect(
+      request(
+        "GET",
+        `/v1/logs/01JEXEC0000000000000000000/${encodeURIComponent("1/abc/stdout-0-1.ndjson")}`,
+      )._tag,
+    ).toBe("Deny");
     expect(request("GET", "/v1/executions", "api.github.com")._tag).toBe("Deny");
     // No other run holds the grant in either phase.
     for (const run of Object.keys(RUN_CATALOG).filter((r) => r !== "ci-triage-pr")) {

@@ -146,7 +146,7 @@ const harness = (world: World) => {
         : Effect.succeed(world.models),
   });
   const executors = Layer.succeed(LeaseStore, {
-    register: () => Effect.void,
+    register: () => Effect.succeed(true),
     get: () => Effect.succeed(null),
     list: () => Effect.succeed([]),
     heartbeat: () => Effect.succeed(true),

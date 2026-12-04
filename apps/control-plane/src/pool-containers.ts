@@ -4,6 +4,7 @@
 // Containers runtime's `ContainerProxy`, through which the runtime calls the outbound handler (MAMEKO-HOST-062).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import type { ControlPlaneEnv } from "./config.ts";
+import { cfApiEgressOutbound } from "./cf-api-grants.ts";
 
 export { ContainerProxy } from "@fractalboxdev/mameko-host-cloudflare/containers";
 
@@ -22,6 +23,16 @@ const UPGRADE_RETRY_MS = 250;
  * are the only record of a start, port or socket failure.
  */
 class LoggedPoolContainer extends PoolContainer<ControlPlaneEnv> {
+  /** Pool construction registers this policy under each concrete class's name. */
+  static override outboundHandlers = {
+    ...PoolContainer.outboundHandlers,
+    egress: (
+      request: Request,
+      _env: unknown,
+      ctx: Parameters<typeof PoolContainer.outboundHandlers.egress>[2],
+    ) => cfApiEgressOutbound(request, ctx.params),
+  };
+
   /**
    * Starts the Container without probing the device executor's port. In one-lease mode the executor serves exactly one
    * WebSocket and exits on any other request, so the library's HTTP readiness probes (`http://ping`,
@@ -100,13 +111,12 @@ const declared = (key: string): unknown =>
   accessorOf(PoolContainer, key)?.get?.call(PoolContainer);
 
 /**
- * Registers `PoolContainer`'s outbound handlers under each pool class's own name. The Containers library keys its
- * handler registry by the running class's name, so a subclass inherits no handler, and every launch failed with
- * "Outbound handler method 'egress' not found in outboundHandlers for LeanPool" (MAMEKO-ISO-025).
+ * Registers the application's outbound handlers under each pool class's own name. The Containers library keys its
+ * handler registry by the running class's name, so each concrete pool class needs a registered entry (MAMEKO-ISO-025).
  */
 export const registerOutboundHandlers = (classes: readonly object[]): void => {
   for (const key of ["outboundHandlers", "outbound"] as const) {
-    const value = declared(key);
+    const value = key === "outboundHandlers" ? LoggedPoolContainer.outboundHandlers : declared(key);
     if (value === undefined) continue;
     for (const cls of classes) accessorOf(cls, key)?.set?.call(cls, value);
   }

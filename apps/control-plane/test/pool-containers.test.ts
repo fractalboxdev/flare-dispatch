@@ -1,7 +1,10 @@
-// Each Container pool class carries mameko's outbound handlers under its own name: the Containers library keys its
+// Each Container pool class carries the application's outbound handlers under its own name: the Containers library keys its
 // handler registry by the running class's name, so a launch's `setOutboundHandler("egress", …)` fails for a subclass
 // that registered none (MAMEKO-ISO-025).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
+import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
+import { scriptDeployGrants } from "../src/cf-api-grants.ts";
+import { poolGrants } from "../src/pools.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentPool,
@@ -11,7 +14,10 @@ import {
   ReleasePool,
 } from "../src/pool-containers.ts";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 /** A pool object's methods called on a stand-in `this`, as the Durable Object runtime would call them. */
 const pool = LeanPool.prototype as unknown as {
@@ -34,6 +40,80 @@ describe("Container pool classes", () => {
       const handlers = libraryRead(cls, "outboundHandlers") as Record<string, unknown> | undefined;
       expect(typeof handlers?.["egress"], cls.name).toBe("function");
       expect(typeof libraryRead(cls, "outbound"), cls.name).toBe("function");
+    }
+  });
+
+  it("MAMEKO-ISO-109 admits a Container job's scoped-package metadata through its registry grant with the encoded path intact", async () => {
+    const grants = launchGrants(
+      {
+        grants: poolGrants({}),
+        runGrants: { "scoped-package-job": { setup: ["package-registries"], agent: [] } },
+      },
+      "scoped-package-job",
+    ).setup;
+    expect(grants).toContainEqual(
+      expect.objectContaining({ name: "package-registries", pathPrefix: "/" }),
+    );
+    const send = vi.fn(async (_request: Request) => new Response('{"name":"@scope/name"}'));
+    vi.stubGlobal("fetch", send);
+    const url = "https://registry.npmjs.org/@scope%2Fname";
+    for (const cls of [LeanPool, AgentPool, BrowserPool, ReleasePool]) {
+      const handlers = libraryRead(
+        cls,
+        "outboundHandlers",
+      ) as typeof PoolContainer.outboundHandlers;
+      const response = await handlers.egress(new Request(url), {}, {
+        containerId: "fixture-container",
+        className: cls.name,
+        params: { grants, objectStoreHost: null },
+      });
+      expect(response.status, cls.name).toBe(200);
+      expect(await response.json()).toEqual({ name: "@scope/name" });
+    }
+    expect(send).toHaveBeenCalledTimes(4);
+    for (const [request] of send.mock.calls) expect(request.url).toBe(url);
+  });
+
+  it("[FD-GATE-148] each pool preserves script uploads and hostname refusal through constructor registration", async () => {
+    const account = "0".repeat(32);
+    const base = `/client/v4/accounts/${account}/workers/scripts/widgets`;
+    const send = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", send);
+    for (const cls of [LeanPool, AgentPool, BrowserPool, ReleasePool]) {
+      // PoolContainer's constructor registers the concrete class's static values before the library's constructor.
+      const library = Object.getPrototypeOf(PoolContainer) as object;
+      Reflect.set(library, "outboundHandlers", cls.outboundHandlers, cls);
+      Reflect.set(library, "outbound", cls.outbound, cls);
+      const handlers = libraryRead(
+        cls,
+        "outboundHandlers",
+      ) as typeof PoolContainer.outboundHandlers;
+      expect(handlers.egress, cls.name).toBe(cls.outboundHandlers.egress);
+      const context = {
+        containerId: "fixture-container",
+        className: cls.name,
+        params: {
+          grants: scriptDeployGrants(account, ["widgets"], "fixture-token"),
+          objectStoreHost: null,
+        },
+      };
+      const call = (path: string, method = "PUT") =>
+        handlers.egress(new Request(`https://api.cloudflare.com${path}`, { method }), {}, context);
+      expect((await call(base)).status, cls.name).toBe(200);
+      const before = send.mock.calls.length;
+      for (const suffix of [
+        "/routes",
+        "/domains/records",
+        "/%64omains/records",
+        "/domains/changeset",
+      ]) {
+        for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+          const response = await call(`${base}${suffix}`, method);
+          expect(response.status, `${cls.name}: ${method} ${suffix}`).toBe(403);
+          expect(await response.text()).toContain("operator-assigned");
+        }
+      }
+      expect(send).toHaveBeenCalledTimes(before);
     }
   });
 

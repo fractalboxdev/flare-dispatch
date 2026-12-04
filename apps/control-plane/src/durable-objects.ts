@@ -37,6 +37,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { GithubApp, InstallationDirectory } from "@fractalboxdev/flare-dispatch-github";
 import { Context, Effect, Match } from "effect";
 import { guardLease } from "./agentic.ts";
+import { leaseDeployGrants } from "./cf-api-grants.ts";
 import { isolateServices, presignerLayer } from "./composition.ts";
 import { controlPoolRuns } from "./control-pool.ts";
 import { inLaunchScope, leaseCache, presignOnFrame, type PresignSocket } from "./cache.ts";
@@ -376,6 +377,12 @@ export const infraFailureOf = (
  */
 export class PoolController extends MamekoControlPool<PoolEnv> {
   private readonly hooks: ReturnType<typeof channelHooks>;
+
+  protected override leaseGrants(
+    lease: Parameters<typeof leaseDeployGrants>[1],
+  ) {
+    return leaseDeployGrants(this.env, lease);
+  }
 
   constructor(ctx: DurableObjectState, env: ControlPlaneEnv) {
     const profile = profileOf(env);

@@ -92,6 +92,9 @@ export interface ControlPlaneEnv extends CacheEnv {
   readonly LAUNCH_SIGNING_KEY?: string;
   /** The Cloudflare API token (a Worker secret) the `cf-api` grant attaches to a job's API request (FD-GATE-066). */
   readonly DEPLOY_API_TOKEN?: string;
+  /** The overlay's account and repository script allowlist (FD-GATE-146, FD-GATE-148). */
+  readonly WORKER_DEPLOY_ACCOUNT_ID?: string;
+  readonly WORKER_DEPLOY_SCRIPTS?: unknown;
   /**
    * The secret (a Worker secret) `worker-deploy`'s deploy-claim tokens derive from, distinct from every other key;
    * unset, no lease carries a deploy claim and the deploy-claim route answers `unavailable` (FD-GATE-067).

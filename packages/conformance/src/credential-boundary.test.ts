@@ -200,8 +200,12 @@ describe("the lease the composed control plane grants", () => {
       steps: [{ label: "leak", command: `printf '%s' '${APP_KEY}' > key.pem` }],
     }));
     expectCleanLease(clean!);
-    expect(leaking!.frame).toMatchObject({ type: "session.error" });
-    expect(String(leaking!.frame["message"])).toContain("CredentialInPayload");
+    expect(leaking!.frame).toMatchObject({
+      type: "session.error",
+      code: "internal",
+      request_id: expect.any(String),
+    });
+    expect(leaking!.frame).not.toHaveProperty("message");
     expect(JSON.stringify(leaking!.frame)).not.toContain("conformanceappkey");
   }, 60_000);
 
@@ -216,8 +220,12 @@ describe("the lease the composed control plane grants", () => {
       ],
     }));
     expectCleanLease(clean!);
-    expect(leaking!.frame).toMatchObject({ type: "session.error" });
-    expect(String(leaking!.frame["message"])).toContain("CredentialInPayload");
+    expect(leaking!.frame).toMatchObject({
+      type: "session.error",
+      code: "internal",
+      request_id: expect.any(String),
+    });
+    expect(leaking!.frame).not.toHaveProperty("message");
     expect(JSON.stringify(leaking!.frame)).not.toContain(INSTALLATION_TOKEN);
   }, 60_000);
 

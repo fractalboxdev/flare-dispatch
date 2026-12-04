@@ -361,7 +361,7 @@ describe("a lease's control-plane read token", () => {
       R2_ACCOUNT_ID: "0123abcd",
     } as unknown as ControlPlaneEnv;
     const settings = poolSettings(deploy, buildProfile("production"));
-    expect(settings.mintedGrants).toEqual(["cf-api", CONTROL_PLANE_READ_CREDENTIAL]);
+    expect(settings.mintedGrants).toEqual([CONTROL_PLANE_READ_CREDENTIAL]);
     // The launch's grants as mameko's controller builds them, each minted grant through the controller's minter.
     const grants = await mintGrants(
       launchGrants(settings, "ci-triage-pr"),

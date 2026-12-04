@@ -1,0 +1,213 @@
+{
+  "egress": [
+    {
+      "host": "github.com",
+      "method": "GET",
+      "path": "/acme/app.git/info/refs?service=git-upload-pack",
+      "grant": "git-remote"
+    },
+    {
+      "host": "api.github.com",
+      "method": "GET",
+      "path": "/repos/acme/app/pulls?state=open",
+      "grant": "github-api-read"
+    },
+    {
+      "host": "registry.npmjs.org",
+      "method": "GET",
+      "path": "/@scope/name/-/name-1.0.0.tgz",
+      "grant": "package-registries"
+    },
+    {
+      "host": "registry.npmjs.org",
+      "method": "GET",
+      "path": "/@scope%2Fname",
+      "grant": "package-registries"
+    },
+    {
+      "host": "registry.npmjs.org",
+      "method": "GET",
+      "path": "/@scope%2fname",
+      "grant": "package-registries"
+    },
+    {
+      "host": "ci.example.com",
+      "method": "POST",
+      "path": "/v1/model/v1/messages",
+      "grant": "model-gateway"
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1?format=text",
+      "grant": "control-plane-read"
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%2Fstep%2Fstdout-0-1.ndjson",
+      "grant": null
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%2fstep%2fstdout-0-1.ndjson",
+      "grant": null
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%5Cstep%5Cstdout-0-1.ndjson",
+      "grant": null
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%252Fstep%252Fstdout-0-1.ndjson",
+      "grant": null
+    }
+  ],
+  "common": [
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/services/<script>",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/deployments",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/versions/<version>",
+      "credential": "deploy"
+    },
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/assets-upload-session",
+      "credential": "deploy"
+    },
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/assets/upload?base64=true",
+      "credential": "session"
+    },
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/assets/upload/<hash>",
+      "credential": "session"
+    },
+    {
+      "method": "PUT",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>",
+      "credential": "deploy"
+    },
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/versions",
+      "credential": "deploy"
+    },
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/deployments",
+      "credential": "deploy"
+    },
+    {
+      "method": "PATCH",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/script-settings",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/subdomain",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/subdomain",
+      "credential": "deploy"
+    },
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/subdomain",
+      "credential": "deploy"
+    },
+    {
+      "method": "PUT",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/schedules",
+      "credential": "deploy"
+    }
+  ],
+  "hostnameReads": [
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/routes",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains/changeset?replace_state=true",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains/records",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/domains/records?service=<script>",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/domains/records/<domain>",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/domains/<domain>",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/accounts/<account>/workers/routes",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/zones?name=example.com&account.id=<account>",
+      "credential": "deploy"
+    },
+    {
+      "method": "GET",
+      "path": "/client/v4/zones/<zone>/workers/routes",
+      "credential": "deploy"
+    }
+  ],
+  "routes": [
+    {
+      "method": "PUT",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/routes",
+      "credential": "deploy"
+    }
+  ],
+  "customDomains": [
+    {
+      "method": "POST",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains/changeset?replace_state=true",
+      "credential": "deploy"
+    },
+    {
+      "method": "PUT",
+      "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains/records",
+      "credential": "deploy"
+    }
+  ]
+}

@@ -16,6 +16,8 @@
   "dev": { "enable_containers": false },
   "routes": [{ "pattern": "{{hostnames.dispatcher}}", "custom_domain": true }],
   "vars": {
+    "WORKER_DEPLOY_ACCOUNT_ID": "{{accountId}}",
+    "WORKER_DEPLOY_SCRIPTS": "{{workerDeploy.scripts}}",
     "DEPLOYMENT": "production",
     // The dispatcher's HTTPS origin: the host a lease's model route, deploy claim and executions reads name, and the
     // origin of every link the control plane mints.

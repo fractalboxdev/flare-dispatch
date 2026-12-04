@@ -24,6 +24,33 @@ const Usd = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0));
 const Ids = Schema.Record(Schema.String, NonEmpty);
 const opt = Schema.optional;
 
+/** Cloudflare script names are single path segments (FD-GATE-146). */
+export const WorkerScriptName = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9_][a-z0-9_-]{0,255}$/),
+);
+
+/** Repository deployment authority, keyed by the canonical GitHub owner/repository. */
+export const WorkerDeployScripts = Schema.Record(
+  Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)),
+  Schema.Array(WorkerScriptName),
+);
+
+/** Scripts the committed operator templates deploy (FD-GATE-147). */
+const PLANE_SCRIPTS = ["flare-dispatch-control-plane", "flare-dispatch-docs"];
+
+/** A repository has no deployment authority over a script the operator deploys. */
+export const workerDeployScriptIssues = (
+  scripts: typeof WorkerDeployScripts.Type,
+  planeScripts: readonly string[] = PLANE_SCRIPTS,
+): readonly DecodeIssue[] =>
+  Object.entries(scripts).flatMap(([repo, names]) =>
+    names.flatMap((name, index) =>
+      planeScripts.includes(name)
+        ? [{ path: `workerDeploy.scripts.${repo}.${index}`, message: "a plane script is reserved" }]
+        : [],
+    ),
+  );
+
 /** An HTTPS webhook URL or an email address (FD-OPS-056). */
 export const AlertSink = NonEmpty.check(
   Schema.makeFilter((s: string) =>
@@ -117,6 +144,7 @@ export const OverlayValues = Schema.Struct({
   alerts: Schema.Struct({ sink: AlertSink, webhookSilentHours: opt(Count) }),
   spend: opt(SpendValues),
   pools: opt(Schema.Record(Schema.String, Schema.Struct({ maxInstances: Count }))),
+  workerDeploy: opt(Schema.Struct({ scripts: WorkerDeployScripts })),
   aws: opt(
     Schema.Struct({
       budgetUsd: opt(Usd),
@@ -229,7 +257,10 @@ export const decodeOverlay = (text: string) =>
     const overlay = yield* decodeStrict(OverlayValues, parsed).pipe(
       Effect.mapError((issues: readonly DecodeIssue[]) => new OverlayRejected({ issues })),
     );
-    const issues = provenanceIssues(overlay);
+    const issues = [
+      ...provenanceIssues(overlay),
+      ...workerDeployScriptIssues(overlay.workerDeploy?.scripts ?? {}),
+    ];
     if (issues.length > 0) return yield* new OverlayRejected({ issues });
     return overlay;
   });
@@ -332,6 +363,7 @@ export type RenderValues = Omit<
   | "scan"
   | "records"
   | "models"
+  | "workerDeploy"
 > & {
   /** Each hostname's HTTPS origin: `https://<hostname>`, the origin the Worker names in leases and links. */
   readonly origins: { readonly dispatcher: string };
@@ -372,6 +404,7 @@ export type RenderValues = Omit<
   readonly spend: Required<SpendValues>;
   readonly policy: { readonly rules: PolicyRules };
   readonly dispatchers: readonly string[];
+  readonly workerDeploy: { readonly scripts: typeof WorkerDeployScripts.Type };
   /** The `containment` identities, none where the overlay names none, which admits no containment caller (FD-IFC-095). */
   readonly containment: readonly string[];
   /** `null` where the overlay sets no list: absent admits every supported event, `[]` none (FD-INT-027). */
@@ -403,6 +436,7 @@ export const renderValuesOf = (overlay: OverlayValues): RenderValues => ({
   spend: spendValuesOf(overlay),
   policy: { ...overlay.policy, rules: policyRulesOf(overlay) },
   dispatchers: overlay.dispatchers ?? [],
+  workerDeploy: { scripts: overlay.workerDeploy?.scripts ?? {} },
   containment: overlay.containment ?? [],
   intake: { webhookEvents: overlay.intake?.webhookEvents ?? null },
   dispatch: {

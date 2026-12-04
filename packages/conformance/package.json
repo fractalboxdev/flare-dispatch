@@ -31,6 +31,6 @@
     "esbuild": "0.28.2",
     "miniflare": "4.20260515.0",
     "vitest": "^3.2.0",
-    "wrangler": "^4.140.0"
+    "wrangler": "4.140.0"
   }
 }
