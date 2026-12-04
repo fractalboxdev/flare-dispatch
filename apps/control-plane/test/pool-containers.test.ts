@@ -2,6 +2,7 @@
 // handler registry by the running class's name, so a launch's `setOutboundHandler("egress", …)` fails for a subclass
 // that registered none (MAMEKO-ISO-025).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
+import { scriptDeployGrants } from "../src/cf-api-grants.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentPool,
@@ -11,7 +12,10 @@ import {
   ReleasePool,
 } from "../src/pool-containers.ts";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 /** A pool object's methods called on a stand-in `this`, as the Durable Object runtime would call them. */
 const pool = LeanPool.prototype as unknown as {
@@ -34,6 +38,46 @@ describe("Container pool classes", () => {
       const handlers = libraryRead(cls, "outboundHandlers") as Record<string, unknown> | undefined;
       expect(typeof handlers?.["egress"], cls.name).toBe("function");
       expect(typeof libraryRead(cls, "outbound"), cls.name).toBe("function");
+    }
+  });
+
+  it("[FD-GATE-148] each registered pool handler admits script uploads and refuses hostname writes", async () => {
+    const account = "0".repeat(32);
+    const base = `/client/v4/accounts/${account}/workers/scripts/widgets`;
+    const send = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", send);
+    for (const cls of [LeanPool, AgentPool, BrowserPool, ReleasePool]) {
+      const handlers = libraryRead(
+        cls,
+        "outboundHandlers",
+      ) as typeof PoolContainer.outboundHandlers;
+      const context = {
+        containerId: "fixture-container",
+        className: cls.name,
+        params: {
+          grants: scriptDeployGrants(account, ["widgets"], "fixture-token"),
+          objectStoreHost: null,
+        },
+      };
+      const call = (path: string) =>
+        handlers.egress(
+          new Request(`https://api.cloudflare.com${path}`, { method: "PUT" }),
+          {},
+          context,
+        );
+      expect((await call(base)).status, cls.name).toBe(200);
+      const before = send.mock.calls.length;
+      for (const suffix of [
+        "/routes",
+        "/domains/records",
+        "/%64omains/records",
+        "/domains/changeset",
+      ]) {
+        const response = await call(`${base}${suffix}`);
+        expect(response.status, cls.name).toBe(403);
+        expect(await response.text()).toContain("operator-assigned");
+      }
+      expect(send).toHaveBeenCalledTimes(before);
     }
   });
 

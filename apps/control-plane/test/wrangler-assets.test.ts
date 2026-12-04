@@ -6,15 +6,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { runInThisContext } from "node:vm";
-import { egressOutbound } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import { expect, it } from "vitest";
-import { scriptDeployGrants } from "../src/cf-api-grants.ts";
+import { cfApiEgressOutbound, scriptDeployGrants } from "../src/cf-api-grants.ts";
 
 type ApiFetch = (config: unknown, path: string, init: RequestInit) => Promise<unknown>;
 type AssetsClient = {
   configure: (fetch: ApiFetch) => void;
   sync: (config: unknown, account: string, directory: string, script: string) => Promise<unknown>;
   fetch: typeof fetch;
+  apiError: (path: string, answer: unknown, status: number) => never;
 };
 
 /** Load the installed client's actual asset builder, mode selection and upload code. */
@@ -25,7 +25,9 @@ const assetsClient = (): AssetsClient => {
   const execute = runInThisContext(
     Module.wrap(`${source}
 init_assets5();
+init_cfetch();
 MAX_UPLOAD_ATTEMPTS = 0;
+exports.apiError = throwFetchError;
 exports.sync = syncAssets;
 exports.fetch = import_undici7.fetch;
 exports.configure = (fetchResult) => initDeployHelpersContext({
@@ -38,6 +40,26 @@ exports.configure = (fetchResult) => initDeployHelpersContext({
   execute(loaded.exports, createRequire(filename), loaded, filename, dirname(filename));
   return loaded.exports;
 };
+
+it("[FD-GATE-148] Wrangler renders the operator-assignment reason in its API error notes", async () => {
+  const client = assetsClient();
+  const account = "0".repeat(32);
+  const path = `/client/v4/accounts/${account}/workers/scripts/widgets/routes`;
+  const response = await cfApiEgressOutbound(
+    new Request(`https://api.cloudflare.com${path}`, { method: "PUT" }),
+    { grants: scriptDeployGrants(account, ["widgets"], "fixture-token"), objectStoreHost: null },
+    async () => {
+      throw new Error("hostname write reaches upstream");
+    },
+  );
+  expect(response.status).toBe(403);
+  const answer = await response.json();
+  expect(() => client.apiError(path, answer, response.status)).toThrow(
+    expect.objectContaining({
+      notes: [expect.objectContaining({ text: expect.stringContaining("operator-assigned") })],
+    }),
+  );
+});
 
 it.each([true, false])(
   "[FD-GATE-148] streams real Wrangler assets through egress (single=%s)",
@@ -66,7 +88,7 @@ it.each([true, false])(
           body: Readable.toWeb(incoming) as unknown as ReadableStream<Uint8Array>,
           duplex: "half",
         });
-        const answer = await egressOutbound(
+        const answer = await cfApiEgressOutbound(
           request,
           { grants, objectStoreHost: null },
           async (upstream) => {

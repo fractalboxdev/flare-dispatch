@@ -4,6 +4,7 @@
 // Containers runtime's `ContainerProxy`, through which the runtime calls the outbound handler (MAMEKO-HOST-062).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import type { ControlPlaneEnv } from "./config.ts";
+import { cfApiEgressOutbound } from "./cf-api-grants.ts";
 
 export { ContainerProxy } from "@fractalboxdev/mameko-host-cloudflare/containers";
 
@@ -106,7 +107,17 @@ const declared = (key: string): unknown =>
  */
 export const registerOutboundHandlers = (classes: readonly object[]): void => {
   for (const key of ["outboundHandlers", "outbound"] as const) {
-    const value = declared(key);
+    const value =
+      key === "outboundHandlers"
+        ? {
+            ...(declared(key) as typeof PoolContainer.outboundHandlers),
+            egress: (
+              request: Request,
+              _env: unknown,
+              ctx: Parameters<typeof PoolContainer.outboundHandlers.egress>[2],
+            ) => cfApiEgressOutbound(request, ctx.params),
+          }
+        : declared(key);
     if (value === undefined) continue;
     for (const cls of classes) accessorOf(cls, key)?.set?.call(cls, value);
   }

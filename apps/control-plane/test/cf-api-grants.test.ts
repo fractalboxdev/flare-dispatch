@@ -12,7 +12,12 @@ import {
   type LeaseGrant,
 } from "@fractalboxdev/mameko-host-cloudflare";
 import { describe, expect, it } from "vitest";
-import { leaseDeployGrants, scriptDeployGrants } from "../src/cf-api-grants.ts";
+import {
+  cfApiEgressOutbound,
+  cfApiRequestGrants,
+  leaseDeployGrants,
+  scriptDeployGrants,
+} from "../src/cf-api-grants.ts";
 import type { ControlPlaneEnv } from "../src/config.ts";
 import { PoolController } from "../src/durable-objects.ts";
 import { poolGrants, poolSettings } from "../src/pools.ts";
@@ -126,19 +131,38 @@ describe("repository deploy authority", () => {
           },
           {
             pathPrefix: `${BASE}/workers/scripts/${script}/`,
-            methods: ["GET", "POST", "PUT", "PATCH"],
+            methods: ["GET", "HEAD"],
             credential: "Bearer fixture-deploy-token",
           },
+          ...[
+            ["versions", "POST"],
+            ["deployments", "POST"],
+            ["script-settings", "PATCH"],
+            ["subdomain", "POST"],
+            ["schedules", "PUT"],
+            ["assets-upload-session", "POST"],
+          ].map(([path, method]) => ({
+            pathPrefix: `${BASE}/workers/scripts/${script}/${path}`,
+            methods: [method],
+            credential: "Bearer fixture-deploy-token",
+          })),
           {
             pathPrefix: `${BASE}/workers/services/${script}`,
-            methods: ["GET"],
+            methods: ["GET", "HEAD"],
             credential: "Bearer fixture-deploy-token",
           },
           {
             pathPrefix: `${BASE}/workers/subdomain`,
-            methods: ["GET"],
+            methods: ["GET", "HEAD"],
             credential: "Bearer fixture-deploy-token",
           },
+          ...[`${BASE}/workers/domains`, `${BASE}/workers/routes`, "/client/v4/zones"].map(
+            (pathPrefix) => ({
+              pathPrefix,
+              methods: ["GET", "HEAD"],
+              credential: "Bearer fixture-deploy-token",
+            }),
+          ),
           { pathPrefix: `${BASE}/workers/assets/upload`, methods: ["POST"] },
         ].map((grant) =>
           expect.objectContaining({ ...grant, name: "cf-api", host: "api.cloudflare.com" }),
@@ -168,21 +192,27 @@ describe("repository deploy authority", () => {
     ).toEqual(empty);
   });
 
-  it("[FD-GATE-148] admits recorded method and path shapes; real asset request framing is covered by wrangler-assets.test.ts", async () => {
+  type RequestShape = { method: string; path: string; credential: "deploy" | "session" };
+  const shapes = JSON.parse(
+    readFileSync(join(import.meta.dirname, "fixtures/wrangler-deploy-paths.json"), "utf8"),
+  ) as Record<"common" | "hostnameReads" | "routes" | "customDomains", RequestShape[]>;
+  const requestPath = (path: string) =>
+    path
+      .replaceAll("<account>", ACCOUNT)
+      .replaceAll("<script>", "widgets")
+      .replace("<version>", "version-1")
+      .replace("<hash>", "a".repeat(32))
+      .replace("<domain>", "domain-1")
+      .replace("<zone>", "zone-1");
+
+  it("[FD-GATE-148] admits a deploy with no routes and all hostname GET and HEAD reads", async () => {
     const grants = scriptDeployGrants(ACCOUNT, ["widgets"], "fixture-deploy-token");
-    const paths = JSON.parse(
-      readFileSync(join(import.meta.dirname, "fixtures/wrangler-deploy-paths.json"), "utf8"),
-    ) as {
-      method: string;
-      path: string;
-      credential: "deploy" | "session";
-    }[];
+    const paths = [
+      ...shapes.common,
+      ...shapes.hostnameReads.flatMap((entry) => [entry, { ...entry, method: "HEAD" }]),
+    ];
     for (const entry of paths) {
-      const path = entry.path
-        .replace("<account>", ACCOUNT)
-        .replace("<script>", "widgets")
-        .replace("<version>", "version-1")
-        .replace("<hash>", "a".repeat(32));
+      const path = requestPath(entry.path);
       expect(
         decide(
           {
@@ -193,7 +223,7 @@ describe("repository deploy authority", () => {
             bodyBytes: 0,
             headers: ["authorization", "content-type", "user-agent", "metricsenabled"],
           },
-          grants,
+          cfApiRequestGrants(grants, new URL(path, "https://api.cloudflare.com").pathname),
           "enforce",
         ),
         path,
@@ -202,9 +232,8 @@ describe("repository deploy authority", () => {
         grant: "cf-api",
         credential: entry.credential === "deploy" ? "Bearer fixture-deploy-token" : undefined,
       });
-      if (entry.credential === "session") continue;
       let authorization: string | null = null;
-      const body = entry.method === "GET" ? undefined : "fixture-upload";
+      const body = ["GET", "HEAD"].includes(entry.method) ? undefined : "fixture-upload";
       const request = new Request(`https://api.cloudflare.com${path}`, {
         method: entry.method,
         headers: {
@@ -216,11 +245,15 @@ describe("repository deploy authority", () => {
       });
       expect(
         (
-          await egressOutbound(request, { grants, objectStoreHost: null }, async (upstream) => {
-            authorization = upstream.headers.get("authorization");
-            if (body !== undefined) expect(await upstream.text()).toBe(body);
-            return new Response("ok");
-          })
+          await cfApiEgressOutbound(
+            request,
+            { grants, objectStoreHost: null },
+            async (upstream) => {
+              authorization = upstream.headers.get("authorization");
+              if (body !== undefined) expect(await upstream.text()).toBe(body);
+              return new Response("ok");
+            },
+          )
         ).status,
         path,
       ).toBe(200);
@@ -229,6 +262,58 @@ describe("repository deploy authority", () => {
           ? "Bearer fixture-deploy-token"
           : "Bearer fixture-session-jwt",
       );
+    }
+  });
+
+  it.each(["routes", "customDomains"] as const)(
+    "[FD-GATE-148] refuses %s at the first hostname write with the reason in the job response",
+    async (kind) => {
+      const grants = scriptDeployGrants(ACCOUNT, ["widgets"], "fixture-deploy-token");
+      const sequence = [...shapes.common, ...shapes.hostnameReads, ...shapes[kind]];
+      const statuses: number[] = [];
+      const sent: string[] = [];
+      for (const entry of sequence) {
+        const path = requestPath(entry.path);
+        const response = await cfApiEgressOutbound(
+          new Request(`https://api.cloudflare.com${path}`, {
+            method: entry.method,
+          }),
+          { grants, objectStoreHost: null },
+          async () => {
+            sent.push(path);
+            return new Response("ok");
+          },
+        );
+        statuses.push(response.status);
+        if (response.status === 403) {
+          expect(await response.json()).toMatchObject({
+            error: "egress_denied",
+            reason: expect.stringContaining("operator-assigned"),
+            errors: [{ message: expect.stringContaining("operator-assigned") }],
+          });
+          break;
+        }
+      }
+      const beforeWrite = shapes.common.length + shapes.hostnameReads.length;
+      expect(statuses).toEqual([...Array<number>(beforeWrite).fill(200), 403]);
+      expect(sent).toHaveLength(beforeWrite);
+    },
+  );
+
+  it("[FD-GATE-148] denies every hostname write method on script, account and zone paths", async () => {
+    const grants = scriptDeployGrants(ACCOUNT, ["widgets"], "fixture-deploy-token");
+    for (const entry of [...shapes.hostnameReads, ...shapes.routes, ...shapes.customDomains]) {
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const path = requestPath(entry.path);
+        const response = await cfApiEgressOutbound(
+          new Request(`https://api.cloudflare.com${path}`, { method }),
+          { grants, objectStoreHost: null },
+          async () => {
+            throw new Error("hostname write reaches upstream");
+          },
+        );
+        expect(response.status, `${method} ${path}`).toBe(403);
+      }
     }
   });
 
@@ -271,7 +356,7 @@ describe("repository deploy authority", () => {
             bodyBytes: 0,
             headers: ["authorization"],
           },
-          grants,
+          cfApiRequestGrants(grants, path),
           "enforce",
         ),
         `${method} ${path}`,

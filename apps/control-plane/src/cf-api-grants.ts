@@ -1,9 +1,16 @@
 // Repository script authority for a worker-deploy lease (FD-GATE-144, FD-GATE-146 to FD-GATE-149).
 import { WorkerDeployInput } from "@fractalboxdev/flare-dispatch-catalog";
 import { d1IntakeStore, IntakeStore } from "@fractalboxdev/flare-dispatch-intake";
-import { WorkerDeployScripts, workerDeployScriptIssues } from "@fractalboxdev/flare-dispatch-ops/overlay";
+import {
+  WorkerDeployScripts,
+  workerDeployScriptIssues,
+} from "@fractalboxdev/flare-dispatch-ops/overlay";
 import type { Grant } from "@fractalboxdev/mameko-egress";
 import type { LeaseGrant, PhaseGrants } from "@fractalboxdev/mameko-host-cloudflare";
+import {
+  egressOutbound,
+  type EgressParams,
+} from "@fractalboxdev/mameko-host-cloudflare/containers";
 import { Effect, Schema } from "effect";
 import type { ControlPlaneEnv } from "./config.ts";
 
@@ -48,13 +55,90 @@ export const scriptDeployGrants = (
     headers: HEADERS,
     ...(credential === undefined ? {} : { credential }),
   });
+  const read = ["GET", "HEAD"];
   return scripts.flatMap((script) => [
     grant(`/workers/scripts/${script}`, ["PUT"], `Bearer ${token}`),
-    grant(`/workers/scripts/${script}/`, ["GET", "POST", "PUT", "PATCH"], `Bearer ${token}`),
-    grant(`/workers/services/${script}`, ["GET"], `Bearer ${token}`),
-    grant("/workers/subdomain", ["GET"], `Bearer ${token}`),
+    grant(`/workers/scripts/${script}/`, read, `Bearer ${token}`),
+    ...(
+      [
+        ["versions", "POST"],
+        ["deployments", "POST"],
+        ["script-settings", "PATCH"],
+        ["subdomain", "POST"],
+        ["schedules", "PUT"],
+        ["assets-upload-session", "POST"],
+      ] as const
+    ).map(([path, method]) =>
+      grant(`/workers/scripts/${script}/${path}`, [method], `Bearer ${token}`),
+    ),
+    grant(`/workers/services/${script}`, read, `Bearer ${token}`),
+    grant("/workers/subdomain", read, `Bearer ${token}`),
+    grant("/workers/domains", read, `Bearer ${token}`),
+    grant("/workers/routes", read, `Bearer ${token}`),
+    { ...grant("", read, `Bearer ${token}`), pathPrefix: "/client/v4/zones" },
     grant("/workers/assets/upload", ["POST"]),
   ]);
+};
+
+/** Script writes match exactly; zone discovery reads only zone metadata and Workers routes. */
+export const cfApiRequestGrants = (
+  grants: readonly Grant[],
+  pathname: string,
+): readonly Grant[] => {
+  let path: string;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    return grants.filter((grant) => grant.name !== CF_API_GRANT);
+  }
+  return grants.filter((grant) => {
+    if (grant.name !== CF_API_GRANT) return true;
+    // Mameko prefixes include descendants, while a script upload has authority over the bare script alone.
+    if (
+      grant.pathPrefix.includes("/workers/scripts/") &&
+      grant.methods.some((method) => !["GET", "HEAD"].includes(method))
+    )
+      return path === grant.pathPrefix;
+    if (grant.pathPrefix === "/client/v4/zones")
+      return /^\/client\/v4\/zones(?:\/[^/]+\/workers\/routes(?:\/[^/]+)?)?\/?$/.test(path);
+    return true;
+  });
+};
+
+/** The pools' egress policy keeps hostname writes operator-assigned and returns the reason to the job. */
+export const cfApiEgressOutbound = async (
+  request: Request,
+  params: EgressParams | undefined,
+  send?: (request: Request) => Promise<Response>,
+): Promise<Response> => {
+  const url = new URL(request.url);
+  const response = await egressOutbound(
+    request,
+    params === undefined
+      ? undefined
+      : {
+          ...params,
+          grants: cfApiRequestGrants(params.grants, url.pathname),
+        },
+    send,
+  );
+  if (
+    response.status !== 403 ||
+    url.hostname !== "api.cloudflare.com" ||
+    !["POST", "PUT", "PATCH", "DELETE"].includes(request.method) ||
+    !/\/(?:domains|routes)(?:\/|$)/.test(
+      url.pathname.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      ),
+    )
+  )
+    return response;
+  const reason =
+    "Hostnames and routes are operator-assigned; ask the operator to configure the script's routing outside the repository deploy.";
+  return Response.json(
+    { error: "egress_denied", reason, success: false, errors: [{ message: reason }] },
+    { status: 403 },
+  );
 };
 
 type DeployEnv = Pick<

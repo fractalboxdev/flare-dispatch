@@ -23,7 +23,6 @@ import { join } from "node:path";
 import { CREDENTIAL_PLACEHOLDER, githubReadLayer } from "@fractalboxdev/flare-dispatch-catalog";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
 import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
-import { egressOutbound } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { intentList } from "../../../../vendor/mameko/packages/run/src/index.ts";
@@ -31,7 +30,7 @@ import { processGateExec } from "../../../../packages/catalog/src/command.ts";
 import { GateArtifacts } from "../../../../packages/catalog/src/ports.ts";
 import type { ControlPlaneEnv } from "../../src/config.ts";
 import { poolSettings } from "../../src/pools.ts";
-import { scriptDeployGrants } from "../../src/cf-api-grants.ts";
+import { cfApiEgressOutbound, scriptDeployGrants } from "../../src/cf-api-grants.ts";
 import {
   fileDeployLedger,
   runWorkerDeploy,
@@ -169,7 +168,7 @@ beforeAll(async () => {
         ...declared,
         setup: [...declared.setup, ...scriptDeployGrants("acc", ["widgets"], SENTINEL)],
       };
-      const answer = await egressOutbound(
+      const answer = await cfApiEgressOutbound(
         asSent,
         { grants: launched.setup, objectStoreHost: null },
         (decided) => {
