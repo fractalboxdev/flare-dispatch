@@ -156,9 +156,9 @@ describe("pin.sh", { timeout: 120_000 }, () => {
       "registry=https://proxy.example/npm/\n//proxy.example/npm/:_authToken=srp_abc-DEF_123\n",
     );
     expect(statSync(npmrc).mode & 0o777).toBe(0o600);
-    expect(readFileSync(join(r.dir, "curl-args"), "utf8")).toContain(
-      "https://proxy.example/npm/-/whoami",
-    );
+    const curlArgs = readFileSync(join(r.dir, "curl-args"), "utf8").split("\n");
+    expect(curlArgs).toContain("https://proxy.example/npm/-/whoami");
+    expect(curlArgs).toContain("Authorization: Bearer srp_abc-DEF_123");
     const printed = r.out.replace("::add-mask::srp_abc-DEF_123", "");
     expect(printed).not.toContain("srp_abc-DEF_123");
     expect(printed).not.toContain("proxy.example");
