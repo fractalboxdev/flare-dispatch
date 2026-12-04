@@ -32,8 +32,9 @@ inputs:
       Git ref on `fractalboxdev/flare-dispatch` to check out. Almost always a
       40-char commit SHA pinned in your repo (e.g.
       `$(cat infra/flare-dispatch/UPSTREAM_SHA)`); a branch / tag also works but
-      isn't reproducible. The action validates the value is non-empty before
-      checkout — a missing pin file fails fast, not at deploy time.
+      isn't reproducible. The action rejects an empty value, or one with a
+      character outside `A-Za-z0-9._/-`, before checkout — a missing pin file
+      fails fast, not at deploy time.
     required: true
 
   wrangler-config:
@@ -124,27 +125,53 @@ runs:
       # Validate the input as a 40-char hex SHA (or short SHA / branch / tag,
       # but the recommended path pins to a SHA so bumps are reviewable). A
       # non-SHA value is allowed but logged so the operator notices.
+      #
+      # Every input reaches a `run:` script through `env:`, never as an
+      # expression in the script text: a caller may pass a branch name, a PR
+      # title or a bot-written pin file, and an interpolated value is shell
+      # source. The ref is also restricted to `A-Za-z0-9._/-` before it is
+      # written to `$GITHUB_OUTPUT`, so a newline cannot add an output and
+      # every later step reads a plain ref.
       shell: bash
+      env:
+        REF: ${{ inputs.upstream-ref }}
+        D1_BINDING: ${{ inputs.d1-database-binding }}
       run: |
-        REF='${{ inputs.upstream-ref }}'
+        # The binding reaches wrangler-action's `command`, which splits on newlines into separate commands.
+        binding_pattern='^[A-Za-z0-9_-]{1,64}$'
+        if ! [[ $D1_BINDING =~ $binding_pattern ]]; then
+          echo "::error title=d1-database-binding invalid::inputs.d1-database-binding may hold only letters, digits, '_' and '-', at most 64 characters." >&2
+          exit 1
+        fi
+        # Surrounding whitespace is dropped, as actions/checkout drops it from its own ref input.
+        REF="${REF#"${REF%%[![:space:]]*}"}"
+        REF="${REF%"${REF##*[![:space:]]}"}"
         if [ -z "$REF" ]; then
           echo "::error title=upstream-ref empty::Set inputs.upstream-ref to a SHA from fractalboxdev/flare-dispatch (typically the contents of your repo's UPSTREAM_SHA pin file)." >&2
           exit 1
         fi
-        if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
+        ref_pattern='^[A-Za-z0-9._/+@-]{1,255}$'
+        if ! [[ $REF =~ $ref_pattern ]]; then
+          echo "::error title=upstream-ref invalid::inputs.upstream-ref may hold only letters, digits, '.', '_', '/', '+', '@' and '-', at most 255 characters." >&2
+          exit 1
+        fi
+        sha_pattern='^[0-9a-f]{40}$'
+        if [[ $REF =~ $sha_pattern ]]; then
           echo "Pinned to SHA $REF"
-          echo "sha=$REF" >> "$GITHUB_OUTPUT"
         else
           echo "::warning title=upstream-ref is not a 40-char SHA::Got '$REF'. Branch/tag pins are non-reproducible — pin to a commit SHA when possible." >&2
-          echo "sha=$REF" >> "$GITHUB_OUTPUT"
         fi
+        echo "sha=$REF" >> "$GITHUB_OUTPUT"
 
     - name: Checkout upstream FlareDispatch
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       with:
         repository: ${{ inputs.upstream-repo }}
         ref: ${{ steps.resolve-pin.outputs.sha }}
         path: ${{ inputs.upstream-checkout-path }}
+        # The caller's token would otherwise sit in the upstream tree's
+        # `.git/config` while its `pnpm install` runs.
+        persist-credentials: false
 
     - name: Apply operator overlay
       # The overlay REPLACES upstream's wrangler.jsonc — single-file overwrite,
@@ -152,9 +179,11 @@ runs:
       # `wrangler.<env>.jsonc`), your pin bump notices via review; we don't try
       # to silently merge.
       shell: bash
+      env:
+        SRC: ${{ inputs.wrangler-config }}
+        UPSTREAM_CHECKOUT_PATH: ${{ inputs.upstream-checkout-path }}
       run: |
-        SRC='${{ inputs.wrangler-config }}'
-        DEST='${{ inputs.upstream-checkout-path }}/wrangler.jsonc'
+        DEST="$UPSTREAM_CHECKOUT_PATH/wrangler.jsonc"
         if [ ! -f "$SRC" ]; then
           echo "::error title=wrangler-config missing::No file at '$SRC' — set inputs.wrangler-config to the path of your operator overlay (relative to the repo root)." >&2
           exit 1
@@ -163,13 +192,13 @@ runs:
         echo "Applied overlay $SRC → $DEST"
 
     - name: Setup pnpm
-      uses: pnpm/action-setup@v4
+      uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       with:
         version: ${{ inputs.pnpm-version }}
         run_install: false
 
     - name: Setup Node
-      uses: actions/setup-node@v5
+      uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
       with:
         node-version: ${{ inputs.node-version }}
         cache: pnpm
@@ -181,7 +210,7 @@ runs:
       run: pnpm install --frozen-lockfile
 
     - name: Apply D1 migrations
-      uses: cloudflare/wrangler-action@v4
+      uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
       with:
         apiToken: ${{ inputs.cloudflare-api-token }}
         accountId: ${{ inputs.cloudflare-account-id }}
@@ -193,7 +222,7 @@ runs:
         command: d1 migrations apply ${{ inputs.d1-database-binding }} --remote
 
     - name: Deploy worker
-      uses: cloudflare/wrangler-action@v4
+      uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
       with:
         apiToken: ${{ inputs.cloudflare-api-token }}
         accountId: ${{ inputs.cloudflare-account-id }}
@@ -209,14 +238,15 @@ runs:
       # run registry isn't empty — much stronger than just "deploy didn't
       # error", which can mask boot-time crashes inside the Workflow class.
       shell: bash
+      env:
+        URL: ${{ inputs.health-check-url }}
+        ATTEMPTS: ${{ inputs.health-check-attempts }}
       run: |
-        URL='${{ inputs.health-check-url }}'
         if [ -z "$URL" ]; then
           echo "health-check-url empty — skipping"
           echo "worker-url=" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        ATTEMPTS='${{ inputs.health-check-attempts }}'
         for i in $(seq 1 "$ATTEMPTS"); do
           STATUS=$(curl -sS -o /tmp/health.json -w "%{http_code}" "$URL" || true)
           if [ "$STATUS" = "200" ]; then
@@ -236,15 +266,21 @@ runs:
     - name: Deployment summary
       if: success()
       shell: bash
+      env:
+        UPSTREAM_REPO: ${{ inputs.upstream-repo }}
+        UPSTREAM_SHA: ${{ steps.resolve-pin.outputs.sha }}
+        OVERLAY: ${{ inputs.wrangler-config }}
+        D1_BINDING: ${{ inputs.d1-database-binding }}
+        HEALTH_CHECK_URL: ${{ inputs.health-check-url }}
       run: |
         {
           echo "## FlareDispatch dispatcher deployed"
           echo
-          echo "- **Upstream**: \`${{ inputs.upstream-repo }}\`"
-          echo "- **Pinned SHA**: \`${{ steps.resolve-pin.outputs.sha }}\` ([commit](https://github.com/${{ inputs.upstream-repo }}/commit/${{ steps.resolve-pin.outputs.sha }}))"
-          echo "- **Overlay**: \`${{ inputs.wrangler-config }}\`"
-          echo "- **D1 binding migrated**: \`${{ inputs.d1-database-binding }}\`"
-          if [ -n '${{ inputs.health-check-url }}' ]; then
-            echo "- **Worker URL**: ${{ inputs.health-check-url }}"
+          echo "- **Upstream**: \`$UPSTREAM_REPO\`"
+          echo "- **Pinned SHA**: \`$UPSTREAM_SHA\` ([commit](https://github.com/$UPSTREAM_REPO/commit/$UPSTREAM_SHA))"
+          echo "- **Overlay**: \`$OVERLAY\`"
+          echo "- **D1 binding migrated**: \`$D1_BINDING\`"
+          if [ -n "$HEALTH_CHECK_URL" ]; then
+            echo "- **Worker URL**: $HEALTH_CHECK_URL"
           fi
         } >> "$GITHUB_STEP_SUMMARY"
