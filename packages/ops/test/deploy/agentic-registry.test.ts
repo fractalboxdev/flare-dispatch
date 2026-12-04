@@ -44,7 +44,7 @@ const driftStage = (report: {
 
 describe("the registry validator over the agentic recipes at deploy", () => {
   it("[FD-AGT-002] the deploy-dry-run drift check passes the committed catalogue and fails an entry omitting a call site's tier, its data classes or its intent kinds", () => {
-    expect(Object.keys(AGENTIC_CATALOG)).toHaveLength(8);
+    expect(Object.keys(AGENTIC_CATALOG)).toHaveLength(9);
     expect(agenticFindings()).toEqual([]);
     for (const [, declaration] of omissions) {
       const findings = agenticFindings(withReview(declaration));

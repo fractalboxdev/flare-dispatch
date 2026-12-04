@@ -356,6 +356,9 @@ export const devGithubRead = (dev: DevRepository) => {
     requiredChecks: (repo) => (ours(repo) ? unknown("branch rules") : uncredentialed(repo)),
     refProtected: (repo) => (ours(repo) ? unknown("rulesets") : uncredentialed(repo)),
     permission: (repo) => (ours(repo) ? unknown("collaborator permissions") : uncredentialed(repo)),
+    labelledIssues: (repo) => (ours(repo) ? unknown("issues") : uncredentialed(repo)),
+    labeledEvents: (repo) => (ours(repo) ? unknown("issue events") : uncredentialed(repo)),
+    pullsFromBranch: (repo) => (ours(repo) ? unknown("pull requests") : uncredentialed(repo)),
     repositories: () => unknown("an installation's repositories"),
   });
 };
@@ -373,6 +376,9 @@ export const noGithubRead = Layer.succeed(GithubRead, {
   requiredChecks: (repo) => Effect.fail(new GithubUncredentialed({ repo })),
   refProtected: (repo) => Effect.fail(new GithubUncredentialed({ repo })),
   permission: (repo) => Effect.fail(new GithubUncredentialed({ repo })),
+  labelledIssues: (repo) => Effect.fail(new GithubUncredentialed({ repo })),
+  labeledEvents: (repo) => Effect.fail(new GithubUncredentialed({ repo })),
+  pullsFromBranch: (repo) => Effect.fail(new GithubUncredentialed({ repo })),
   repositories: (installation) =>
     Effect.fail(new GithubUncredentialed({ repo: `installation ${installation}` })),
 });

@@ -23,6 +23,12 @@ import { ReadFailed } from "./spec-drift-pr.ts";
 import { githubIssuesReadLayer, IssuesRead } from "./triage-issues.ts";
 import { githubPullRequestsReadLayer, PullRequestsRead } from "./triage-prs.ts";
 import {
+  cloudIssueWorkspacesLayer,
+  githubIssueReadLayer,
+  revisionUnservedLayer,
+} from "./cloud-issue-pr.ts";
+import { IssueRead, IssueWorkspaces, RevisionRead } from "./issue-pr.ts";
+import {
   ArtifactFailed,
   Artifacts,
   Checkout,
@@ -52,7 +58,7 @@ export type ProcessResult = CommandResult & { readonly started: boolean };
  * Starts a process and answers its result. A spawn that throws, such as an argument list past the system's limit
  * (`E2BIG`), answers `started: false` with the error's message, as an executable that is missing does.
  */
-const runProcess = (
+export const runProcess = (
   command: string,
   args: readonly string[],
   options: {
@@ -466,6 +472,10 @@ export interface CloudAgenticConfig {
   readonly suppressionLedger: Layer.Layer<SuppressionLedger>;
   /** `IssuesRead` in place of GitHub's issue list, such as `issuesFileReadLayer` over a setup-phase read. */
   readonly issuesRead?: Layer.Layer<IssuesRead>;
+  /** `IssueRead` in place of GitHub's issue route, such as `issueFileReadLayer` over a setup-phase read. */
+  readonly issueRead?: Layer.Layer<IssueRead>;
+  /** A directory outside the checkout for `issue-pr`'s check runner; the staging directory when absent. */
+  readonly scratchDir?: string;
 }
 
 export type CloudAgenticServices =
@@ -480,7 +490,10 @@ export type CloudAgenticServices =
   | IssuesRead
   | PullRequestsRead
   | SuppressionLedger
-  | ExecutionIdentity;
+  | ExecutionIdentity
+  | IssueRead
+  | IssueWorkspaces
+  | RevisionRead;
 
 /**
  * The agentic recipes' services on the cloud executor. The model client sends no credential and reaches the model
@@ -523,6 +536,20 @@ export const cloudAgenticLayers = (
     }),
     config.suppressionLedger,
     Layer.succeed(ExecutionIdentity, { executionId: config.executionId }),
+    config.issueRead ?? githubIssueReadLayer(config.fetch),
+    revisionUnservedLayer,
+    cloudIssueWorkspacesLayer({
+      checkout: config.checkout,
+      baseCommit: config.baseCommit,
+      stagingDir: config.stagingDir,
+      scratchDir: config.scratchDir ?? config.stagingDir,
+      editLoop: config.editLoop,
+      ...(config.editLoopTimeoutMs === undefined
+        ? {}
+        : { editLoopTimeoutMs: config.editLoopTimeoutMs }),
+      env: config.env,
+      artifacts: config.artifacts,
+    }),
   );
 };
 

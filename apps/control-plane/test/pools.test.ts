@@ -228,14 +228,15 @@ describe("Container pools", () => {
       profile,
     );
     expect(settings.mintedGrants).toContain("model-gateway");
+    // One read of the clock, so the minted credential never outlives the deadline under load.
+    const deadlineAt = Date.now() + 60_000;
     for (const run of ["pr-review", "improve-pr", "self-heal-pr"]) {
       const agent = (
         await mintGrants(
           launchGrants(settings, run),
           settings.mintedGrants ?? [],
-          Date.now() + 60_000,
-          () =>
-            Promise.resolve({ credential: "Bearer lease-token", expiresAt: Date.now() + 60_000 }),
+          deadlineAt,
+          () => Promise.resolve({ credential: "Bearer lease-token", expiresAt: deadlineAt }),
         )
       ).agent;
       const request = (over: {

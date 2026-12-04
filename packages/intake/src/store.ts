@@ -271,6 +271,31 @@ export class IntakeStore extends Context.Service<
       sha: string,
     ) => Effect.Effect<readonly RecordWithStatus[], StoreUnavailable>;
     /**
+     * The records of `run` in the repository whose inputs name issue `issue`, newest first, at most 50, with the
+     * status of their executions; a record admission kept no execution for is left out.
+     */
+    readonly issueExecutions: (
+      repo: string,
+      run: string,
+      issue: number,
+    ) => Effect.Effect<readonly RecordWithStatus[], StoreUnavailable>;
+    /**
+     * For each issue the repository's `run` records name, when its latest execution started and whether one has not
+     * concluded; a record admission kept no execution for is left out.
+     */
+    readonly issueStarts: (
+      repo: string,
+      run: string,
+    ) => Effect.Effect<
+      ReadonlyMap<number, { readonly started: number; readonly live: boolean }>,
+      StoreUnavailable
+    >;
+    /** The records of `run` in the repository whose execution has not concluded, held ones included, at most 50. */
+    readonly liveExecutions: (
+      repo: string,
+      run: string,
+    ) => Effect.Effect<readonly RecordWithStatus[], StoreUnavailable>;
+    /**
      * The keys of the repository's supersession groups that start with `prefix` and still have a live member, e.g.
      * every group of one pull request (FD-PROF-030).
      */
@@ -665,6 +690,57 @@ export const d1IntakeStore = (db: D1Like) =>
         db
           .prepare(`${SELECT} where r.repo = ? and r.sha = ? order by r.created_at`)
           .bind(repo, sha)
+          .all(),
+      ).pipe(Effect.map(({ results }) => (results as Row[]).map(fromRow))),
+    issueExecutions: (repo, run, issue) =>
+      query(() =>
+        db
+          .prepare(
+            `${SELECT} where r.repo = ? and r.run = ? and json_extract(r.inputs_json, '$.issue') = ?
+               and coalesce(e.status, case when h.execution_id is not null then '${HELD_STATUS}' end) is not null
+             order by r.created_at desc limit 50`,
+          )
+          .bind(repo, run, issue)
+          .all(),
+      ).pipe(Effect.map(({ results }) => (results as Row[]).map(fromRow))),
+    issueStarts: (repo, run) =>
+      query(() =>
+        db
+          .prepare(
+            `select json_extract(r.inputs_json, '$.issue') as issue, max(r.created_at) as started,
+               max(case when h.execution_id is not null
+                          or e.status not in (${[...TERMINAL_STATUSES].map((s) => `'${s}'`).join(", ")})
+                        then 1 else 0 end) as live
+             from intake_records r
+             left join mameko_executions e on e.id = r.execution_id
+             left join intake_held h on h.execution_id = r.execution_id
+             where r.repo = ? and r.run = ?
+               and (e.status is not null or h.execution_id is not null)
+             group by issue`,
+          )
+          .bind(repo, run)
+          .all(),
+      ).pipe(
+        Effect.map(
+          ({ results }) =>
+            new Map(
+              (results as { issue: number | null; started: number; live: number }[]).flatMap((r) =>
+                r.issue === null
+                  ? []
+                  : [[r.issue, { started: r.started, live: r.live === 1 }] as const],
+              ),
+            ),
+        ),
+      ),
+    liveExecutions: (repo, run) =>
+      query(() =>
+        db
+          .prepare(
+            `${SELECT} where r.repo = ? and r.run = ?
+               and (h.execution_id is not null or e.status not in (${[...TERMINAL_STATUSES].map((s) => `'${s}'`).join(", ")}))
+             order by r.created_at desc limit 50`,
+          )
+          .bind(repo, run)
           .all(),
       ).pipe(Effect.map(({ results }) => (results as Row[]).map(fromRow))),
     liveSupersessionGroups: (repo, prefix) =>

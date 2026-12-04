@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { LOCAL_AGENTIC_CATALOG } from "./catalog.ts";
+import { AGENTIC_CATALOG } from "./catalog.ts";
 import { fakeServices, payload, recorder } from "./fakes.test-support.ts";
 import {
   checkCommands,
@@ -19,6 +19,7 @@ import {
   MAX_HEADER,
   requirementsAdded,
   issueBranch,
+  issueDigest,
   IssueRead,
   IssueWorkspaces,
   issuePrompt,
@@ -426,6 +427,23 @@ describe("issue-pr", () => {
     expect((await run()).log.shells).toEqual([true]);
   });
 
+  it("[FD-AGT-140] concludes skipped for an issue whose title or body differs from the digest the run was admitted with, and proceeds when they match", async () => {
+    const issue = detail();
+    const digest = await Effect.runPromise(issueDigest(issue.title, issue.body));
+    expect((await run({ issue, input: { issueDigest: digest } })).result).toEqual({
+      _tag: "success",
+    });
+    for (const edited of [{ body: `${issue.body} and more` }, { title: "other" }]) {
+      const { result, log } = await run({
+        issue: detail(edited),
+        input: { issueDigest: digest },
+      });
+      expect(result).toEqual({ _tag: "skipped", detail: "not-applicable: issue-changed" });
+      expect(log.opened).toHaveLength(0);
+    }
+    expect((await run({ issue: detail({ body: "other" }) })).result).toEqual({ _tag: "success" });
+  });
+
   it("[FD-IFC-118] opens a workspace that runs checks only for a trusted author, and fails the run on infrastructure where a check cannot run as its workspace requires", async () => {
     expect((await run()).log.checks).toEqual([true]);
     const untrusted = await run({
@@ -640,8 +658,8 @@ describe("issue-pr", () => {
     expect(commitType(["enhancement"])).toBe("feat");
   });
 
-  it("is a local recipe declaring the edit loop, the description call, pr.propose and the issue- branch prefix", () => {
-    const entry = LOCAL_AGENTIC_CATALOG["issue-pr"];
+  it("declares the edit loop, the description call, pr.propose and the flare-dispatch/issue branch", () => {
+    const entry = AGENTIC_CATALOG["issue-pr"];
     expect(entry?.declaration.intentKinds).toEqual(["pr.propose"]);
     expect(entry?.declaration.callSites.map((c) => c.name)).toEqual([
       "edit-loop",
@@ -649,7 +667,8 @@ describe("issue-pr", () => {
       "acceptance",
       "revision",
     ]);
-    expect(entry?.declaration.writeback?.branchPrefix).toBe("issue-");
+    expect(entry?.declaration.writeback?.branch).toBe("flare-dispatch/issue");
+    expect(entry?.declaration.writeback?.branchPrefix).toBeUndefined();
     expect(entry?.declaration.dataClasses).toEqual({
       privateData: true,
       untrustedInput: true,

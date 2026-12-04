@@ -7,12 +7,25 @@
 import {
   GithubRead,
   InstallationQuota,
+  LABELLED_ISSUE_PAGE_SIZE,
+  LABELLED_ISSUE_PAGES,
+  type IssueSummary,
   type PullSummary,
 } from "@fractalboxdev/flare-dispatch-github";
+import { IssuePrParams } from "@fractalboxdev/flare-dispatch-agentic";
 import { Cause, Clock, Effect, Exit, Match, Option, Schema } from "effect";
 import { IntakeConfig } from "./config.ts";
 import { cronMatches, cronPeriodMs, parseCron } from "./cron.ts";
+import {
+  decideIssueFix,
+  FIX_PENDING_LABEL,
+  ISSUE_FIX_EVERY_MINUTES,
+  ISSUE_FIX_READS,
+  ISSUE_FIX_RUN,
+  ISSUE_LABEL_TRIGGER,
+} from "./issue-fix.ts";
 import type { WebhookEvent, WebhookFields } from "./event.ts";
+import { IntakeStore } from "./store.ts";
 import { submission } from "./submit.ts";
 import {
   entriesFor,
@@ -64,6 +77,13 @@ export const TickUnit = Schema.Union([
     /** How many of the next repository's matching schedules the earlier units already submitted (0 when absent). */
     submitted: Schema.optionalKey(Schema.Number),
   }),
+  Schema.TaggedStruct("issues", {
+    installation: Schema.Number,
+    scheduledAt: Schema.Number,
+    repoIndex: Schema.Number,
+    /** Index of the next labelled issue of the repository at `repoIndex` (0 when absent). */
+    issueIndex: Schema.optionalKey(Schema.Number),
+  }),
 ]);
 export type TickUnit = typeof TickUnit.Type;
 
@@ -77,6 +97,9 @@ export const planTick = (
     { _tag: "schedules", installation, scheduledAt, repoIndex: 0 },
     ...(minute % SWEEP_EVERY_MINUTES === 0
       ? [{ _tag: "sweep" as const, installation, scheduledAt, repoIndex: 0, pullsSeen: 0 }]
+      : []),
+    ...(minute % ISSUE_FIX_EVERY_MINUTES === 0
+      ? [{ _tag: "issues" as const, installation, scheduledAt, repoIndex: 0 }]
       : []),
   ]);
 };
@@ -333,10 +356,127 @@ const schedules = (unit: TickUnit & { readonly _tag: "schedules" }) =>
     return finished(outcome);
   });
 
+/** The D1 queries one labelled issue's checks make: the repository's live executions and the issue's. */
+const ISSUE_D1_QUERIES = 2;
+
+/**
+ * One installation's issue fixes: for each repository whose default-branch manifest lists `issue-pr` with the
+ * `issue-label` trigger, each open issue labelled `triage:fix-pending` that `decideIssueFix` admits is one `issue-pr`
+ * request pinned to the default branch's head, at most one admitted per repository per unit (FD-INT-075 to FD-INT-078).
+ */
+const issueFixes = (unit: TickUnit & { readonly _tag: "issues" }) =>
+  Effect.gen(function* () {
+    const github = yield* GithubRead;
+    const spent = budget();
+    spent.spend(1, 0);
+    const repos = yield* github.repositories(unit.installation);
+    let outcome = nothing;
+    const stop = (stoppedAt: UnitBound, repoIndex: number, issueIndex: number): UnitResult => ({
+      outcome,
+      next: { ...unit, repoIndex, issueIndex },
+      skipped: null,
+      stoppedAt,
+    });
+    for (let i = unit.repoIndex; i < repos.length; i++) {
+      const repo = repos[i]!;
+      const from = i === unit.repoIndex ? (unit.issueIndex ?? 0) : 0;
+      const read = spent.spend(4, MANIFEST_D1_QUERIES);
+      if (read !== null) return stop(read, i, from);
+      const defaultBranch = yield* github.defaultBranch(repo);
+      const head = yield* Effect.result(github.branchHead(repo, defaultBranch));
+      if (head._tag === "Failure") {
+        const e = head.failure;
+        if (e._tag === "GithubHttpError" && (e.status === 404 || e.status === 409)) continue;
+        return yield* Effect.fail(e);
+      }
+      const manifest = yield* readManifest(repo, head.success);
+      if (Option.isNone(manifest)) continue;
+      const entries = (yield* entriesFor(manifest.value, ISSUE_LABEL_TRIGGER, repo)).filter(
+        ({ run }) => run.name === ISSUE_FIX_RUN,
+      );
+      const first = entries[0];
+      if (first === undefined) continue;
+      const params = Schema.decodeUnknownOption(IssuePrParams)(first.entry.params ?? {});
+      if (Option.isNone(params)) continue;
+      const counted = spent.spend(0, 1);
+      if (counted !== null) return stop(counted, i, from);
+      const starts = yield* (yield* IntakeStore).issueStarts(repo, ISSUE_FIX_RUN);
+      // One fix at a time per repository: nothing is admitted while one has not concluded (FD-AGT-137).
+      if ([...starts.values()].some((s) => s.live)) continue;
+      // Read the labelled issues oldest first, leaving out those whose latest execution concluded and that have not
+      // changed since it started, so they never fill the window (FD-AGT-134).
+      const issues: IssueSummary[] = [];
+      for (let page = 1; page <= LABELLED_ISSUE_PAGES; page++) {
+        const listed = spent.spend(1, 0);
+        if (listed !== null) return stop(listed, i, from);
+        const read = yield* github.labelledIssues(repo, FIX_PENDING_LABEL, page);
+        issues.push(
+          ...read.issues.filter((c) => {
+            const earlier = starts.get(c.number);
+            return earlier === undefined || Date.parse(c.updatedAt) > earlier.started;
+          }),
+        );
+        if (read.last || issues.length >= LABELLED_ISSUE_PAGE_SIZE) break;
+      }
+      for (const [k, issue] of [...issues.entries()].slice(from)) {
+        const bound = spent.spend(ISSUE_FIX_READS, ISSUE_D1_QUERIES);
+        if (bound !== null) return stop(bound, i, k);
+        const decision = yield* decideIssueFix({
+          repo,
+          issue,
+          maintainerLabel: params.value.maintainerLabel,
+        });
+        if (decision._tag === "Refuse") {
+          yield* Effect.logInfo("issue fix not admitted", {
+            repo,
+            issue: issue.number,
+            reason: decision.reason,
+          });
+          continue;
+        }
+        // The submission is charged once the checks admit the issue; a unit that cannot afford it resumes here.
+        const submitBound = spent.spend(SUBMISSION_SUBREQUESTS, SUBMISSION_D1_QUERIES);
+        if (submitBound !== null) return stop(submitBound, i, k);
+        const [owner = "", name = ""] = repo.split("/");
+        const made = yield* submitEach([
+          submission({
+            run: first.run,
+            trigger: "cron",
+            label: first.entry.label ?? null,
+            repo,
+            sha: head.success,
+            ref: `refs/heads/${defaultBranch}`,
+            inputs: {
+              repo: { owner, name },
+              issue: issue.number,
+              baseBranch: defaultBranch,
+              issueDigest: decision.issueDigest,
+              ...(decision.maintainerAdmitted ? { allowUntrustedAuthor: true } : {}),
+            },
+            installation: unit.installation,
+            defaultBranch,
+            inputAssociations: [decision.authorAssociation],
+            issue: { number: issue.number, labelEventId: decision.labelEventId },
+            applyCooldown: false,
+          }),
+        ]);
+        outcome = merge(outcome, made);
+        // One fix at a time per repository: the rest wait for the next unit (FD-INT-077).
+        if (made.executions.length > 0) break;
+      }
+    }
+    return finished(outcome);
+  });
+
 /** Runs one unit the tick planned. */
 export const runTickUnit = (unit: TickUnit) =>
   Match.value(unit)
-    .pipe(Match.tag("sweep", sweep), Match.tag("schedules", schedules), Match.exhaustive)
+    .pipe(
+      Match.tag("sweep", sweep),
+      Match.tag("schedules", schedules),
+      Match.tag("issues", issueFixes),
+      Match.exhaustive,
+    )
     .pipe(
       Effect.catchTags({
         GithubHttpError: (e) => Effect.succeed(finished(nothing, e.message)),

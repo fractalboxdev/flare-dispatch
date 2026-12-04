@@ -20,7 +20,8 @@ import { httpDeployLedger } from "./worker-deploy.ts";
 /**
  * The edit loop's command: the image's coding-agent entry, `infra/v2/fd-edit-loop`, which runs the pinned Claude Code
  * headless in the checkout (FD-AGT-121). A loop that does not start or cannot reach its model route exits unavailable,
- * and a recipe that needs it records `infra: edit loop unavailable` (FD-AGT-067).
+ * and a recipe that needs it records `infra: edit loop unavailable` (FD-AGT-067). `issue-pr` starts it with `--no-shell` for an
+ * issue from an untrusted author, and with `FD_EDIT_LOOP_COMMANDS` for a trusted author's (FD-IFC-120).
  */
 export const EDIT_LOOP_COMMAND: readonly [string, ...string[]] = ["fd-edit-loop"];
 
@@ -36,15 +37,18 @@ export const REVIEW_LINT: ReviewLintTool = {
 /** The process's `fetch` at the time of each request; every request leaves through the Container's outbound handler. */
 const jobFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
 
-/** The runs a Container pool's device executor serves under a deployment. */
-export const cloudRuns = (deployment: Deployment) =>
+/** The runs a Container pool's device executor serves under a deployment, with the edit loop `editLoop` names. */
+export const cloudRuns = (
+  deployment: Deployment,
+  editLoop: readonly [string, ...string[]] = EDIT_LOOP_COMMAND,
+) =>
   runsFor(deployment, {
     kind: "cloud",
     gate: Layer.merge(containerGateLayers, httpDeployLedger(globalThis.fetch)),
     layers: containerAgenticLayers({
       fetch: jobFetch,
       env: process.env,
-      editLoop: EDIT_LOOP_COMMAND,
+      editLoop,
       reviewLint: REVIEW_LINT,
     }),
     scan: containerScanLayers(jobFetch),

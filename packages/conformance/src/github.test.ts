@@ -263,6 +263,7 @@ const unreadRecords = Layer.succeed(WritebackRecords, {
   modelCalls: () => Effect.die("a lookup reads no model call"),
   issuedCredentials: () => Effect.die("a lookup reads no issued credential"),
   runOf: () => Effect.die("a lookup reads no execution's run"),
+  issueOf: () => Effect.die("a lookup reads no execution's issue"),
 });
 
 /**

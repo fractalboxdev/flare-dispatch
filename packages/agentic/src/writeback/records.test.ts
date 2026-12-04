@@ -148,4 +148,20 @@ describe("writebackRecordsLayer", () => {
     expect(await calls("cloud")).toMatchObject({ _tag: "Success", success: false });
     expect(await calls("device")).toMatchObject({ _tag: "Failure", failure: { source: "device" } });
   });
+
+  it("[FD-AGT-139] answers the issue number of the recorded inputs, null for inputs that name none, and fails without a record", async () => {
+    const db = recordsDb();
+    db.exec(
+      `insert into intake_records values ('fix', '{"repo":{},"issue":7}'), ('other', '{"repo":{}}')`,
+    );
+    const issue = (id: string) =>
+      run(
+        Effect.flatMap(WritebackRecords, (r) => r.issueOf(id)),
+        db,
+        memoryBucket(),
+      );
+    expect(await issue("fix")).toMatchObject({ _tag: "Success", success: 7 });
+    expect(await issue("other")).toMatchObject({ _tag: "Success", success: null });
+    expect(await issue("none")).toMatchObject({ _tag: "Failure", failure: { source: "intake" } });
+  });
 });

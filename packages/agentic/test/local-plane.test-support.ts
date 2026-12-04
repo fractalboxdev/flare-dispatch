@@ -190,6 +190,7 @@ export const localPlane = async (opts: { readonly rate?: number } = {}) => {
     modelCalls: () => Effect.succeed(false),
     issuedCredentials: () => Effect.succeed([]),
     runOf: () => Effect.succeed(RUN),
+    issueOf: () => Effect.succeed(null),
   });
   const usage = Layer.succeed(CapacityUsage, { modelCalls: () => Effect.succeed(false) });
   const deps = Layer.mergeAll(store, records, usage, fakeGitLayer(repo));
@@ -262,7 +263,9 @@ export const localPlane = async (opts: { readonly rate?: number } = {}) => {
   const held = (executionId: string): ReadonlySet<string> =>
     new Set(
       (
-        sqlite.prepare("select intent_key from mameko_outbox where execution_id = ?").all(executionId) as {
+        sqlite
+          .prepare("select intent_key from mameko_outbox where execution_id = ?")
+          .all(executionId) as {
           intent_key: string;
         }[]
       ).map((r) => r.intent_key),

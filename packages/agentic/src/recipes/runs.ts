@@ -59,7 +59,9 @@ export const triagePrsRun = agenticRun("triage-prs", TriagePrsInput, runTriagePr
 
 export const releaseNotesRun = agenticRun("release-notes", ReleaseNotesInput, runReleaseNotes);
 
-/** The eight agentic runs, in catalogue order (FD-AGT-001). */
+export const issuePrRun = agenticRun("issue-pr", IssuePrInput, runIssuePr);
+
+/** The nine agentic runs, in catalogue order (FD-AGT-001). */
 export const agenticRuns = [
   prReviewRun,
   improvePrRun,
@@ -69,11 +71,10 @@ export const agenticRuns = [
   triagePrsRun,
   ciTriageRun,
   releaseNotesRun,
+  issuePrRun,
 ] as const;
 
 export const nextStepsRun = agenticRun("next-steps", NextStepsInput, runNextSteps);
 
-export const issuePrRun = agenticRun("issue-pr", IssuePrInput, runIssuePr);
-
 /** The local recipes, served only by `fd local run` (specs/runs/agentic.md § Local recipes). */
-export const localAgenticRuns = [nextStepsRun, issuePrRun] as const;
+export const localAgenticRuns = [nextStepsRun] as const;

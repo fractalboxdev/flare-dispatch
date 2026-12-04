@@ -90,6 +90,7 @@ const unreadRecords = Layer.succeed(WritebackRecords, {
   issuedCredentials: () =>
     Effect.fail(new StagedWriteReadFailed({ source: "credentials", detail: "unread" })),
   runOf: () => Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "unread" })),
+  issueOf: () => Effect.fail(new StagedWriteReadFailed({ source: "intake", detail: "unread" })),
 });
 
 const applierWith = (seen: string[]) =>
@@ -130,7 +131,7 @@ describe("the writeback appliers inside every actuator", () => {
     expect(seen).toEqual(["check.conclude"]);
   });
 
-  it("[FD-AGT-001] serves all eight agentic recipes from the run catalogue, each on a cloud executor", () => {
+  it("[FD-AGT-001] serves all nine agentic recipes from the run catalogue, each on a cloud executor", () => {
     for (const name of [
       "pr-review",
       "improve-pr",
@@ -140,6 +141,7 @@ describe("the writeback appliers inside every actuator", () => {
       "triage-prs",
       "ci-triage-pr",
       "release-notes",
+      "issue-pr",
     ]) {
       const found = lookupRun("production", name);
       expect(found._tag, name).toBe("Available");

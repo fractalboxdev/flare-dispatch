@@ -4,6 +4,8 @@
 import type { ApplyAnswer, IntentRow, LookupAnswer } from "@fractalboxdev/mameko-ports";
 import { Context, Effect, Exit, Match, Schema } from "effect";
 import { sanitizeModelText } from "../boundary.ts";
+import { TRUSTED_ASSOCIATIONS } from "../declaration.ts";
+import { CLOUD_ISSUE_BRANCH_PREFIX, ISSUE_PR_RUN } from "../recipes/issue-pr.ts";
 import { stagedWriteGate } from "../staged-write/gate.ts";
 import {
   BRANCH_PREFIX,
@@ -87,6 +89,11 @@ export class WritebackRecords extends Context.Service<
     ) => Effect.Effect<readonly string[], StagedWriteReadFailed>;
     /** The run of the execution, from the control plane's executions row; null for an execution with no row. */
     readonly runOf: (executionId: string) => Effect.Effect<string | null, StagedWriteReadFailed>;
+    /**
+     * The issue number of the `issue` field of the execution's recorded inputs; null for an execution whose inputs name
+     * none (FD-AGT-139).
+     */
+    readonly issueOf: (executionId: string) => Effect.Effect<number | null, StagedWriteReadFailed>;
   }
 >()("@fractalboxdev/flare-dispatch-agentic/WritebackRecords") {}
 
@@ -270,6 +277,16 @@ export const applyPrPropose = (config: ApplierConfig) => (row: IntentRow) =>
     });
     if (verdict._tag === "reject")
       return { _tag: "refused", reason: refusalReason(verdict.reasons) } satisfies ApplyAnswer;
+    // An `issue-pr` write stands only for the issue its inputs name, whose author GitHub still reports as trusted: the
+    // branch and the association are read here, never taken from the job sandbox (FD-AGT-139).
+    if (payload.run === ISSUE_PR_RUN) {
+      const issue = yield* (yield* WritebackRecords).issueOf(payload.executionId);
+      if (issue === null || manifest.branch !== `${CLOUD_ISSUE_BRANCH_PREFIX}${issue}`)
+        return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;
+      const author = yield* git.issueAuthorAssociation(repo, issue);
+      if (!TRUSTED_ASSOCIATIONS.has(author))
+        return { _tag: "refused", reason: "writeback: author-not-trusted" } satisfies ApplyAnswer;
+    }
     // The job sandbox wrote the manifest: the branch and labels it names stand only where the recipe declares them.
     if (!branchDeclared(manifest.branch, declaration.writeback.branch))
       return { _tag: "refused", reason: "writeback: branch-invalid" } satisfies ApplyAnswer;

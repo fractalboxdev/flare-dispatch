@@ -78,6 +78,8 @@ const recordsLayer = (
     fail?: boolean;
     /** The run the executions row records; null for no row, `fail` for a failed read. */
     run?: string | null | "fail";
+    /** The issue the execution's inputs name; null for none. */
+    issue?: number | null | "fail";
   } = {},
 ) =>
   Layer.succeed(WritebackRecords, {
@@ -94,6 +96,10 @@ const recordsLayer = (
           ),
     modelCalls: () => Effect.succeed(opts.modelCalls ?? false),
     issuedCredentials: () => Effect.succeed([]),
+    issueOf: () =>
+      opts.issue === "fail"
+        ? Effect.fail(new StagedWriteReadFailed({ source: "intake", detail: "down" }))
+        : Effect.succeed(opts.issue === undefined ? null : opts.issue),
     runOf: () =>
       opts.run === "fail"
         ? Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "down" }))
@@ -154,6 +160,107 @@ describe("pr.propose", () => {
       base: "main",
       head: "flare-dispatch/spec-drift",
       labels: ["spec-drift"],
+    });
+  });
+
+  describe("issue-pr", () => {
+    const issuePr = {
+      writebackFor: (run: string) => (run === "issue-pr" ? agenticWriteback(run) : undefined),
+      appLogin: "flare-dispatch[bot]",
+    };
+    const fix = (branch: string) =>
+      manifest({
+        branch,
+        message: "fix(specs): correct the table",
+        pr: { title: "fix(specs): correct the table", body: "Closes #7", draft: true, labels: [] },
+      });
+    const issueRow = (m: Manifest): IntentRow => ({
+      ...row(m),
+      payload: { executionId: "x1", run: "issue-pr", repo: { owner: "o", name: "r" }, manifest: m },
+    });
+    const applyIssue = (repo: FakeRepo, m: Manifest, issue: number | null = 7) =>
+      Effect.runPromise(
+        applyPrPropose(issuePr)(issueRow(m)).pipe(
+          Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer({ run: "issue-pr", issue }))),
+        ),
+      );
+    const repoWith = (association: string) => {
+      const repo = fakeRepo();
+      repo.issueAssociations.set(7, association);
+      return repo;
+    };
+
+    it("[FD-GH-109] opens a draft pull request from flare-dispatch/issue-<n> to the base branch, and refuses the local branch issue-<n>", async () => {
+      const repo = repoWith("MEMBER");
+      expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toEqual({
+        _tag: "applied",
+        externalRef: "https://github.com/o/r/pull/1",
+      });
+      expect(repo.pulls[0]).toMatchObject({
+        draft: true,
+        base: "main",
+        head: "flare-dispatch/issue-7",
+      });
+      const local = repoWith("MEMBER");
+      expect(await applyIssue(local, fix("issue-7"))).toMatchObject({ _tag: "refused" });
+      expect(local.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+    });
+
+    it("[FD-AGT-139] refuses a write for an issue whose author GitHub no longer reports as trusted, before any write", async () => {
+      for (const association of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"]) {
+        const repo = repoWith(association);
+        expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toEqual({
+          _tag: "refused",
+          reason: "writeback: author-not-trusted",
+        });
+        expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+      }
+      for (const association of ["OWNER", "MEMBER", "COLLABORATOR"])
+        expect((await applyIssue(repoWith(association), fix("flare-dispatch/issue-7")))._tag).toBe(
+          "applied",
+        );
+    });
+
+    it("[FD-AGT-139] leaves the row retryable, with no write, when the issue or author read fails, and refused on a 4xx", async () => {
+      for (const status of [0, 429, 500, 503]) {
+        const repo = repoWith("MEMBER");
+        repo.failNext = { call: "issueAuthorAssociation", status };
+        expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toMatchObject({
+          _tag: "retryable",
+        });
+        expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+      }
+      const gone = repoWith("MEMBER");
+      gone.failNext = { call: "issueAuthorAssociation", status: 404 };
+      expect(await applyIssue(gone, fix("flare-dispatch/issue-7"))).toMatchObject({
+        _tag: "refused",
+      });
+      expect(gone.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+      // The recorded input that cannot be read leaves the row retryable too.
+      const unread = repoWith("MEMBER");
+      const answer = await Effect.runPromise(
+        applyPrPropose(issuePr)(issueRow(fix("flare-dispatch/issue-7"))).pipe(
+          Effect.provide(
+            Layer.merge(fakeGitLayer(unread), recordsLayer({ run: "issue-pr", issue: "fail" })),
+          ),
+        ),
+      );
+      expect(answer).toMatchObject({ _tag: "retryable" });
+      expect(unread.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+    });
+
+    it("[FD-AGT-139] refuses a branch other than the one of the issue the inputs name, and an execution whose inputs name none", async () => {
+      const other = repoWith("MEMBER");
+      expect(await applyIssue(other, fix("flare-dispatch/issue-8"))).toEqual({
+        _tag: "refused",
+        reason: "writeback: branch-invalid",
+      });
+      const none = repoWith("MEMBER");
+      expect(await applyIssue(none, fix("flare-dispatch/issue-7"), null)).toMatchObject({
+        _tag: "refused",
+        reason: "writeback: branch-invalid",
+      });
+      expect([...other.calls, ...none.calls].filter((c) => WRITES.includes(c))).toEqual([]);
     });
   });
 

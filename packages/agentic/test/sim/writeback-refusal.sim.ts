@@ -250,6 +250,7 @@ export const runScenario = async (seed: number): Promise<Observation> => {
       modelCalls: () => Effect.succeed(true),
       issuedCredentials: () => Effect.succeed([]),
       runOf: () => Effect.succeed(RUN),
+      issueOf: () => Effect.succeed(null),
     });
     const git = fakeGitLayer(repo);
     const config = {

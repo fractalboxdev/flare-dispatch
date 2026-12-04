@@ -239,6 +239,7 @@ const fakeGithub = (repos: Readonly<Record<string, { base: string; openPull?: nu
     Effect.sync(() => (writes.push({ via: `git:${call}`, repo: key(r), detail }), a));
   const git = Layer.succeed(GitData, {
     defaultBranch: () => read("defaultBranch", "main"),
+    issueAuthorAssociation: () => read("issueAuthorAssociation", "MEMBER"),
     branchProtected: (_r, branch) => read("branchProtected", branch === "main"),
     refSha: (r, branch) => read("refSha", refs.get(`${key(r)}:${branch}`) ?? null),
     compareStatus: (_r, head, commit) =>
@@ -434,7 +435,10 @@ const outboxRows = (db: D1Like) =>
     kind: string;
     state: string;
     payload_json: string;
-  }>(db, "select execution_id, intent_key, kind, state, payload_json from mameko_outbox order by id");
+  }>(
+    db,
+    "select execution_id, intent_key, kind, state, payload_json from mameko_outbox order by id",
+  );
 
 describe("an agentic recipe's repository writes on the composed control plane", () => {
   it("reach GitHub only as outbox rows of the accepted epoch, pr.propose and pr.close through the agentic appliers", async () => {
@@ -454,7 +458,9 @@ describe("an agentic recipe's repository writes on the composed control plane", 
       files: [{ path: "specs/api.md", content: text }],
     });
     await runSpecDrift(plane, { id: "x1", epoch: 1, scope: "o/r" }, drifted, drift("epoch one\n"));
-    await plane.db.prepare("update mameko_placements set epoch = 2 where execution_id = 'x1'").run();
+    await plane.db
+      .prepare("update mameko_placements set epoch = 2 where execution_id = 'x1'")
+      .run();
     await runSpecDrift(plane, { id: "x1", epoch: 2, scope: "o/r" }, drifted, drift("epoch two\n"));
 
     // x2 is in sync, so the run closes the open spec-drift pull request.

@@ -11,13 +11,16 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   AgentLease,
+  IssuePrInput,
   SuppressionLedger,
   SuppressionReadFailed,
   TriageIssuesInput,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import {
   cloudAgenticLayers,
+  issueFileReadLayer,
   issuesFileReadLayer,
+  prefetchIssue,
   prefetchIssues,
   type ArtifactSink,
   type CloudAgenticServices,
@@ -142,6 +145,31 @@ const setupIssuesRead = (
     return issuesFileReadLayer(file);
   });
 
+/** The run whose issue read happens in the setup phase, and the scratch file it reads in the agent phase. */
+export const SETUP_ISSUE_READER = "issue-pr";
+export const ISSUE_FILE = "issue.json";
+
+/**
+ * `issue-pr`'s issue read before the setup phase ends: the issue, fetched under the setup grants to a file outside the
+ * checkout, and the `IssueRead` over that file its agent phase uses, so the edit loop beside an untrusted author's text
+ * reaches no GitHub host (FD-AGT-131). Any other run reads nothing here.
+ */
+const setupIssueRead = (
+  run: string,
+  input: unknown,
+  scratch: string,
+  fetch: typeof globalThis.fetch,
+) =>
+  Effect.gen(function* () {
+    if (run !== SETUP_ISSUE_READER) return undefined;
+    const { repo, issue } = yield* Schema.decodeUnknownEffect(IssuePrInput)(input).pipe(
+      Effect.mapError((e) => new CloudLeaseMissing({ detail: e.message })),
+    );
+    const file = join(scratch, ISSUE_FILE);
+    yield* prefetchIssue(`${repo.owner}/${repo.name}`, issue, file, fetch);
+    return issueFileReadLayer(file);
+  });
+
 /** What the Container entry fixes for every agentic lease. */
 export interface ContainerAgenticOptions {
   /** The job's `fetch`; every request leaves through the Container's outbound handler. */
@@ -179,6 +207,8 @@ export const containerAgenticLayers = (
         checkout.root,
         options.fetch,
       );
+      const scratch = yield* scratchDir("fd-scratch-");
+      const issueRead = yield* setupIssueRead(lease.run, lease.input, scratch, options.fetch);
       yield* exec.endSetup();
       const artifact = yield* Artifact;
       const stagingDir = yield* scratchDir("fd-staging-");
@@ -196,7 +226,9 @@ export const containerAgenticLayers = (
         env: options.env,
         credentials: [],
         suppressionLedger: unreachableSuppressionLedger,
+        scratchDir: scratch,
         ...(issuesRead === undefined ? {} : { issuesRead }),
+        ...(issueRead === undefined ? {} : { issueRead }),
       });
     }),
   );

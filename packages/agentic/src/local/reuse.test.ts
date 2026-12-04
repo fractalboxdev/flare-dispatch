@@ -277,6 +277,7 @@ const gateHarness = async (
     modelCalls: () => Effect.succeed(false),
     issuedCredentials: () => Effect.succeed([]),
     runOf: () => Effect.succeed(null),
+    issueOf: () => Effect.succeed(null),
   });
   const usage = Layer.succeed(CapacityUsage, {
     modelCalls: () =>

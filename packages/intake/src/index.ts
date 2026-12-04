@@ -57,6 +57,16 @@ export {
 } from "./event.ts";
 export { errorResponse, json } from "./http.ts";
 export {
+  decideIssueFix,
+  FIX_PENDING_LABEL,
+  ISSUE_FIX_EVERY_MINUTES,
+  ISSUE_FIX_READS,
+  ISSUE_FIX_REPO_CAP,
+  ISSUE_FIX_RUN,
+  ISSUE_LABEL_TRIGGER,
+  type IssueFixDecision,
+} from "./issue-fix.ts";
+export {
   intakeLayer,
   profileClassResolver,
   profileRequestOf,

@@ -125,6 +125,7 @@ export const submission = (
   idempotency: null,
   followOn: null,
   release: null,
+  issue: null,
   attempt: 1,
   cronMinute: null,
   local: null,
