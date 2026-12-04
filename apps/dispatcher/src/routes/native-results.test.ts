@@ -54,9 +54,9 @@ const open = async () => {
   await Effect.runPromise(makeNativeResultR2(bindings.bucket, controller.actorLogin).publish({
     request, api: completedApi, ...captured, verifiedAt: now,
   }, now));
-  const env: Env = { ...makeFakeEnv({ hmacSecret: "fixture-native-reader-key", githubAppId: "42",
+  const env: Env = { ...makeFakeEnv({ hmacSecret: "fixture-consumer-hmac", workerSigningSecret: "fixture-native-reader-key", githubAppId: "42",
     workflow: makeFakeWorkflow(), storage: makeFakeR2() }), RUNS_METADATA: bindings.db, RUNS_STORAGE: bindings.bucket };
-  const authorization = await signNativeResultToken(env.HMAC_SECRET!, binding);
+  const authorization = await signNativeResultToken(env.GITHUB_APP_PRIVATE_KEY!, binding);
   return { ...bindings, env, binding, authorization };
 };
 const post = (body: unknown, authorization?: string, query = "") => new Request(`https://worker.test/v1/native-results/read${query}`, {
@@ -75,7 +75,7 @@ describe("authenticated native result HTTP reads", () => {
     const storage = makeFakeR2();
     const get = vi.spyOn(storage.binding, "get");
     const prepare = vi.fn(() => { throw new Error("fixture storage accessed before body admission"); });
-    const env = { ...makeFakeEnv({ hmacSecret: "fixture-key", workflow: makeFakeWorkflow(), storage }),
+    const env = { ...makeFakeEnv({ hmacSecret: "fixture-key", workerSigningSecret: "fixture-worker-key", workflow: makeFakeWorkflow(), storage }),
       RUNS_METADATA: { prepare } as unknown as D1Database };
     const input = new Request("https://worker.test/v1/native-results/read", { method: "POST",
       headers: { authorization: `Bearer ${"a".repeat(22)}`, "content-type": "application/json" },
@@ -114,6 +114,7 @@ describe("authenticated native result HTTP reads", () => {
       const db = vi.spyOn(f.db, "prepare"), storage = vi.spyOn(f.bucket, "get");
       for (const input of [
         post({ binding: f.binding }), post({ binding: f.binding }, "Bearer invalid"),
+        post({ binding: f.binding }, await signNativeResultToken(f.env.HMAC_SECRET, f.binding)),
         post({ binding: { ...f.binding, base: "4".repeat(40) } }, f.authorization),
         post({ binding: f.binding }, undefined, `?token=${f.authorization.slice(7)}`),
       ]) expect([400, 401]).toContain((await handleRequest(input, f.env)).status);

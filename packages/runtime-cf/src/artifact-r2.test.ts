@@ -5,7 +5,7 @@
 // a `/v1/artifacts/...`-shaped URL.
 
 import { Effect, Exit } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Artifact } from "@fractalboxdev/flare-dispatch-core";
 import { createHash } from "node:crypto";
 import { makeR2ArtifactLive } from "./artifact-r2";
@@ -21,6 +21,22 @@ describe("R2ArtifactLive", () => {
   });
   afterEach(async () => {
     await bindings.dispose();
+  });
+
+  it("returns the Worker's signed URL for uploads and listing, with the requested TTL", async () => {
+    const source = `logs/${EXECUTION_ID}/exec.ndjson`;
+    await bindings.bucket.put(source, "log");
+    const signUrl = vi.fn(async () => "https://dispatcher.example/signed?exp=123&sig=fixture");
+    const layer = makeR2ArtifactLive(bindings.bucket, EXECUTION_ID, undefined, "https://dispatcher.example", signUrl);
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const artifact = yield* Artifact;
+      const url = yield* artifact.upload({ name: "step.log", path: source, signedUrlTTL: "1 hour" });
+      const listed = yield* artifact.list({ executionId: EXECUTION_ID });
+      return { url, listed };
+    }).pipe(Effect.provide(layer)));
+    expect(result.url).toContain("?exp=123&sig=fixture");
+    expect(result.listed[0]?.url).toBe(result.url);
+    expect(signUrl).toHaveBeenCalledWith(EXECUTION_ID, "step.log", "https://dispatcher.example", 3600);
   });
 
   it("imports verified bytes and leaves no usable artifact after refused streams", async () => {

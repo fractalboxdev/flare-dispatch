@@ -102,7 +102,7 @@ Three layers, closest first:
    and completed, green and red, on every dispatch path — carries
    **"view full logs ↗"**, which opens the readable log viewer
    (`<origin>/logs/<instance-id>?t=<token>`; the token is signed with
-   `LOG_LINK_SECRET`, falling back to `HMAC_SECRET`, and the link is omitted
+   `LOG_LINK_SECRET`, falling back to `GITHUB_APP_PRIVATE_KEY`, with a 30-day expiry; the link is omitted
    when neither secret is set). A check-run is as public as its repository, so
    it never links the Cloudflare Workflows instance page, whose URL carries
    your account id; the Access-gated viewer and executions API link it

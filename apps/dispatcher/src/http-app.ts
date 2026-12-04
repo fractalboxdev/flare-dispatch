@@ -472,6 +472,7 @@ const artifactsRoute = Effect.gen(function* () {
     .join("/");
   return yield* runLegacy(() =>
     handleArtifact(
+      request,
       env,
       decodeURIComponent(segs[2] ?? ""),
       decodeURIComponent(segs[3] ?? ""),

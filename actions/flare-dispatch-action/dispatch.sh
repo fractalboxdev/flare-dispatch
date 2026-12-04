@@ -93,7 +93,7 @@ assert_mode() {
 }
 
 # --- required inputs + endpoint ----------------------------------------------
-# Strip a single trailing slash and reject any non-http(s) scheme before it can
+# Strip a single trailing slash and require HTTPS before credentials reach curl.
 # reach curl (keeps file://, data:, and metadata-only URLs out). Sets $ENDPOINT.
 
 validate_inputs() {
@@ -103,9 +103,9 @@ validate_inputs() {
 
   ENDPOINT="${INPUT_ENDPOINT%/}"
   case "$ENDPOINT" in
-    https://* | http://*) : ;;
+    https://*) : ;;
     *)
-      err "'endpoint' must start with http:// or https:// — got: ${ENDPOINT}"
+      err "'endpoint' must start with https://."
       exit 1
       ;;
   esac
@@ -298,6 +298,36 @@ sign_body() {
   SIGNATURE="sha256=${sig_hex}"
 }
 
+# GitHub issues the caller identity only to jobs with permissions: id-token: write.
+request_oidc_token() {
+  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+    err "GitHub Actions OIDC is unavailable. Grant the calling job permissions: id-token: write."
+    exit 1
+  fi
+  local oidc_url separator oidc_response oidc_headers oidc_token
+  case "$ACTIONS_ID_TOKEN_REQUEST_URL" in
+    https://*) : ;;
+    *) err "GitHub Actions OIDC request URL must use HTTPS."; exit 1 ;;
+  esac
+  separator='?'
+  case "$ACTIONS_ID_TOKEN_REQUEST_URL" in *\?*) separator='&' ;; esac
+  oidc_url="${ACTIONS_ID_TOKEN_REQUEST_URL}${separator}audience=flare-dispatch"
+  mktmp oidc_response
+  mktmp oidc_headers
+  printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >"$oidc_headers"
+  if ! curl --silent --show-error --fail --connect-timeout 5 --max-time 20 \
+    --header "@${oidc_headers}" --output "$oidc_response" "$oidc_url" 2>/dev/null; then
+    err "GitHub Actions OIDC token request failed. Check permissions: id-token: write."
+    exit 1
+  fi
+  if ! oidc_token="$(jq -er '.value | select(type == "string") | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"))' "$oidc_response" 2>/dev/null)"; then
+    err "GitHub Actions OIDC token response is malformed."
+    exit 1
+  fi
+  mktmp DISPATCH_AUTH_HEADERS
+  printf 'Authorization: Bearer %s\n' "$oidc_token" >"$DISPATCH_AUTH_HEADERS"
+}
+
 # --- idempotency key + URL ---------------------------------------------------
 # {run}[-{checkLabel}]-{repo}-{sha12}[-attempt-{N}] so the POST retries of one
 # step collapse onto one execution at the receiver, while two steps dispatching
@@ -358,6 +388,7 @@ post_with_retry() {
       -H 'Content-Type: application/json' \
       -H "X-FlareDispatch-Signature: ${SIGNATURE}" \
       -H "Idempotency-Key: ${IDEMPOTENCY_KEY}" \
+      --header "@${DISPATCH_AUTH_HEADERS}" \
       --data-binary "@${BODY_FILE}")"
     curl_rc=$?
     set -e
@@ -368,6 +399,10 @@ post_with_retry() {
       202) break ;;
       401)
         err "FlareDispatch dispatch failed (HTTP 401): ${resp}"
+        if jq -e '.reason | strings | startswith("oidc_")' >/dev/null 2>&1 <<<"$resp"; then
+          err "OIDC identity refused. Check id-token: write, the action commit pin, and the dispatch repository."
+          exit 1
+        fi
         err "HMAC drift: the hmac-secret input and the Dispatcher's HMAC_SECRET differ."
         note "  Set both from the same value (gh secret set, wrangler secret put HMAC_SECRET)."
         note "  A trailing newline pasted into one side and not the other is the usual cause."
@@ -428,6 +463,7 @@ main() {
   assemble_body
   sign_body "$BODY_FILE"
   compute_targets
+  request_oidc_token
   post_with_retry
   emit_outputs
 }

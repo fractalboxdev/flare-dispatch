@@ -97,11 +97,11 @@ describe("GET /v1/mailbox/:localPart", () => {
     expect(res.status).toBe(503);
   });
 
-  it("falls back to HMAC_SECRET when MAILBOX_LINK_SECRET is unset", async () => {
+  it("falls back to GITHUB_APP_PRIVATE_KEY when MAILBOX_LINK_SECRET is unset", async () => {
     const exp = Math.floor(Date.now() / 1000) + 300;
     const token = await signMailboxToken("hmac-fallback", LOCAL, exp);
     const { db } = fakeDb(messageRow);
-    const env = { HMAC_SECRET: "hmac-fallback", RUNS_METADATA: db } as unknown as Env;
+    const env = { GITHUB_APP_PRIVATE_KEY: "hmac-fallback", RUNS_METADATA: db } as unknown as Env;
     const res = await handleMailboxRead(env, LOCAL, url(LOCAL, exp, token));
     expect(res.status).toBe(200);
   });

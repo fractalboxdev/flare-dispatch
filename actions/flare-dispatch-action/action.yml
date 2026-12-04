@@ -11,7 +11,7 @@
 # All logic lives in ./dispatch.sh; this manifest only maps `with:` inputs onto
 # the `INPUT_*` env the script reads.
 name: FlareDispatch
-description: Dispatch a FlareDispatch run — HMAC-signs the request and POSTs it to your Dispatcher.
+description: Dispatch a FlareDispatch run with HMAC and GitHub Actions OIDC. Requires permissions id-token write on the calling job.
 author: fractalboxdev
 branding:
   icon: zap
@@ -25,7 +25,7 @@ inputs:
     description: Dispatcher base URL, e.g. https://flare-dispatch.<account>.workers.dev
     required: true
   hmac-secret:
-    description: Shared HMAC secret — the same value as the Worker's HMAC_SECRET.
+    description: Shared HMAC secret matching the Worker's HMAC_SECRET. The calling job also requires permissions id-token write for repository-bound OIDC.
     required: true
   inputs:
     description: JSON object of run inputs. Validated against the run's Schema on the Worker side.

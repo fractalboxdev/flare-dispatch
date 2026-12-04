@@ -23,6 +23,8 @@ import { logSections } from "@fractalboxdev/flare-dispatch-runtime-cf/log-names"
 
 import type { ExecutionRow, StepRow } from "../executions-read";
 import { gateLogAccess } from "../log-auth";
+import { buildArtifactUrl, resolveArtifactSecret } from "../artifact-token";
+import { buildLogsUrl } from "../log-token";
 import { CurrentEnv, ExecutionsRead, LogToken } from "../ports";
 import { workflowDashboardUrl } from "../dashboard-url";
 
@@ -150,7 +152,6 @@ export const handleExecutionDetail = (
     if (denied !== null) return denied;
 
     const reads = yield* ExecutionsRead;
-    const logTokens = yield* LogToken;
     const rowOpt = yield* reads.get(executionId);
     if (Option.isNone(rowOpt)) {
       return json({ error: "execution_not_found", message: `no execution "${executionId}"` }, 404);
@@ -160,7 +161,8 @@ export const handleExecutionDetail = (
     const origin = env.PUBLIC_ORIGIN ?? url.origin;
     // Re-derive THIS execution's token to self-link the log files (the caller
     // already proved possession of it via the gate).
-    const token = Option.getOrElse(yield* logTokens.token(executionId), () => "");
+    const token = url.searchParams.get("t")!;
+    const remainingSec = Number(token.split(".")[0]) - Math.floor(Date.now() / 1000);
 
     const [steps, logList, artifactList] = yield* Effect.all([
       reads.steps(executionId),
@@ -195,17 +197,18 @@ export const handleExecutionDetail = (
     // Top-level artifact objects only (skip the upload-time browse expansion
     // keys nested under `<name>/…`).
     const artifactPrefix = `artifacts/${executionId}/`;
-    const artifacts = artifactList.objects
+    const artifactSecret = resolveArtifactSecret(env);
+    const artifacts = yield* Effect.promise(() => Promise.all(artifactList.objects
       .map((o) => ({ name: o.key.slice(artifactPrefix.length), size: o.size }))
       .filter((a) => a.name.length > 0 && !a.name.includes("/"))
-      .map((a) => ({
+      .map(async (a) => ({
         name: a.name,
         size: a.size,
-        url: `/v1/artifacts/${encodeURIComponent(executionId)}/${encodeURIComponent(a.name)}`,
-      }));
+        url: artifactSecret === undefined ? "" : await buildArtifactUrl(artifactSecret, executionId, a.name, "", remainingSec),
+      }))));
 
     const dashboardUrl = workflowDashboardUrl(env.CLOUDFLARE_ACCOUNT_ID, row.id);
-    const logsUrl = Option.getOrUndefined(yield* logTokens.logsUrl(origin, row.id));
+    const logsUrl = buildLogsUrl(origin, row.id, token);
 
     return json(
       {

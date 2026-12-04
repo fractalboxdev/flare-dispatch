@@ -1,48 +1,9 @@
-// FlareDispatch Dispatcher — per-execution log-viewer capability tokens.
-//
-// The log-viewer surfaces (`/logs/:execution`, `/v1/executions/:id`,
-// `/v1/executions/:id/logs[/:file]`) serve the COMPLETE raw stdout/stderr of
-// every command a run executed — which routinely contains secrets (`set -x`
-// traces, env dumps, tokens smuggled into URLs). The existing
-// `/v1/artifacts/:execution/:name` route is unauthenticated-by-id, but it only
-// serves what a run *explicitly promoted* via `artifact.upload` (an
-// operator-curated subset); the log routes serve everything, retroactively.
-//
-// And the execution id is DERIVABLE, not opaque: the dispatch path builds it as
-// `{run}:{owner_repo}:{sha12}` (routes/dispatch.ts `semanticInstanceId`) — run
-// names ship in this open-source repo's registry, repo+sha are public GitHub
-// data — so "obscure id" is no barrier at all. A reviewer (the security panel,
-// `.tmp/log-viewer-design-review.md` § B2) flagged that exposing raw logs on a
-// guessable id is materially worse than the artifacts precedent.
-//
-// So every per-execution surface requires a CAPABILITY TOKEN bound to the
-// execution id:
-//
-//   token = base64url( HMAC-SHA256( k_logs, executionId ) )[0..22)   // 132 bits
-//   k_logs = HKDF-SHA256( ikm, salt="", info="flare-dispatch/log-link/v1" )
-//
-// `k_logs` is HKDF-derived (domain-separated by the `info` label) so a log
-// token can never be confused with — or forged from — a dispatch HMAC, even
-// when both derive from the same input keying material.
-//
-// --- Key material: LOG_LINK_SECRET, falling back to HMAC_SECRET --------------
-//
-// `ikm` prefers a dedicated `LOG_LINK_SECRET` secret. When unset it falls back
-// to `HMAC_SECRET` — which every Action-mode deploy already provisions and the
-// deploy workflow re-syncs on every push — so the viewer is tokened-by-default
-// with ZERO new repo secrets. The HKDF label keeps the derived key independent
-// of the raw-bytes HMAC the dispatch route verifies, so reuse is safe. When
-// NEITHER is set (a degenerate deploy), the routes default-DENY (`503`): the
-// token surface is never silently default-open.
-//
-// Residual risk, documented in specs/05-byoc.md: a token embedded in a *public*
-// repo's check-run is itself public — that is a per-run disclosure the operator
-// makes by publishing the link. The token's job is to stop DERIVATION: private
-// repos, executions never linked anywhere, and retroactive enumeration of
-// history all stay closed.
+// Expiring per-execution log and demo links, signed with Worker-only key material.
 
 import { makeCapabilityToken } from "./capability-token";
 import type { Env } from "./env";
+import { REVIEW_LINK_TTL_SEC } from "./artifact-token";
+import { resolveWorkerSigningSecret } from "./worker-signing-secret";
 
 /** HKDF `info` label — domain-separates `k_logs` from the dispatch HMAC key. */
 const HKDF_INFO = "flare-dispatch/log-link/v1";
@@ -65,25 +26,38 @@ export const isValidExecutionId = (id: string): boolean => EXECUTION_ID_RE.test(
 
 /**
  * The keying material for log tokens: a dedicated `LOG_LINK_SECRET` if set,
- * else `HMAC_SECRET`. `undefined` only when neither is present (→ the routes
+ * else `GITHUB_APP_PRIVATE_KEY`. `undefined` only when neither is present (→ the routes
  * default-deny). Empty strings are treated as unset.
  */
 export const resolveLogLinkSecret = (env: Env): string | undefined => {
   const dedicated = env.LOG_LINK_SECRET;
   if (typeof dedicated === "string" && dedicated.length > 0) return dedicated;
-  const hmac = env.HMAC_SECRET;
-  if (typeof hmac === "string" && hmac.length > 0) return hmac;
-  return undefined;
+  return resolveWorkerSigningSecret(env);
 };
 
 /** Mint the capability token for `executionId` under the given key material. */
-export const signLogToken = token.sign;
+export const signLogToken = async (
+  secret: string,
+  execution: string,
+  exp = Math.floor(Date.now() / 1000) + REVIEW_LINK_TTL_SEC,
+): Promise<string> => `${exp}.${await token.sign(secret, JSON.stringify([execution, exp]))}`;
 
 /**
  * Verify a presented token for `executionId`. Recomputes the expected token and
  * compares constant-time. `false` for a missing/short token or any mismatch.
  */
-export const verifyLogToken = token.verify;
+export const verifyLogToken = async (
+  secret: string,
+  execution: string,
+  presented: string | null | undefined,
+  now = Math.floor(Date.now() / 1000),
+): Promise<boolean> => {
+  const parts = presented?.split(".");
+  if (parts?.length !== 2 || !/^[1-9][0-9]{0,15}$/.test(parts[0]!)) return false;
+  const exp = Number(parts[0]);
+  if (!Number.isSafeInteger(exp) || exp <= now || exp > now + REVIEW_LINK_TTL_SEC) return false;
+  return token.verify(secret, JSON.stringify([execution, exp]), parts[1]);
+};
 
 /**
  * Build the tokened log-viewer URL for an execution — the link embedded in the

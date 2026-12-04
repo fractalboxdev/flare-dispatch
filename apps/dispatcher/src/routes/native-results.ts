@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { NativeArtifactPath, NativeReadBinding, NativeReceiptRefused } from "@fractalboxdev/flare-dispatch-core";
 import { makeNativeResultR2, readNativeResultOwnerD1 } from "@fractalboxdev/flare-dispatch-runtime-cf/native";
 import type { Env } from "../env";
+import { resolveWorkerSigningSecret } from "../worker-signing-secret";
 import { verifyNativeResultToken } from "../native-result-token";
 import { NativeBodyRefused, decodeNativeBody, readNativeBody } from "../native-body";
 
@@ -23,7 +24,7 @@ const readInput = (request: Request) => Effect.gen(function* () {
 export const handleNativeResultRead = (request: Request, env: Env): Promise<Response> => Effect.runPromise(
   Effect.gen(function* () {
     if (new URL(request.url).search !== "") return json({ error: "invalid_native_reader_request" }, 400);
-    const ikm = env.HMAC_SECRET ?? "";
+    const ikm = resolveWorkerSigningSecret(env) ?? "";
     if (ikm === "") return json({ error: "native_reader_not_configured" }, 503);
     const authorization = request.headers.get("authorization");
     if (authorization === null) return json({ error: "native_reader_unauthorized" }, 401);

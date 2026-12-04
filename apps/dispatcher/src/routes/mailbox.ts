@@ -66,7 +66,7 @@ export const handleMailboxRead = async (
       {
         error: "mailbox_not_configured",
         message:
-          "neither MAILBOX_LINK_SECRET nor HMAC_SECRET is set; the mailbox read surface is off on this deploy",
+          "neither MAILBOX_LINK_SECRET nor GITHUB_APP_PRIVATE_KEY is set; the mailbox read surface is off on this deploy",
       },
       503,
     );

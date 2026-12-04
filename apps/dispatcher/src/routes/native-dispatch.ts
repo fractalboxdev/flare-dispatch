@@ -3,6 +3,7 @@ import { NativeReceiptRefused, admitNativeRequest } from "@fractalboxdev/flare-d
 import { parseNativeControllerAppId } from "@fractalboxdev/flare-dispatch-github-app";
 import type { Env } from "../env";
 import { SIGNATURE_HEADER, verify } from "../hmac";
+import { gateGithubOidc } from "../github-oidc";
 import { NativeBodyRefused, decodeNativeBody, readNativeBody } from "../native-body";
 import { nativeWorkflowId, readNativeWorkflowPolicy } from "../native-workflow-policy";
 
@@ -31,6 +32,8 @@ export const handleNativeDispatch = (request: Request, env: Env) => Effect.runPr
     Effect.mapError(() => new NativeBodyRefused({ status: 400 })),
   );
   const admitted = yield* admitNativeRequest(raw).pipe(Effect.mapError(() => new NativeBodyRefused({ status: 400 })));
+  const oidcRefusal = yield* Effect.promise(() => gateGithubOidc(request, admitted.repo, env.DISPATCH_OIDC_AUDIENCE));
+  if (oidcRefusal !== null) return oidcRefusal;
   if (admitted.repo !== policy.repo || admitted.executor_ref !== policy.executor_ref || admitted.dispatch_ref !== policy.dispatch_ref)
     return json({ error: "native_dispatch_scope_refused" }, 403);
   const id = yield* Effect.promise(() => nativeWorkflowId(admitted));

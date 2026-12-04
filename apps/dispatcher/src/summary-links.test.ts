@@ -21,7 +21,7 @@ const viewerUrl = async (secret: string): Promise<string> =>
 
 describe("logLinksSuffix", () => {
   it("carries the signed viewer link and never a Cloudflare dashboard link", async () => {
-    const env = { HMAC_SECRET: "hmac-secret" } as unknown as Env;
+    const env = { GITHUB_APP_PRIVATE_KEY: "hmac-secret" } as unknown as Env;
     const secret = resolveLogLinkSecret(env);
     expect(secret).toBe("hmac-secret");
     const logsUrl = await viewerUrl(secret as string);
@@ -37,7 +37,7 @@ describe("logLinksSuffix", () => {
   });
 
   it("is empty when no key material is configured", () => {
-    // A deploy with neither LOG_LINK_SECRET nor HMAC_SECRET → no secret → the
+    // A deploy with neither LOG_LINK_SECRET nor GITHUB_APP_PRIVATE_KEY → no secret → the
     // workflow never mints a token, and the verdict line renders link-less.
     const env = {} as unknown as Env;
     expect(resolveLogLinkSecret(env)).toBeUndefined();

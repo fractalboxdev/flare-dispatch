@@ -60,17 +60,10 @@ export interface Env {
    * `wrangler secret put HMAC_SECRET`.
    */
   readonly HMAC_SECRET: string;
+  /** Fixed action audience; operator overlays may explicitly repeat this value. */
+  readonly DISPATCH_OIDC_AUDIENCE?: string;
 
-  /**
-   * Optional dedicated keying material for the per-execution log-viewer
-   * capability tokens (apps/dispatcher/src/log-token.ts). A Worker secret. When
-   * unset, log tokens derive from `HMAC_SECRET` instead (every Action-mode
-   * deploy has one, and the deploy workflow re-syncs it), so the viewer is
-   * tokened-by-default with no extra secret. Set a dedicated value on a
-   * webhook-only deploy that omits `HMAC_SECRET`, or to rotate log links
-   * independently of the dispatch HMAC. Absent AND `HMAC_SECRET` absent → the
-   * per-execution log routes default-deny (`503`).
-   */
+  /** Log and artifact links use this Worker-only secret or the App private key. */
   readonly LOG_LINK_SECRET?: string;
 
   /**
@@ -408,14 +401,7 @@ export interface Env {
    */
   readonly INBOX_ALLOWED_SENDERS?: string;
 
-  /**
-   * Optional dedicated keying material for the mailbox read-route capability
-   * tokens (apps/dispatcher/src/mailbox-token.ts). A Worker secret. When unset,
-   * mailbox tokens derive from `HMAC_SECRET` instead (HKDF label keeps them
-   * independent). Set a dedicated value to rotate mailbox-read links
-   * independently of the dispatch HMAC. Absent AND `HMAC_SECRET` absent → the
-   * `GET /v1/mailbox/:localPart` route default-denies (`503`).
-   */
+  /** Mailbox grants use this Worker-only secret or the App private key. */
   readonly MAILBOX_LINK_SECRET?: string;
 
   /**
@@ -446,11 +432,7 @@ export interface Env {
    */
   readonly COMPILE_CACHE_LEDGER?: DurableObjectNamespace<import("./compile-cache-ledger-do").CompileCacheLedger>;
 
-  /**
-   * Optional dedicated secret for the agent model-proxy capability token. Falls
-   * back to `HMAC_SECRET` (HKDF label keeps them independent). Neither set → the
-   * model-proxy route default-denies. `wrangler secret put AGENT_PROXY_SECRET`.
-   */
+  /** Model-proxy grants use this Worker-only secret or the App private key. */
   readonly AGENT_PROXY_SECRET?: string;
 
   /**

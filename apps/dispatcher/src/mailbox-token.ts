@@ -1,47 +1,8 @@
-// FlareDispatch Dispatcher — EXPIRING mailbox-read capability tokens.
-//
-// The mailbox-read surface (`/v1/mailbox/:localPart`) serves the messages
-// delivered to a provisioned inbox — which, for an email-OTP provisioning flow,
-// is a CREDENTIAL channel: the one-time codes and magic links that grant
-// access to whatever third-party account the inbox was registered against. A
-// token that hands out those messages is materially more sensitive than the
-// log-viewer link, and it lives somewhere worse: baked into a container's
-// environment, where it can leak via a `set -x` trace, an env dump, or a
-// compromised dependency.
-//
-// So this token MIRRORS the `log-token.ts` construction (HKDF-derived,
-// domain-separated, constant-time-compared) but ADDS a hard expiry BOUND INTO
-// THE SIGNED PAYLOAD —
-//
-//   message = `${localPart}|${expEpochS}`
-//   token   = base64url( HMAC-SHA256( k_mailbox, message ) )[0..22)   // 132 bits
-//   k_mbox  = HKDF-SHA256( ikm, salt="", info="flare-dispatch/mailbox-link/v1" )
-//
-// Why the expiry must be IN the signed message, not a side-channel: a reviewer
-// flagged the non-expiring log-token construction as wrong for this
-// credential-bearing route. If the lifetime were a separate unsigned `?exp=`
-// query param, a holder of a leaked token could simply rewrite it to push the
-// deadline out — the MAC wouldn't change because it wouldn't cover the deadline.
-// By signing `localPart|expEpochS`, the expiry is tamper-evident: change the
-// `exp` and the MAC no longer verifies. And `verify` checks the clock BEFORE the
-// HMAC compare, so an expired token is invalid even if its MAC still matches —
-// a leaked container-env token is dead the moment its window closes, no
-// revocation list required.
-//
-// --- Key material: MAILBOX_LINK_SECRET, falling back to HMAC_SECRET ----------
-//
-// `ikm` prefers a dedicated `MAILBOX_LINK_SECRET` so mailbox links can be
-// ROTATED INDEPENDENTLY of the dispatch HMAC: rotating this secret kills every
-// outstanding mailbox token at once (the right blast-radius control for a
-// credential surface) without disturbing in-flight dispatch verification. When
-// unset it falls back to `HMAC_SECRET` — which every Action-mode deploy already
-// provisions — so the route is tokened-by-default with no new repo secret. The
-// HKDF `info` label domain-separates `k_mailbox` from both the dispatch HMAC and
-// the log-link key, so a token minted for one surface can never be confused
-// with, or forged from, another even when all three share input keying material.
+// Worker capabilities use dedicated or Worker-only signing material.
 
 import { makeCapabilityToken } from "./capability-token";
 import type { Env } from "./env";
+import { resolveWorkerSigningSecret } from "./worker-signing-secret";
 
 /** HKDF `info` label — domain-separates `k_mailbox` from the dispatch HMAC and the log-link key. */
 const HKDF_INFO = "flare-dispatch/mailbox-link/v1";
@@ -85,16 +46,14 @@ export const verifyMailboxToken = async (
 
 /**
  * The keying material for mailbox tokens: a dedicated `MAILBOX_LINK_SECRET` if
- * set, else `HMAC_SECRET`. `undefined` only when neither is present (→ the
+ * set, else `GITHUB_APP_PRIVATE_KEY`. `undefined` only when neither is present (→ the
  * route default-denies). Empty strings are treated as unset. A dedicated secret
  * lets mailbox links rotate independently of the dispatch HMAC (file header).
  */
 export const resolveMailboxLinkSecret = (env: Env): string | undefined => {
   const dedicated = env.MAILBOX_LINK_SECRET;
   if (typeof dedicated === "string" && dedicated.length > 0) return dedicated;
-  const hmac = env.HMAC_SECRET;
-  if (typeof hmac === "string" && hmac.length > 0) return hmac;
-  return undefined;
+  return resolveWorkerSigningSecret(env);
 };
 
 /**

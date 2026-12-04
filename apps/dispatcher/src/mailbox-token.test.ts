@@ -87,22 +87,22 @@ describe("mailbox-token", () => {
     expect(await signMailboxToken("secret-a", LOCAL, EXP)).not.toBe(rawB64);
   });
 
-  it("resolves key material: MAILBOX_LINK_SECRET, then HMAC_SECRET, else undefined", () => {
+  it("resolves key material: MAILBOX_LINK_SECRET, then GITHUB_APP_PRIVATE_KEY, else undefined", () => {
     expect(
       resolveMailboxLinkSecret({
         MAILBOX_LINK_SECRET: "dedicated",
-        HMAC_SECRET: "h",
+        GITHUB_APP_PRIVATE_KEY: "h",
       } as Env),
     ).toBe("dedicated");
-    expect(resolveMailboxLinkSecret({ HMAC_SECRET: "h" } as Env)).toBe("h");
+    expect(resolveMailboxLinkSecret({ GITHUB_APP_PRIVATE_KEY: "h" } as Env)).toBe("h");
     // Empty strings count as unset → fall through.
     expect(
       resolveMailboxLinkSecret({
         MAILBOX_LINK_SECRET: "",
-        HMAC_SECRET: "h",
+        GITHUB_APP_PRIVATE_KEY: "h",
       } as unknown as Env),
     ).toBe("h");
-    expect(resolveMailboxLinkSecret({ HMAC_SECRET: "" } as unknown as Env)).toBe(undefined);
+    expect(resolveMailboxLinkSecret({ GITHUB_APP_PRIVATE_KEY: "" } as unknown as Env)).toBe(undefined);
   });
 
   it("builds tokened mailbox URLs, encoding the local-part and carrying exp", () => {

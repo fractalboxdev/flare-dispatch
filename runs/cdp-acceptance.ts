@@ -347,10 +347,10 @@ export const cdpAcceptance = defineRun({
               // index.html / a generated listing); the bare uri stays the
               // .tar.gz download.
               ...(reportUri !== ""
-                ? [`- [Playwright report](${reportUri}/) ([download](${reportUri}))`]
+                ? [`- [Playwright report](${reportUri.replace(/(\?|$)/, "/$1")}) ([download](${reportUri}))`]
                 : []),
               ...(screenshotsUri !== ""
-                ? [`- [Screenshots](${screenshotsUri}/) ([download](${screenshotsUri}))`]
+                ? [`- [Screenshots](${screenshotsUri.replace(/(\?|$)/, "/$1")}) ([download](${screenshotsUri}))`]
                 : []),
             ].join("\n"),
           }),

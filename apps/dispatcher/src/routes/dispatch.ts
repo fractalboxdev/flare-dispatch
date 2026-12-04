@@ -1,11 +1,11 @@
 // FlareDispatch Dispatcher — `POST /v1/dispatch/:run`.
 //
-// The dispatch path: a GHA Action (or any HMAC-signing caller) POSTs a dispatch
+// The dispatch path: a GitHub Actions job POSTs a dispatch
 // body; the Dispatcher verifies it, validates it, and instantiates a
 // `RunWorkflow` execution. Per specs/04-gha-integration.md § Failure handling
 // the contract is:
 //
-//   401  HMAC missing/mismatch          — config bug, NO retry
+//   401  HMAC or OIDC refused          — config bug, NO retry
 //   404  unknown run name               — run not on this deploy
 //   400  body / inputs fail Schema      — Schema parse error inlined in body
 //   202  accepted                       — `{ "executionId": "<ulid>" }`
@@ -28,7 +28,8 @@ import { resolveTargets } from "../grant-catalog";
 import { workflowDashboardUrl } from "../dashboard-url";
 import type { Env } from "../env";
 import { SIGNATURE_HEADER, verify } from "../hmac";
-import { toInstanceId } from "../instance-id";
+import { gateGithubOidc } from "../github-oidc";
+import { repositoryInstanceId } from "../instance-id";
 import { readCheckLabel } from "../check-name";
 import { buildLogsUrl, resolveLogLinkSecret, signLogToken } from "../log-token";
 import { lookupRun } from "../registry";
@@ -157,7 +158,7 @@ const DispatchBody = Schema.Struct({
   notify: Schema.optional(NotifySpec),
   /**
    * Which surface asked for this run. Absent for the ordinary GHA-Action
-   * dispatch — that path is unchanged in every respect. Present with
+   * dispatch. OIDC repository binding applies to every source. Present with
    * `kind: "slack"`, the whole slack-origin policy applies (slack-origin.ts):
    * enforced `secrets: []`, run allowlist, pinned repo, fail-closed handoff.
    */
@@ -200,19 +201,8 @@ export const handleDispatch = async (
     return json({ error: "unauthorized", message: "HMAC signature missing or invalid" }, 401);
   }
 
-  // 3. Unknown run name → 404. (Checked after HMAC so an unauthenticated
-  //    caller cannot probe which runs exist.)
-  const run = lookupRun(runName);
-  if (run === undefined) {
-    return json(
-      {
-        error: "run_not_found",
-        message: `unknown run "${runName}"`,
-        run: runName,
-      },
-      404,
-    );
-  }
+  if (request.headers.get("authorization") === null)
+    return json({ error: "unauthorized", reason: "oidc_missing" }, 401);
 
   // 4. Parse the body as JSON, then Schema-validate the envelope. A parse
   //    failure or an envelope-shape mismatch is a 400 with the error inlined.
@@ -245,6 +235,18 @@ export const handleDispatch = async (
       400,
     );
   }
+
+  const oidcRefusal = await gateGithubOidc(request, body.github.repo, env.DISPATCH_OIDC_AUDIENCE);
+  if (oidcRefusal !== null) return oidcRefusal;
+  const run = lookupRun(runName);
+  if (run === undefined)
+    return json({ error: "run_not_found", message: "unknown run", run: runName }, 404);
+  if (body.run !== runName)
+    return json({ error: "invalid_body", message: "run must match the dispatch path" }, 400);
+  // Run inputs carry the same repository authority as the check-run context.
+  if (typeof body.inputs === "object" && body.inputs !== null && "repo" in body.inputs
+    && (typeof body.inputs.repo !== "string" || body.inputs.repo.toLowerCase() !== body.github.repo.toLowerCase()))
+    return json({ error: "unauthorized", reason: "oidc_repository" }, 401);
 
   // 4.5 Slack-origin policy, run half — decided BEFORE the inputs are decoded
   //     so a refusal reads as a sentence a Slack thread can show, not a schema
@@ -331,11 +333,12 @@ export const handleDispatch = async (
   //    one per spec 04-gha) → semantic `{run}:{repo}:{sha}` fallback. Both
   //    serve as BOTH the executionId returned to the caller AND the Workflow
   //    instanceId, so platform-level `create({id})` dedup is automatic.
+  //    A cryptographic repository prefix isolates caller-selected keys.
   //    `toInstanceId` makes the result a valid CF Workflows id (the semantic
   //    fallback and arbitrary caller-supplied header keys can carry `:` / `/`
   //    or overrun 64 chars, which `create({ id })` rejects as `invalid_id`).
   const headerKey = request.headers.get("Idempotency-Key");
-  const executionId = toInstanceId(
+  const executionId = await repositoryInstanceId(body.github.repo,
     headerKey && headerKey.length > 0
       ? headerKey
       : semanticInstanceId(
@@ -357,9 +360,8 @@ export const handleDispatch = async (
   // The tokened log-viewer URL — returned in the 202 so the caller (and the
   // await-mode poller, which reads `/v1/executions/:id` with the same token)
   // has a clickable, full-log link the instant the run is accepted. `undefined`
-  // only when no log-link key material is configured (neither LOG_LINK_SECRET
-  // nor HMAC_SECRET) — but HMAC_SECRET is required to reach this point, so in
-  // practice it is always present.
+  // only when neither LOG_LINK_SECRET nor GITHUB_APP_PRIVATE_KEY is configured.
+  // The consumer-shared HMAC key cannot authorize a log read.
   const logSecret = resolveLogLinkSecret(env);
   const origin = env.PUBLIC_ORIGIN ?? new URL(request.url).origin;
   const logsUrl =
