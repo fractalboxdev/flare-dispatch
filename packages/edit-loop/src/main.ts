@@ -15,7 +15,10 @@ import {
   EXIT_UNAVAILABLE,
   exitCodeOf,
   extraCaOf,
+  EXIT_USAGE,
   GATEWAY_ENV,
+  parseArgs,
+  USAGE,
   permittedCommands,
 } from "./edit-loop.ts";
 
@@ -67,8 +70,13 @@ const readStdin = async (): Promise<string> => {
 };
 
 const main = async (): Promise<number> => {
+  const args = parseArgs(process.argv.slice(2));
+  if (args === null) {
+    console.error(`fd-edit-loop: unknown argument\n${USAGE}`);
+    return EXIT_USAGE;
+  }
   const claude = await claudeCode().catch(() => null);
-  if (process.argv[2] === "--version") {
+  if (args.version) {
     if (claude === null) return fail("the pinned Claude Code is not installed");
     const result = await run(claude.executable, ["--version"], {
       env: { PATH: process.env["PATH"] ?? "" },
@@ -80,7 +88,7 @@ const main = async (): Promise<number> => {
   if (claude === null) return fail("the pinned Claude Code is not installed");
   const baseUrl = anthropicBaseUrl(process.env[GATEWAY_ENV]);
   if (baseUrl === undefined) return fail(`${GATEWAY_ENV} names no model route`);
-  const commands = permittedCommands(process.env[COMMANDS_ENV]);
+  const commands = args.noShell ? [] : permittedCommands(process.env[COMMANDS_ENV]);
   if (commands === null) return fail(`${COMMANDS_ENV} is not a list of exact commands`);
   const prompt = await readStdin();
   // Claude Code's configuration and home live in a directory this run creates and removes, so nothing it writes outlives

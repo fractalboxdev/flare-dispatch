@@ -26,6 +26,28 @@ export const COMMANDS_ENV = "FD_EDIT_LOOP_COMMANDS";
 /** The environment variable that carries the control plane's model route, `<origin>/v1/model/completions`. */
 export const GATEWAY_ENV = "FD_MODEL_GATEWAY_URL";
 
+/** The exit code of a call with an argument the loop does not know. */
+export const EXIT_USAGE = 2;
+
+export const USAGE = "usage: fd-edit-loop [--no-shell | --version]";
+
+/**
+ * The loop's arguments: `--version`, which prints the pinned Claude Code's version, and `--no-shell`, which gives
+ * Claude Code the file tools alone even where `FD_EDIT_LOOP_COMMANDS` names commands. Any other argument is refused.
+ */
+export const parseArgs = (
+  argv: readonly string[],
+): { readonly version: boolean; readonly noShell: boolean } | null => {
+  let version = false;
+  let noShell = false;
+  for (const arg of argv) {
+    if (arg === "--version") version = true;
+    else if (arg === "--no-shell") noShell = true;
+    else return null;
+  }
+  return { version, noShell };
+};
+
 /** The exit code of a loop that cannot work: the recipe concludes `infra: edit loop unavailable` (FD-AGT-067). */
 export const EXIT_UNAVAILABLE = 127;
 

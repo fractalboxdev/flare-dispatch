@@ -19,6 +19,7 @@ import {
   editLoopEnv,
   exitCodeOf,
   extraCaOf,
+  parseArgs,
   TRUSTED_CA,
   permittedCommands,
 } from "./edit-loop.ts";
@@ -144,6 +145,15 @@ describe("the edit loop's environment", () => {
       "file:///completions",
     ])
       expect(anthropicBaseUrl(bad), String(bad)).toBeUndefined();
+  });
+});
+
+describe("the arguments", () => {
+  it("[FD-AGT-129] accepts --version and --no-shell and refuses any other argument", () => {
+    expect(parseArgs([])).toEqual({ version: false, noShell: false });
+    expect(parseArgs(["--no-shell"])).toEqual({ version: false, noShell: true });
+    expect(parseArgs(["--version"])).toEqual({ version: true, noShell: false });
+    for (const bad of [["--shell"], ["--no-shell", "x"], ["-p"]]) expect(parseArgs(bad)).toBeNull();
   });
 });
 
@@ -542,5 +552,41 @@ describe("the fd-edit-loop entry", () => {
       (await runLoop(root, { ...base, NODE_EXTRA_CA_CERTS: join(root, "ca.pem") }, "x")).code,
     ).toBe(0);
     expect(calls.length).toBe(1);
+  }, 60_000);
+
+  it("[FD-AGT-129] --no-shell offers the file tools alone even where commands are permitted, and an unknown argument exits 2", async () => {
+    const root = await scratch();
+    const gw = await gateway(join(root, "out.txt"));
+    cleanup.push(gw.close);
+    const run = (args: string[]) =>
+      new Promise<number | null>((resolve) => {
+        const child = spawn(
+          process.execPath,
+          ["--experimental-strip-types", "--no-warnings", MAIN, ...args],
+          {
+            cwd: root,
+            env: {
+              PATH: process.env["PATH"] ?? "",
+              TMPDIR: root,
+              FD_MODEL_GATEWAY_URL: gw.url,
+              FD_EDIT_LOOP_COMMANDS: '["fd-check lint"]',
+            },
+            stdio: ["pipe", "ignore", "ignore"],
+          },
+        );
+        child.on("close", resolve);
+        child.stdin.end("write out.txt");
+      });
+    expect(await run(["--no-shell"])).toBe(0);
+    const toolsOf = (call: Seen) =>
+      ((call.body?.["tools"] ?? []) as { name: string }[]).map((t) => t.name);
+    expect(gw.seen.length).toBeGreaterThan(0);
+    for (const call of gw.seen) expect(toolsOf(call)).not.toContain("Bash");
+    gw.seen.length = 0;
+    expect(await run([])).toBe(0);
+    expect(toolsOf(gw.seen[0]!)).toContain("Bash");
+    gw.seen.length = 0;
+    expect(await run(["--bogus"])).toBe(2);
+    expect(gw.seen).toEqual([]);
   }, 60_000);
 });
