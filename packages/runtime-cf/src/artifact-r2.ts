@@ -59,6 +59,10 @@ import { expandTarGzToR2 } from "./tar-extract";
 export const artifactKey = (executionId: string, name: string): string =>
   `artifacts/${executionId}/${name}`;
 
+/** Artifact names occupy one URL segment; expanded files belong to the bundle subtree. */
+const isArtifactName = (name: string): boolean =>
+  name.length > 0 && name !== "." && name !== ".." && !/[/\\]/.test(name);
+
 /**
  * The stable, PR5-signable artifact path embedded in the check-run summary.
  *
@@ -112,6 +116,7 @@ const service: ArtifactService = {
     upload: ({ name, path, contentType, container, signedUrlTTL }) =>
       Effect.tryPromise({
         try: async () => {
+          if (!isArtifactName(name)) throw new Error("artifact name must be one nonempty path segment");
           const key = artifactKey(executionId, name);
 
           if (container !== undefined) {
@@ -191,11 +196,13 @@ const service: ArtifactService = {
 
     list: ({ executionId: forExecution }) =>
       Effect.promise(async () => {
+        const prefix = `artifacts/${forExecution}/`;
         const listed = await bucket.list({
-          prefix: `artifacts/${forExecution}/`,
+          prefix,
         });
-        return Promise.all(listed.objects.map(async (obj) => {
-          const name = obj.key.slice(`artifacts/${forExecution}/`.length);
+        const artifacts = listed.objects.filter(obj => isArtifactName(obj.key.slice(prefix.length)));
+        return Promise.all(artifacts.map(async (obj) => {
+          const name = obj.key.slice(prefix.length);
           return {
             name,
             size: obj.size,

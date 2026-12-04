@@ -23,6 +23,18 @@ describe("R2ArtifactLive", () => {
     await bindings.dispose();
   });
 
+  it.each(["", ".", "..", "bundle/file.txt", "bundle\\file.txt"])("rejects an artifact name outside one URL segment: %j", async name => {
+    const source = `logs/${EXECUTION_ID}/exec.ndjson`;
+    await bindings.bucket.put(source, "log");
+    const layer = makeR2ArtifactLive(bindings.bucket, EXECUTION_ID);
+    const failure = await Effect.runPromise(Effect.gen(function* () {
+      const artifact = yield* Artifact;
+      return yield* Effect.flip(artifact.upload({ name, path: source }));
+    }).pipe(Effect.provide(layer)));
+    expect(failure).toMatchObject({ name });
+    expect((await bindings.bucket.list({ prefix: `artifacts/${EXECUTION_ID}/` })).objects).toHaveLength(0);
+  });
+
   it("returns the Worker's signed URL for uploads and listing, with the requested TTL", async () => {
     const source = `logs/${EXECUTION_ID}/exec.ndjson`;
     await bindings.bucket.put(source, "log");
