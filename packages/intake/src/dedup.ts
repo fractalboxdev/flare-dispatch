@@ -17,6 +17,8 @@ export interface KeyedRequest {
   readonly followOn: { readonly executionId: string; readonly intentKey: string } | null;
   /** The release pull request whose approval this publish request answers (FD-INT-066). */
   readonly release: { readonly pullRequest: number } | null;
+  /** The issue and the `labeled` event whose label this `issue-pr` request answers (FD-INT-076). */
+  readonly issue?: { readonly number: number; readonly labelEventId: number } | null;
   /** 1 for a first attempt; a check re-run submits *n* ≥ 2. */
   readonly attempt: number;
   /** The cron tick's scheduled minute, epoch ms. */
@@ -68,6 +70,9 @@ export const dedupRecipes: readonly DedupRecipe<KeyedRequest>[] = [
     run: (r) => {
       // One publish execution per release pull request, whichever approval, commit or delivery reaches it (FD-INT-066).
       if (r.release !== null) return `${runLabel(r)}:${r.repo}:release-pr-${r.release.pullRequest}`;
+      // One fix execution per application of the label: a label applied again is a new request (FD-INT-076).
+      if (r.issue !== undefined && r.issue !== null)
+        return `${runLabel(r)}:${r.repo}:issue-${r.issue.number}:label-${r.issue.labelEventId}`;
       if (r.local !== null)
         return `local:${r.local.leaseId}:${r.run}:${r.local.treeHash}:${r.local.inputsDigest}`;
       if (r.cronMinute !== null) return `${runLabel(r)}:${r.repo}:cron:${minuteIso(r.cronMinute)}`;

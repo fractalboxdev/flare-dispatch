@@ -107,10 +107,11 @@ const runReview = (input: PrReviewInput, options: FakeOptions, rec: Recorder = r
   ).then((result) => ({ result, rec }));
 
 describe("catalogue", () => {
-  it("[FD-AGT-001] ships the eight agentic recipes", () => {
+  it("[FD-AGT-001] ships the nine agentic recipes", () => {
     expect(Object.keys(AGENTIC_CATALOG).sort()).toEqual([
       "ci-triage-pr",
       "improve-pr",
+      "issue-pr",
       "pr-review",
       "release-notes",
       "self-heal-pr",
@@ -120,7 +121,7 @@ describe("catalogue", () => {
     ]);
   });
 
-  it("[FD-AGT-001] gives each of the eight agentic recipes a run body under its catalogue spec", () => {
+  it("[FD-AGT-001] gives each of the nine agentic recipes a run body under its catalogue spec", () => {
     expect(agenticRuns.map((run) => run.spec.name)).toEqual([
       "pr-review",
       "improve-pr",
@@ -130,6 +131,7 @@ describe("catalogue", () => {
       "triage-prs",
       "ci-triage-pr",
       "release-notes",
+      "issue-pr",
     ]);
     for (const run of agenticRuns) {
       expect(run.spec.intentKinds, run.spec.name).toEqual(

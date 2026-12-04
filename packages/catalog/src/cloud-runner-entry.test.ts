@@ -45,6 +45,7 @@ const AGENTIC = [
   "triage-prs",
   "ci-triage-pr",
   "release-notes",
+  "issue-pr",
 ];
 const SCAN = ["security-gate", "security-rescan"];
 
@@ -202,13 +203,18 @@ const leasePayload = (run: string, inputs: unknown) => ({
 });
 
 /** Runs one lease through the entry's runs as the bundle's runner does, over the device's socket. */
-const runLease = async (d: ReturnType<typeof device>, run: string, inputs: unknown) => {
+const runLease = async (
+  d: ReturnType<typeof device>,
+  run: string,
+  inputs: unknown,
+  served: typeof runs = runs,
+) => {
   const dir = tempDir("fd-sock-");
   const server = await d.serve(join(dir, "c.sock"));
   const lines: string[] = [];
   try {
     const code = await runnerMain({
-      runs,
+      runs: served,
       argv: ["--journal", join(dir, "j.sqlite"), "--content-socket", join(dir, "c.sock")],
       stdin: Readable.from([`${JSON.stringify(leasePayload(run, inputs))}\n`]),
       stdout: new Writable({
@@ -264,6 +270,8 @@ const agenticInput = (run: string, base: string, head: string): Record<string, u
       };
     case "triage-issues":
       return { repo };
+    case "issue-pr":
+      return { repo, issue: 7 };
     default:
       return { repo, baseBranch: "main" };
   }
@@ -415,6 +423,131 @@ describe("the staged write on a Container", () => {
     expect(new TextDecoder().decode(d.artifacts.get(stagedBlobName(digest)))).toBe(
       "readme\nmore\nstaged\n",
     );
+  });
+});
+
+describe("issue-pr on a Container", () => {
+  const ISSUE_URL = "https://api.github.com/repos/acme/app/issues/7";
+
+  /** The coding-agent command: records its arguments and prompt, then edits the checkout. */
+  const fakeLoop = (record: string) => {
+    const script = join(tempDir("fd-loop-"), "edit-loop");
+    writeFileSync(
+      script,
+      [
+        "#!/bin/sh",
+        `printf '%s\n' "$*" > ${record}.args`,
+        `cat > ${record}.prompt`,
+        "echo fixed >> README.md",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return script;
+  };
+
+  /** GitHub's issue route answers `association`'s issue; the model route answers a sentence; any other host `403`. */
+  const stubIssueFetch = (events: string[], association: string, state = "open") => {
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      events.push(`fetch:${url}`);
+      if (url === ISSUE_URL)
+        return new Response(
+          JSON.stringify({
+            number: 7,
+            title: "Readme lacks a fix",
+            body: "Append a line to the README.",
+            state,
+            user: { login: "reporter" },
+            author_association: association,
+            labels: [{ name: "bug" }],
+          }),
+        );
+      return url === AGENT_LEASE.modelGatewayUrl
+        ? new Response(JSON.stringify({ text: "Appends a line to the README." }))
+        : new Response('{"error":"egress_denied"}', { status: 403 });
+    });
+  };
+
+  const lease = (extra: Record<string, unknown> = {}) => ({
+    repo: { owner: "acme", name: "app" },
+    issue: 7,
+    baseBranch: "main",
+    cloudLease: AGENT_LEASE,
+    ...extra,
+  });
+
+  const run = async (association: string, extra: Record<string, unknown> = {}) => {
+    const { dir } = checkout();
+    const record = join(tempDir("fd-record-"), "loop");
+    const d = device(dir);
+    stubIssueFetch(d.events, association);
+    const served = cloudRuns("production", [fakeLoop(record)]);
+    const { code, line } = await runLease(d, "issue-pr", lease(extra), served);
+    return { dir, d, code, result: line.result, record };
+  };
+
+  it("[FD-AGT-131] reads the issue in the setup phase and the model route after it, and reaches no GitHub host in the agent phase", async () => {
+    const { d, code, result } = await run("MEMBER");
+    expect(code).toBe(0);
+    expect(result).toEqual({ _tag: "success" });
+    const egress = d.events.indexOf("egress:agent");
+    expect(d.events.indexOf(`fetch:${ISSUE_URL}`)).toBeGreaterThan(-1);
+    expect(d.events.indexOf(`fetch:${ISSUE_URL}`)).toBeLessThan(egress);
+    for (const e of d.events.slice(egress).filter((e) => e.startsWith("fetch:")))
+      expect(e).toBe(`fetch:${AGENT_LEASE.modelGatewayUrl}`);
+  });
+
+  it("[FD-AGT-132] [FD-AGT-133] runs the edit loop in the checkout with the prompt on stdin and stages the change for a trusted author as the draft pull request's staged write on flare-dispatch/issue-7", async () => {
+    const { dir, d, result, record } = await run("MEMBER");
+    expect(result).toEqual({ _tag: "success" });
+    expect(readFileSync(`${record}.args`, "utf8").trim()).toBe("");
+    expect(readFileSync(`${record}.prompt`, "utf8")).toContain("#7: Readme lacks a fix");
+    const digest = sha256("readme\nmore\nfixed\n");
+    const manifest = JSON.parse(new TextDecoder().decode(d.artifacts.get(STAGED_WRITE_MANIFEST)));
+    expect(manifest).toMatchObject({
+      branch: "flare-dispatch/issue-7",
+      baseBranch: "main",
+      entries: [{ path: "README.md", mode: "100644", digest }],
+      pr: { draft: true },
+    });
+    expect(manifest.pr.body).toContain("#7");
+    expect(d.artifacts.has(stagedBlobName(digest))).toBe(true);
+    expect(d.artifacts.has("issue-pr.change.diff")).toBe(false);
+    // The runner's scratch files sit outside the checkout, so only the edit is in it.
+    expect(git(dir, "status", "--porcelain")).toBe("M README.md");
+  });
+
+  it("[FD-AGT-132] [FD-AGT-133] starts the edit loop with --no-shell for an untrusted author's issue and keeps the change as an artifact: no staged write, no check", async () => {
+    const { d, result, record } = await run("NONE", { allowUntrustedAuthor: true });
+    expect(result).toEqual({ _tag: "success" });
+    expect(readFileSync(`${record}.args`, "utf8").trim()).toBe("--no-shell");
+    expect(d.artifacts.has(STAGED_WRITE_MANIFEST)).toBe(false);
+    expect([...d.artifacts.keys()].filter((n) => n.startsWith("staged-write."))).toEqual([]);
+    expect(new TextDecoder().decode(d.artifacts.get("issue-pr.change.diff"))).toContain("+fixed");
+    expect(d.events.filter((e) => e.startsWith("exec:")).join("\n")).not.toMatch(/pnpm|npm/);
+  });
+
+  it("[FD-AGT-098] [FD-AGT-132] skips an untrusted author's issue unless the lease allows it, and never starts the edit loop", async () => {
+    const { result, record } = await run("NONE");
+    expect(result).toMatchObject({ _tag: "skipped", detail: "not-applicable: author-not-trusted" });
+    expect(existsSync(`${record}.args`)).toBe(false);
+  });
+
+  it("[FD-AGT-131] ends the run infra: read issue when the issue cannot be read", async () => {
+    const { dir } = checkout();
+    const d = device(dir);
+    stubFetch(d.events);
+    const served = cloudRuns("production", [fakeLoop(join(tempDir("fd-record-"), "loop"))]);
+    const { line } = await runLease(d, "issue-pr", lease(), served);
+    expect(line.result).toMatchObject({ _tag: "failure" });
+    expect(JSON.stringify(line.result)).toContain("infra: read issue");
+  });
+
+  it("[FD-AGT-132] fails a revise request: a Container serves no revise mode", async () => {
+    const { result } = await run("MEMBER", { revise: 12 });
+    expect(JSON.stringify(result)).toContain("revise");
+    expect(result).toMatchObject({ _tag: "failure" });
   });
 });
 

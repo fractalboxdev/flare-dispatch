@@ -12,7 +12,7 @@ import {
   checkCommands,
   checkName,
   IssueWorkspaces,
-  LOCAL_AGENTIC_CATALOG,
+  AGENTIC_CATALOG,
   refusalReason,
   StageFailed,
   stagedWriteGate,
@@ -725,7 +725,7 @@ export const localIssueWorkspacesLayer = (
                   }).pipe(
                     Effect.mapError((e) => new StageFailed({ detail: `${e.step}: ${e.detail}` })),
                   );
-                  const writeback = LOCAL_AGENTIC_CATALOG["issue-pr"]?.declaration.writeback;
+                  const writeback = AGENTIC_CATALOG["issue-pr"]?.declaration.writeback;
                   if (writeback === undefined)
                     return yield* new StageFailed({
                       detail: "issue-pr declares no writeback block",

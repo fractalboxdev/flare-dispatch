@@ -4,6 +4,7 @@ import {
   AGENTIC_CATALOG,
   CiTriageInput,
   ImprovePrInput,
+  IssuePrInput,
   PrReviewInput,
   ReleaseNotesInput,
   SelfHealPrInput,
@@ -498,7 +499,7 @@ const gateEntries: Readonly<Record<string, CatalogEntry>> = {
   "security-rescan": scanEntry(securityRescanSpec, SecurityRescanInput, "batch"),
 };
 
-/** The input schema of each of the eight agentic recipes (specs/runs/agentic.md § Recipes, FD-AGT-001). */
+/** The input schema of each of the nine agentic recipes (specs/runs/agentic.md § Recipes, FD-AGT-001). */
 const AGENTIC_INPUTS: Readonly<Record<string, Schema.Decoder<unknown>>> = {
   "pr-review": PrReviewInput,
   "improve-pr": ImprovePrInput,
@@ -508,6 +509,7 @@ const AGENTIC_INPUTS: Readonly<Record<string, Schema.Decoder<unknown>>> = {
   "triage-issues": TriageIssuesInput,
   "triage-prs": TriagePrsInput,
   "release-notes": ReleaseNotesInput,
+  "issue-pr": IssuePrInput,
 };
 
 /**

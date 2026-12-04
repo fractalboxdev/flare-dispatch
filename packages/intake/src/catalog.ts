@@ -5,6 +5,7 @@
 import {
   ImprovePrParams,
   improvePrRequest,
+  IssuePrParams,
   PrReviewInput,
   PrReviewParams,
   prReviewRequest,
@@ -233,6 +234,9 @@ const MANIFEST_RECIPES: Readonly<Record<string, ManifestRecipe>> = {
     sourceBase: prReviewSourceBase,
   },
   "improve-pr": recipe(ImprovePrParams, improvePrDecoder),
+  // Starts from a labelled issue through the tick's issue-fix unit, never from an event (FD-INT-075), so its decoder
+  // answers none; a dispatch decodes its own inputs.
+  "issue-pr": recipe(IssuePrParams, () => () => Option.none()),
   "triage-issues": scheduledRepoRecipe(false),
   "triage-prs": scheduledRepoRecipe(true),
   "spec-drift-pr": scheduledRepoRecipe(true),

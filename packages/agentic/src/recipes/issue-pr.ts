@@ -6,8 +6,9 @@ import { Context, Effect, Exit, Schema } from "effect";
 import { promptMessages, sanitizeModelText } from "../boundary.ts";
 import { TRUSTED_ASSOCIATIONS } from "../declaration.ts";
 import { modelDenied, pathInvalid, sensitivePath } from "../staged-write/gate.ts";
-import type { Manifest, PullRequestFields } from "../staged-write/manifest.ts";
+import { BRANCH_PREFIX, type Manifest, type PullRequestFields } from "../staged-write/manifest.ts";
 import { extractJson, NEUTRAL_PR_REVIEW_MARKER, PR_REVIEW_MARKER } from "./pr-review.ts";
+import { AgentLeaseField } from "./lease.ts";
 import { ReadFailed } from "./spec-drift-pr.ts";
 import {
   Artifacts,
@@ -38,8 +39,21 @@ export const IssuePrInput = Schema.Struct({
   branchPrefix: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,60}$/)),
   ),
+  ...AgentLeaseField,
 });
 export type IssuePrInput = typeof IssuePrInput.Type;
+
+/**
+ * An `issue-pr` manifest entry's parameters (FD-INT-075): `maintainerLabel` names the label whose most recent
+ * `labeled` event, by an actor with write access, admits the fix of an issue from an author outside the trusted
+ * associations. Absent, only an issue from a trusted author is admitted.
+ */
+export const IssuePrParams = Schema.Struct({
+  maintainerLabel: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,49}$/)),
+  ),
+});
+export type IssuePrParams = typeof IssuePrParams.Type;
 
 /** One issue as `issue-pr` reads it. */
 export interface IssueDetail {
@@ -71,6 +85,12 @@ export interface IssueWorkspace {
   readonly baseCommit: string;
   /** Whether an earlier execution left this worktree, whose uncommitted edits the edit loop continues from. */
   readonly reused: boolean;
+  /**
+   * Whether an untrusted author's commit stays on a local branch that a `branch.local` intent names: true when absent.
+   * A workspace in a job sandbox that does not outlive the execution sets it false, and keeps the change as an
+   * execution artifact instead (FD-AGT-131).
+   */
+  readonly keepsBranch?: boolean;
   /** Where the branch leaves the base branch: `baseCommit` for a new branch, the pull request's fork point in revise. */
   readonly mergeBase: string;
   /**
@@ -137,6 +157,14 @@ export class IssueWorkspaces extends Context.Service<
 
 /** The branch prefix an input that names none uses (FD-AGT-098). */
 export const DEFAULT_BRANCH_PREFIX = "issue-";
+
+/**
+ * The branch an issue's pull request uses on a Container, `flare-dispatch/issue-<n>`: the control plane's drain accepts
+ * a staged write only on a branch under `flare-dispatch/` (FD-AGT-028), and the writeback block declares
+ * `flare-dispatch/issue` with one `-<n>` segment (FD-GH-105). `fd local`, which applies its own writes, keeps
+ * `issue-<n>` (FD-AGT-133).
+ */
+export const CLOUD_ISSUE_BRANCH_PREFIX = `${BRANCH_PREFIX}${DEFAULT_BRANCH_PREFIX}`;
 
 /** The branch an issue's pull request uses: `<prefix><issue>`, `issue-<n>` by default (FD-AGT-098). */
 export const issueBranch = (issue: number, prefix: string = DEFAULT_BRANCH_PREFIX) =>
@@ -704,6 +732,7 @@ const keepLocal = (input: {
   readonly pull?: number;
 }) =>
   Effect.gen(function* () {
+    if (input.workspace.keepsBranch === false) return;
     const { manifest, head } = input.staged;
     yield* (yield* RecipeIntents).append("keep", BRANCH_LOCAL, {
       repo: input.repo,

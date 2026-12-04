@@ -157,6 +157,42 @@ describe("pr.propose", () => {
     });
   });
 
+  it("[FD-GH-109] opens issue-pr's draft pull request from flare-dispatch/issue-<n> to the base branch, and refuses the local branch issue-<n>", async () => {
+    const issuePr = {
+      writebackFor: (run: string) => (run === "issue-pr" ? agenticWriteback(run) : undefined),
+      appLogin: "flare-dispatch[bot]",
+    };
+    const fix = (branch: string) =>
+      manifest({
+        branch,
+        message: "fix(specs): correct the table",
+        pr: { title: "fix(specs): correct the table", body: "Closes #7", draft: true, labels: [] },
+      });
+    const issueRow = (m: Manifest): IntentRow => ({
+      ...row(m),
+      payload: { executionId: "x1", run: "issue-pr", repo: { owner: "o", name: "r" }, manifest: m },
+    });
+    const applyIssue = (repo: FakeRepo, m: Manifest) =>
+      Effect.runPromise(
+        applyPrPropose(issuePr)(issueRow(m)).pipe(
+          Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer({ run: "issue-pr" }))),
+        ),
+      );
+    const repo = fakeRepo();
+    expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toEqual({
+      _tag: "applied",
+      externalRef: "https://github.com/o/r/pull/1",
+    });
+    expect(repo.pulls[0]).toMatchObject({
+      draft: true,
+      base: "main",
+      head: "flare-dispatch/issue-7",
+    });
+    const local = fakeRepo();
+    expect(await applyIssue(local, fix("issue-7"))).toMatchObject({ _tag: "refused" });
+    expect(local.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+  });
+
   it("[FD-AGT-013] commits the blobs read back from the artifact store byte for byte, and refuses a swapped one", async () => {
     const db = recordsDb();
     db.exec(

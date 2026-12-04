@@ -130,7 +130,7 @@ describe("the writeback appliers inside every actuator", () => {
     expect(seen).toEqual(["check.conclude"]);
   });
 
-  it("[FD-AGT-001] serves all eight agentic recipes from the run catalogue, each on a cloud executor", () => {
+  it("[FD-AGT-001] serves all nine agentic recipes from the run catalogue, each on a cloud executor", () => {
     for (const name of [
       "pr-review",
       "improve-pr",
@@ -140,6 +140,7 @@ describe("the writeback appliers inside every actuator", () => {
       "triage-prs",
       "ci-triage-pr",
       "release-notes",
+      "issue-pr",
     ]) {
       const found = lookupRun("production", name);
       expect(found._tag, name).toBe("Available");

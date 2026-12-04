@@ -9,9 +9,17 @@ import {
   InstallationQuota,
   type PullSummary,
 } from "@fractalboxdev/flare-dispatch-github";
+import { IssuePrParams } from "@fractalboxdev/flare-dispatch-agentic";
 import { Cause, Clock, Effect, Exit, Match, Option, Schema } from "effect";
 import { IntakeConfig } from "./config.ts";
 import { cronMatches, cronPeriodMs, parseCron } from "./cron.ts";
+import {
+  decideIssueFix,
+  FIX_PENDING_LABEL,
+  ISSUE_FIX_EVERY_MINUTES,
+  ISSUE_FIX_RUN,
+  ISSUE_LABEL_TRIGGER,
+} from "./issue-fix.ts";
 import type { WebhookEvent, WebhookFields } from "./event.ts";
 import { submission } from "./submit.ts";
 import {
@@ -64,6 +72,13 @@ export const TickUnit = Schema.Union([
     /** How many of the next repository's matching schedules the earlier units already submitted (0 when absent). */
     submitted: Schema.optionalKey(Schema.Number),
   }),
+  Schema.TaggedStruct("issues", {
+    installation: Schema.Number,
+    scheduledAt: Schema.Number,
+    repoIndex: Schema.Number,
+    /** Index of the next labelled issue of the repository at `repoIndex` (0 when absent). */
+    issueIndex: Schema.optionalKey(Schema.Number),
+  }),
 ]);
 export type TickUnit = typeof TickUnit.Type;
 
@@ -77,6 +92,9 @@ export const planTick = (
     { _tag: "schedules", installation, scheduledAt, repoIndex: 0 },
     ...(minute % SWEEP_EVERY_MINUTES === 0
       ? [{ _tag: "sweep" as const, installation, scheduledAt, repoIndex: 0, pullsSeen: 0 }]
+      : []),
+    ...(minute % ISSUE_FIX_EVERY_MINUTES === 0
+      ? [{ _tag: "issues" as const, installation, scheduledAt, repoIndex: 0 }]
       : []),
   ]);
 };
@@ -333,10 +351,107 @@ const schedules = (unit: TickUnit & { readonly _tag: "schedules" }) =>
     return finished(outcome);
   });
 
+/** The subrequests and D1 queries one labelled issue costs: its reads and one submission. */
+const ISSUE_SUBREQUESTS = 6 + SUBMISSION_SUBREQUESTS;
+const ISSUE_D1_QUERIES = 2 + SUBMISSION_D1_QUERIES;
+
+/**
+ * One installation's issue fixes: for each repository whose default-branch manifest lists `issue-pr` with the
+ * `issue-label` trigger, each open issue labelled `triage:fix-pending` that `decideIssueFix` admits is one `issue-pr`
+ * request pinned to the default branch's head, at most one admitted per repository per unit (FD-INT-075 to FD-INT-078).
+ */
+const issueFixes = (unit: TickUnit & { readonly _tag: "issues" }) =>
+  Effect.gen(function* () {
+    const github = yield* GithubRead;
+    const spent = budget();
+    spent.spend(1, 0);
+    const repos = yield* github.repositories(unit.installation);
+    let outcome = nothing;
+    const stop = (stoppedAt: UnitBound, repoIndex: number, issueIndex: number): UnitResult => ({
+      outcome,
+      next: { ...unit, repoIndex, issueIndex },
+      skipped: null,
+      stoppedAt,
+    });
+    for (let i = unit.repoIndex; i < repos.length; i++) {
+      const repo = repos[i]!;
+      const from = i === unit.repoIndex ? (unit.issueIndex ?? 0) : 0;
+      const read = spent.spend(4, MANIFEST_D1_QUERIES);
+      if (read !== null) return stop(read, i, from);
+      const defaultBranch = yield* github.defaultBranch(repo);
+      const head = yield* Effect.result(github.branchHead(repo, defaultBranch));
+      if (head._tag === "Failure") {
+        const e = head.failure;
+        if (e._tag === "GithubHttpError" && (e.status === 404 || e.status === 409)) continue;
+        return yield* Effect.fail(e);
+      }
+      const manifest = yield* readManifest(repo, head.success);
+      if (Option.isNone(manifest)) continue;
+      const entries = (yield* entriesFor(manifest.value, ISSUE_LABEL_TRIGGER, repo)).filter(
+        ({ run }) => run.name === ISSUE_FIX_RUN,
+      );
+      const first = entries[0];
+      if (first === undefined) continue;
+      const params = Schema.decodeUnknownOption(IssuePrParams)(first.entry.params ?? {});
+      if (Option.isNone(params)) continue;
+      const listed = spent.spend(1, 0);
+      if (listed !== null) return stop(listed, i, from);
+      const issues = yield* github.labelledIssues(repo, FIX_PENDING_LABEL);
+      for (const [k, issue] of [...issues.entries()].slice(from)) {
+        const bound = spent.spend(ISSUE_SUBREQUESTS, ISSUE_D1_QUERIES);
+        if (bound !== null) return stop(bound, i, k);
+        const decision = yield* decideIssueFix({
+          repo,
+          issue,
+          maintainerLabel: params.value.maintainerLabel,
+        });
+        if (decision._tag === "Refuse") {
+          yield* Effect.logInfo("issue fix not admitted", {
+            repo,
+            issue: issue.number,
+            reason: decision.reason,
+          });
+          continue;
+        }
+        const [owner = "", name = ""] = repo.split("/");
+        const made = yield* submitEach([
+          submission({
+            run: first.run,
+            trigger: "cron",
+            label: first.entry.label ?? null,
+            repo,
+            sha: head.success,
+            ref: `refs/heads/${defaultBranch}`,
+            inputs: {
+              repo: { owner, name },
+              issue: issue.number,
+              baseBranch: defaultBranch,
+              ...(decision.maintainerAdmitted ? { allowUntrustedAuthor: true } : {}),
+            },
+            installation: unit.installation,
+            defaultBranch,
+            inputAssociations: [decision.authorAssociation],
+            issue: { number: issue.number, labelEventId: decision.labelEventId },
+            applyCooldown: false,
+          }),
+        ]);
+        outcome = merge(outcome, made);
+        // One fix at a time per repository: the rest wait for the next unit (FD-INT-077).
+        if (made.executions.length > 0) break;
+      }
+    }
+    return finished(outcome);
+  });
+
 /** Runs one unit the tick planned. */
 export const runTickUnit = (unit: TickUnit) =>
   Match.value(unit)
-    .pipe(Match.tag("sweep", sweep), Match.tag("schedules", schedules), Match.exhaustive)
+    .pipe(
+      Match.tag("sweep", sweep),
+      Match.tag("schedules", schedules),
+      Match.tag("issues", issueFixes),
+      Match.exhaustive,
+    )
     .pipe(
       Effect.catchTags({
         GithubHttpError: (e) => Effect.succeed(finished(nothing, e.message)),

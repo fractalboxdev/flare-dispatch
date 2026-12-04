@@ -271,6 +271,20 @@ export class IntakeStore extends Context.Service<
       sha: string,
     ) => Effect.Effect<readonly RecordWithStatus[], StoreUnavailable>;
     /**
+     * The records of `run` in the repository whose inputs name issue `issue`, newest first, at most 50, with the
+     * status of their executions; a record admission kept no execution for is left out.
+     */
+    readonly issueExecutions: (
+      repo: string,
+      run: string,
+      issue: number,
+    ) => Effect.Effect<readonly RecordWithStatus[], StoreUnavailable>;
+    /** The records of `run` in the repository whose execution has not concluded, held ones included, at most 50. */
+    readonly liveExecutions: (
+      repo: string,
+      run: string,
+    ) => Effect.Effect<readonly RecordWithStatus[], StoreUnavailable>;
+    /**
      * The keys of the repository's supersession groups that start with `prefix` and still have a live member, e.g.
      * every group of one pull request (FD-PROF-030).
      */
@@ -665,6 +679,28 @@ export const d1IntakeStore = (db: D1Like) =>
         db
           .prepare(`${SELECT} where r.repo = ? and r.sha = ? order by r.created_at`)
           .bind(repo, sha)
+          .all(),
+      ).pipe(Effect.map(({ results }) => (results as Row[]).map(fromRow))),
+    issueExecutions: (repo, run, issue) =>
+      query(() =>
+        db
+          .prepare(
+            `${SELECT} where r.repo = ? and r.run = ? and json_extract(r.inputs_json, '$.issue') = ?
+               and coalesce(e.status, case when h.execution_id is not null then '${HELD_STATUS}' end) is not null
+             order by r.created_at desc limit 50`,
+          )
+          .bind(repo, run, issue)
+          .all(),
+      ).pipe(Effect.map(({ results }) => (results as Row[]).map(fromRow))),
+    liveExecutions: (repo, run) =>
+      query(() =>
+        db
+          .prepare(
+            `${SELECT} where r.repo = ? and r.run = ?
+               and (h.execution_id is not null or e.status not in (${[...TERMINAL_STATUSES].map((s) => `'${s}'`).join(", ")}))
+             order by r.created_at desc limit 50`,
+          )
+          .bind(repo, run)
           .all(),
       ).pipe(Effect.map(({ results }) => (results as Row[]).map(fromRow))),
     liveSupersessionGroups: (repo, prefix) =>

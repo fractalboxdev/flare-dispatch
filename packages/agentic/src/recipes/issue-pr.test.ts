@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { LOCAL_AGENTIC_CATALOG } from "./catalog.ts";
+import { AGENTIC_CATALOG } from "./catalog.ts";
 import { fakeServices, payload, recorder } from "./fakes.test-support.ts";
 import {
   checkCommands,
@@ -640,8 +640,8 @@ describe("issue-pr", () => {
     expect(commitType(["enhancement"])).toBe("feat");
   });
 
-  it("is a local recipe declaring the edit loop, the description call, pr.propose and the issue- branch prefix", () => {
-    const entry = LOCAL_AGENTIC_CATALOG["issue-pr"];
+  it("declares the edit loop, the description call, pr.propose and the flare-dispatch/issue branch", () => {
+    const entry = AGENTIC_CATALOG["issue-pr"];
     expect(entry?.declaration.intentKinds).toEqual(["pr.propose"]);
     expect(entry?.declaration.callSites.map((c) => c.name)).toEqual([
       "edit-loop",
@@ -649,7 +649,8 @@ describe("issue-pr", () => {
       "acceptance",
       "revision",
     ]);
-    expect(entry?.declaration.writeback?.branchPrefix).toBe("issue-");
+    expect(entry?.declaration.writeback?.branch).toBe("flare-dispatch/issue");
+    expect(entry?.declaration.writeback?.branchPrefix).toBeUndefined();
     expect(entry?.declaration.dataClasses).toEqual({
       privateData: true,
       untrustedInput: true,

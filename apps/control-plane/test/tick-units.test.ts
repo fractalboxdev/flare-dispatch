@@ -46,6 +46,7 @@ describe("the tick's intake step", () => {
             repoIndex: 0,
             pullsSeen: 0,
           },
+          { _tag: "issues", installation: 7, scheduledAt: at, repoIndex: 0 },
         ],
       },
       {
@@ -59,12 +60,13 @@ describe("the tick's intake step", () => {
             repoIndex: 0,
             pullsSeen: 0,
           },
+          { _tag: "issues", installation: 8, scheduledAt: at, repoIndex: 0 },
         ],
       },
     ]);
     expect(report).toEqual([
-      { installation: 7, units: ["schedules", "sweep"], added: 2 },
-      { installation: 8, units: ["schedules", "sweep"], added: 2 },
+      { installation: 7, units: ["schedules", "sweep", "issues"], added: 3 },
+      { installation: 8, units: ["schedules", "sweep", "issues"], added: 3 },
     ]);
   });
 

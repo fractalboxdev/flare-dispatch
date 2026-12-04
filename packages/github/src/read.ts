@@ -58,6 +58,29 @@ export type RepoPermission = typeof RepoPermission.Type;
 /** Whether a permission lets its principal push, merge and manage labels: `write` or `admin`. */
 export const canWrite = (p: RepoPermission) => p === "admin" || p === "write";
 
+/** An open issue as the labelled-issue read reports it; a pull request is never one. */
+export const IssueSummary = Schema.Struct({
+  number: Schema.Number,
+  /** The issue author's relation to the repository, e.g. `MEMBER` or `NONE`. */
+  authorAssociation: Schema.String,
+  labels: Schema.Array(Schema.String),
+});
+export type IssueSummary = typeof IssueSummary.Type;
+
+/** One `labeled` event of an issue's timeline. */
+export const LabeledEvent = Schema.Struct({
+  id: Schema.Number,
+  label: Schema.String,
+  /** The principal who applied the label; null for a deleted account. */
+  actor: Schema.NullOr(Schema.String),
+  /** The event's time, ISO 8601. */
+  createdAt: Schema.String,
+});
+export type LabeledEvent = typeof LabeledEvent.Type;
+
+/** Pages of 100 the issue-event read takes at most; a timeline past them fails the read. */
+export const ISSUE_EVENT_PAGES = 10;
+
 export class GithubRead extends Context.Service<
   GithubRead,
   {
@@ -105,6 +128,24 @@ export class GithubRead extends Context.Service<
       repo: string,
       login: string,
     ) => Effect.Effect<RepoPermission, GithubReadError>;
+    /** The repository's open issues that carry `label`, most recently created first, at most 100; pull requests excluded. */
+    readonly labelledIssues: (
+      repo: string,
+      label: string,
+    ) => Effect.Effect<readonly IssueSummary[], GithubReadError>;
+    /**
+     * Every `labeled` event of the issue, oldest first. A timeline past `ISSUE_EVENT_PAGES` pages of 100 events fails
+     * the read, so no caller takes a truncated history for the whole one.
+     */
+    readonly labeledEvents: (
+      repo: string,
+      issue: number,
+    ) => Effect.Effect<readonly LabeledEvent[], GithubReadError>;
+    /** The numbers of the open pull requests whose head is `branch` of the repository itself, at most 100. */
+    readonly pullsFromBranch: (
+      repo: string,
+      branch: string,
+    ) => Effect.Effect<readonly number[], GithubReadError>;
     /** The `<owner>/<repo>` names an installation covers, at most 100. */
     readonly repositories: (
       installation: number,
@@ -285,6 +326,78 @@ export const githubReadLayer = (options: GithubClientOptions) =>
             if (raw === null) return "none" as const;
             return (yield* decode(Schema.Struct({ permission: RepoPermission }))(raw)).permission;
           }),
+        labelledIssues: (repo, label) =>
+          Effect.map(
+            Effect.flatMap(
+              get(
+                repo,
+                `/repos/${repo}/issues?state=open&sort=created&direction=desc&per_page=100&labels=${encodeURIComponent(label)}`,
+              ),
+              decode(
+                Schema.Array(
+                  Schema.Struct({
+                    number: Schema.Number,
+                    author_association: Schema.String,
+                    labels: Schema.Array(
+                      Schema.Union([Schema.String, Schema.Struct({ name: Schema.String })]),
+                    ),
+                    pull_request: Schema.optionalKey(Schema.Unknown),
+                  }),
+                ),
+              ),
+            ),
+            (items) =>
+              items
+                .filter((i) => i.pull_request === undefined)
+                .map((i) => ({
+                  number: i.number,
+                  authorAssociation: i.author_association,
+                  labels: i.labels.map((l) => (typeof l === "string" ? l : l.name)),
+                })),
+          ),
+        labeledEvents: (repo, issue) =>
+          Effect.gen(function* () {
+            const out: LabeledEvent[] = [];
+            for (let page = 1; page <= ISSUE_EVENT_PAGES; page++) {
+              const items = yield* Effect.flatMap(
+                get(repo, `/repos/${repo}/issues/${issue}/events?per_page=100&page=${page}`),
+                decode(
+                  Schema.Array(
+                    Schema.Struct({
+                      id: Schema.Number,
+                      event: Schema.String,
+                      created_at: Schema.String,
+                      actor: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+                      label: Schema.optionalKey(Schema.Struct({ name: Schema.String })),
+                    }),
+                  ),
+                ),
+              );
+              for (const e of items)
+                if (e.event === "labeled" && e.label !== undefined)
+                  out.push({
+                    id: e.id,
+                    label: e.label.name,
+                    actor: e.actor?.login ?? null,
+                    createdAt: e.created_at,
+                  });
+              if (items.length < 100) return out;
+            }
+            return yield* new GithubUnexpected({
+              message: `${repo}#${issue} has more than ${ISSUE_EVENT_PAGES * 100} events`,
+            });
+          }),
+        pullsFromBranch: (repo, branch) =>
+          Effect.map(
+            Effect.flatMap(
+              get(
+                repo,
+                `/repos/${repo}/pulls?state=open&per_page=100&head=${encodeURIComponent(`${repo.split("/")[0]}:${branch}`)}`,
+              ),
+              decode(Schema.Array(Schema.Struct({ number: Schema.Number }))),
+            ),
+            (pulls) => pulls.map((p) => p.number),
+          ),
         repositories: (id) =>
           Effect.map(
             Effect.flatMap(

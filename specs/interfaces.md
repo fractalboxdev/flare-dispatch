@@ -499,6 +499,11 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-080** · phase 1 · `V-UNIT` — When a wrapped route or operation answers an error, the MCP tool must return a tool error carrying the error-model code, never an MCP protocol error.
 - **FD-IFC-081** · phase 1 · `V-UNIT` — When a tool reports a verdict of a rehearsal or any other capacity-lease work, the tool must set `advisory: true`.
 
+### Manifest and edit loop
+
+- **FD-IFC-119** · phase 2 · `V-UNIT` — The repository manifest must accept an entry for the recipe `issue-pr` that lists the trigger `issue-label` and takes the optional parameter `maintainerLabel`, a label name of at most 50 characters; an entry without `issue-label` or a repository without the entry must start no `issue-pr` execution from a label, and an entry without `maintainerLabel` must admit only an issue from a trusted author.
+- **FD-IFC-120** · phase 2 · `V-UNIT` — The edit-loop command of a Container must read its prompt on stdin, edit the checkout it runs in and report nothing else the run acts on; given the argument `--no-shell`, it must offer file tools alone and run no command.
+
 ### Upgrade gate
 
 - **FD-IFC-082** · phase 0 · `V-UNIT` `V-E2E-LOCAL` — A change to the `effect` version must merge only when the HTTP API, `fd-<subcommand>` and MCP test suites pass over the `@stability unstable` modules they use ([MAMEKO-ENG-084](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/engine.md)).

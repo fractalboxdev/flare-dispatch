@@ -24,7 +24,7 @@ export const states: readonly State[] = [
     lede: "v1, from main. A Dispatcher Worker and a GitHub App in your own Cloudflare account.",
     capabilities: [
       { what: "Jobs in Cloudflare Containers, from Actions, webhook or cron", detail: "Workflows orchestrate; R2 holds cache and artifacts" },
-      { what: "CI, scheduled tasks and agents", detail: "The run catalog, including the eight agentic recipes" },
+      { what: "CI, scheduled tasks and agents", detail: "The run catalog, including the nine agentic recipes" },
       { what: "flare-dispatch/<run> check runs and tokened logs", detail: "Dispatcher" },
       { what: "HMAC-verified dispatch and webhook signatures", detail: "Dispatcher" },
       { what: "Access-gated dashboard", detail: "Dispatcher" },

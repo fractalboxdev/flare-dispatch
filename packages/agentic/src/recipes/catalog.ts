@@ -32,7 +32,13 @@ export interface AgenticCatalogEntry {
   readonly spec: AgenticSpec;
   readonly declaration: AgenticDeclaration;
   /** The trigger kinds that start the recipe (specs/runs/agentic.md § Recipes). */
-  readonly triggers: readonly ("pull_request" | "dispatch" | "cron" | "pull_request_review")[];
+  readonly triggers: readonly (
+    | "pull_request"
+    | "dispatch"
+    | "cron"
+    | "pull_request_review"
+    | "issue-label"
+  )[];
 }
 
 const MODEL_RUN: readonly Capability[] = [
@@ -78,7 +84,7 @@ const writeback = (branch: string, allowlist: readonly string[]) => ({
   allowWorkflows: false,
 });
 
-/** The eight agentic recipes (FD-AGT-001). */
+/** The nine agentic recipes (FD-AGT-001). */
 export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
   "pr-review": {
     spec: spec("pr-review", "interactive", PR_REVIEW_MAX_DURATION_SEC, [
@@ -199,6 +205,22 @@ export const AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>> = {
     },
     triggers: ["cron", "dispatch", "pull_request_review"],
   },
+  "issue-pr": {
+    spec: spec("issue-pr", "batch", 7200, ["pr.propose"]),
+    declaration: {
+      callSites: [
+        { name: "edit-loop", tier: "judgment" },
+        { name: "describe", tier: "transform" },
+        { name: "acceptance", tier: "judgment" },
+        { name: "revision", tier: "judgment" },
+      ],
+      needsModel: true,
+      dataClasses: classes(true, true, false),
+      intentKinds: ["pr.propose"],
+      writeback: writeback("flare-dispatch/issue", ["**"]),
+    },
+    triggers: ["dispatch", "issue-label"],
+  },
 };
 
 /** Each class's rank in the profile, which `defineRun` checks a run's classes against. */
@@ -243,22 +265,6 @@ export const LOCAL_AGENTIC_CATALOG: Readonly<Record<string, AgenticCatalogEntry>
       needsModel: true,
       dataClasses: classes(true, true, false),
       intentKinds: ["issue"],
-    },
-    triggers: ["dispatch"],
-  },
-  "issue-pr": {
-    spec: spec("issue-pr", "batch", 7200, ["pr.propose"]),
-    declaration: {
-      callSites: [
-        { name: "edit-loop", tier: "judgment" },
-        { name: "describe", tier: "transform" },
-        { name: "acceptance", tier: "judgment" },
-        { name: "revision", tier: "judgment" },
-      ],
-      needsModel: true,
-      dataClasses: classes(true, true, false),
-      intentKinds: ["pr.propose"],
-      writeback: { ...writeback("issue-", ["**"]), branchPrefix: "issue-" },
     },
     triggers: ["dispatch"],
   },

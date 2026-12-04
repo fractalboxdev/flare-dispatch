@@ -46,12 +46,13 @@ describe("cron", () => {
 });
 
 describe("planTick", () => {
-  it("[FD-INT-067] the tick only plans: a schedules unit per installation every minute, a sweep unit every 10 min", () => {
+  it("[FD-INT-067] the tick only plans: a schedules unit per installation every minute, an issues unit every 5 min, a sweep unit every 10 min", () => {
     expect(planTick(at(12, 1), [7, 8]).map((u) => `${u._tag}:${u.installation}`)).toEqual([
       "schedules:7",
       "schedules:8",
     ]);
-    expect(planTick(at(12, 10), [7]).map((u) => u._tag)).toEqual(["schedules", "sweep"]);
+    expect(planTick(at(12, 5), [7]).map((u) => u._tag)).toEqual(["schedules", "issues"]);
+    expect(planTick(at(12, 10), [7]).map((u) => u._tag)).toEqual(["schedules", "sweep", "issues"]);
   });
 });
 
@@ -480,8 +481,8 @@ describe("unit budgets and the unit queue", () => {
     });
     const storage = memoryStorage();
     const planned = planTick(at(12, 0), [7]);
-    expect(planned.map((u) => u._tag)).toEqual(["schedules", "sweep"]);
-    expect(await h.run(enqueueUnits(storage, planned, at(12, 0)))).toBe(2);
+    expect(planned.map((u) => u._tag)).toEqual(["schedules", "sweep", "issues"]);
+    expect(await h.run(enqueueUnits(storage, planned, at(12, 0)))).toBe(3);
     // The same minute's tick fired again adds nothing.
     expect(await h.run(enqueueUnits(storage, planned, at(12, 0)))).toBe(0);
     expect(storage.alarm()).toBe(at(12, 0));

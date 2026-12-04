@@ -17,6 +17,8 @@ import {
   GithubUncredentialed,
   type CheckRunSummary,
   type GithubReadError,
+  type IssueSummary,
+  type LabeledEvent,
   type PullSummary,
   type RepoPermission,
 } from "./read.ts";
@@ -166,6 +168,12 @@ export interface FakeRepo {
   protectedRefs: string[];
   /** Each collaborator's permission by login; any other login has `none`. */
   permissions: Record<string, RepoPermission>;
+  /** The open issues, pull requests excluded. */
+  issues: IssueSummary[];
+  /** Each issue's `labeled` events by issue number, oldest first. */
+  labeledEvents: Record<number, LabeledEvent[]>;
+  /** The branch names that head an open pull request of the repository itself, by branch, with the pull's number. */
+  branchPulls: Record<string, number[]>;
   /** The repository's GitHub visibility: `public`, `private` or `internal`. */
   visibility: string;
 }
@@ -179,6 +187,9 @@ export const fakeRepo = (overrides: Partial<FakeRepo> = {}): FakeRepo => ({
   required: {},
   protectedRefs: [],
   permissions: {},
+  issues: [],
+  labeledEvents: {},
+  branchPulls: {},
   visibility: "private",
   ...overrides,
 });
@@ -249,6 +260,12 @@ export const fakeReadLayer = (state: FakeReads) => {
     requiredChecks: (repo, branch) => read("requiredChecks", repo, (r) => r.required[branch] ?? []),
     refProtected: (repo, ref) => read("refProtected", repo, (r) => r.protectedRefs.includes(ref)),
     permission: (repo, login) => read("permission", repo, (r) => r.permissions[login] ?? "none"),
+    labelledIssues: (repo, label) =>
+      read("labelledIssues", repo, (r) => r.issues.filter((i) => i.labels.includes(label))),
+    labeledEvents: (repo, issue) =>
+      read("labeledEvents", repo, (r) => r.labeledEvents[issue] ?? []),
+    pullsFromBranch: (repo, branch) =>
+      read("pullsFromBranch", repo, (r) => r.branchPulls[branch] ?? []),
     repositories: (installation) =>
       Effect.sync(() => {
         state.calls.push(`repositories ${installation}`);
