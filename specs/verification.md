@@ -128,6 +128,12 @@ A phase-gate pull request moves `.github/phase` from n to n + 1. Its `phase-gate
 4. No `V-LIVE` page alarm of a phase n or lower requirement stayed unresolved for more than 24 h in the gate window.
 5. Every `V-MEASURE` threshold of gate n in [roadmap.md](roadmap.md) holds over its window.
 
+The `phase-gate` job declares the `phase-gate` environment, whose required reviewer approves the job before its
+credentials are available. The environment holds `FD_OPERATOR_OVERLAY`, `FD_ACCESS_CLIENT_ID` and
+`FD_ACCESS_CLIENT_SECRET` as environment secrets, with no repository-level copies. The job
+reads the proposed phase as data and judges it with the base commit's code, specs and harness entries. Its token holds
+only `contents: read`, and its install restores and saves no cache.
+
 The gate window is the 14 days before the job reads its records. The job reads conditions 4 and 5, and the unresolved `kill-line` notifications, from `GET /v1/ops/phase-gate?gate=<n>` on the control plane that the deploy workflow targets, as an operator through an Access service token. That route computes each threshold from the executions table and its siblings, and answers every raise-to-resolve span of a page alarm in the window. The job counts a span only when a `V-LIVE` requirement names its alarm, at that requirement's phase.
 
 ```mermaid
@@ -295,12 +301,12 @@ Counts come from the requirement lines under `specs/`, the example line in [READ
 
 | Phase | Requirements | `V-UNIT` | `V-CONF` | `V-SIM` | `V-REPLAY` | `V-E2E-LOCAL` | `V-DEPLOY` | `V-LIVE` | `V-MEASURE` | `V-PROOF` | `V-DIFF` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | 538 | 491 | 24 | 31 | 14 | 29 | 48 | 23 | 4 | 14 | 11 |
+| 0 | 539 | 491 | 24 | 31 | 14 | 29 | 49 | 23 | 4 | 14 | 11 |
 | 1 | 54 | 47 | 8 | 3 | 1 | 8 | 2 | 0 | 2 | 3 | 0 |
 | 2 | 241 | 240 | 3 | 12 | 4 | 7 | 12 | 2 | 0 | 1 | 1 |
 | 3 | 25 | 24 | 0 | 1 | 0 | 1 | 1 | 0 | 0 | 0 | 0 |
 | 4 | 100 | 62 | 31 | 8 | 2 | 7 | 6 | 1 | 0 | 22 | 0 |
-| All | 958 | 864 | 66 | 55 | 21 | 52 | 69 | 26 | 6 | 40 | 12 |
+| All | 959 | 864 | 66 | 55 | 21 | 52 | 70 | 26 | 6 | 40 | 12 |
 
 **By area**
 
@@ -323,7 +329,7 @@ Counts come from the requirement lines under `specs/`, the example line in [READ
 | `AGT` | 132 | 28 · 0 · 80 · 22 · 2 | 130 | 4 | 4 | 2 | 2 | 2 | 0 | 0 | 4 | 8 |
 | `GATE` | 143 | 81 · 0 · 62 · 0 · 0 | 142 | 3 | 14 | 7 | 11 | 1 | 0 | 0 | 2 | 2 |
 | `SPD` | 4 | 4 · 0 · 0 · 0 · 0 | 4 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `VER` | 36 | 36 · 0 · 0 · 0 · 0 | 32 | 1 | 0 | 0 | 0 | 2 | 1 | 2 | 0 | 0 |
+| `VER` | 37 | 37 · 0 · 0 · 0 · 0 | 32 | 1 | 0 | 0 | 0 | 3 | 1 | 2 | 0 | 0 |
 
 ## Requirements
 
@@ -377,6 +383,7 @@ Counts come from the requirement lines under `specs/`, the example line in [READ
 
 ### Phase gate
 
+- **FD-VER-040** · phase 0 · `V-DEPLOY` — When a pull request starts the `phase-gate` job, the job must declare the protected `phase-gate` environment for its operator overlay and Access credentials, retain only `contents: read` permission and judge the proposed phase with the base commit's code and an uncached install.
 - **FD-VER-026** · phase 0 · `V-UNIT` — When a pull request changes `.github/phase` from n to n + 1, the `phase-gate` job must fail unless every requirement of phase n or lower has a passing harness entry for each of its tags other than `V-LIVE` and `V-MEASURE` on the pull request's base commit.
 - **FD-VER-027** · phase 0 · `V-UNIT` — When a pull request changes `.github/phase` from n to n + 1, the `phase-gate` job must fail unless the nightly `conf`, `sim`, `e2e-local` and `diff` runs passed on the base commit or on a later nightly run.
 - **FD-VER-028** · phase 0 · `V-UNIT` `V-MEASURE` — When a pull request changes `.github/phase` from n to n + 1, the `phase-gate` job must fail unless every `V-MEASURE` threshold of gate n in [roadmap.md](roadmap.md) holds over its window, read from the executions table of the control plane that this repository's deploy workflow targets.

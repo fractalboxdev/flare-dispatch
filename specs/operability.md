@@ -155,7 +155,7 @@ sequenceDiagram
   GHA-->>DEV: fallback CI check, not required
   DEV->>GHA: merge, push to default branch
   GHA->>GHA: CI commands must pass
-  GHA->>CLI: run with overlay from one repository secret
+  GHA->>CLI: run with overlay from production environment secret
   CLI->>CLI: decode overlay, render
   CLI->>API: read deployed settings and last rendered config
   alt drift found
@@ -296,7 +296,7 @@ FlareDispatch surfaces no `resolve`, because no FlareDispatch intent kind is `re
 - **FD-OPS-005** · phase 0 · `V-UNIT` — The renderer must produce each Worker's configuration by replacing each template placeholder with its overlay value, and must not replace, delete or merge any other part of the template.
 - **FD-OPS-006** · phase 0 · `V-UNIT` — The renderer must be a pure function of the template and the overlay, so the same inputs render byte-identical configuration.
 - **FD-OPS-007** · phase 0 · `V-DEPLOY` — Every deploy path (the deploy workflow, `fd deploy` on a workstation and the published deploy action) must render configuration through the one renderer.
-- **FD-OPS-008** · phase 0 · `V-DEPLOY` — The deploy workflow must read the operator overlay from one repository secret, and if the secret is absent, then the workflow must fail before its first deploy step.
+- **FD-OPS-008** · phase 0 · `V-DEPLOY` — The deploy workflow must read the operator overlay from the `FD_OPERATOR_OVERLAY` secret owned by the `production` environment, and if the secret is absent, then the workflow must fail before its first deploy step.
 - **FD-OPS-009** · phase 0 · `V-DEPLOY` `V-UNIT` — When `fd deploy` runs, it must run overlay decode, render, drift check, scan bundle write, D1 migrations, Worker deploys and post-deploy probes in that order, and stop at the first stage that fails.
 - **FD-OPS-010** · phase 0 · `V-DEPLOY` — `fd deploy` must deploy a Worker only after it has deployed every Worker that the first Worker binds as a service.
 - **FD-OPS-104** · phase 0 · `V-UNIT` — Where `fd deploy` receives `--worker <name>`, it must render, check, deploy and probe that Worker alone, and if no Worker has that name, then it must exit non-zero naming the Workers it knows and change nothing.
