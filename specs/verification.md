@@ -343,8 +343,8 @@ Counts come from the requirement lines under `specs/`, the example line in [READ
 
 ### Requirement lines
 
-- **FD-VER-038** · phase 0 · `V-UNIT` — When a CI job installs npm or PyPI packages, the job must configure the registry proxy from `vars.REGISTRY_PROXY_URL` and `secrets.REGISTRY_PROXY_TOKEN` before its first install or package-manager bootstrap, including installs inside composite actions.
-- **FD-VER-039** · phase 0 · `V-UNIT` — If the registry proxy origin or token is missing, the token is refused or the proxy is unreachable, then the registry proxy action must fail before exporting package-manager configuration or starting an install.
+- **FD-VER-041** · phase 0 · `V-UNIT` — When a CI job installs npm or PyPI packages, the job must configure the registry proxy from `vars.REGISTRY_PROXY_URL` and `secrets.REGISTRY_PROXY_TOKEN` before its first install or package-manager bootstrap, including installs inside composite actions.
+- **FD-VER-042** · phase 0 · `V-UNIT` — If the registry proxy origin or token is missing, the token is refused or the proxy is unreachable, then the registry proxy action must fail before exporting package-manager configuration or starting an install.
 
 - **FD-VER-001** · phase 0 · `V-UNIT` — On every pull request and every push to the default branch, CI must run the `spec-tags` check over every `.md` file under `specs/` except `specs/adr/`, ignoring lines inside fenced code blocks.
 - **FD-VER-002** · phase 0 · `V-UNIT` — If a line that starts with `- **FD-` does not match the requirement form `- **FD-<AREA>-NNN** · phase <0–4> · <tags> — <sentence>`, then the `spec-tags` check must fail naming the file and line.

@@ -52,7 +52,7 @@ const installs = (step: Step): boolean => {
 };
 
 describe("CI registry routing", () => {
-  it("[FD-VER-038] authenticates every installing job before bootstrap, including composite installs", () => {
+  it("[FD-VER-041] authenticates every installing job before bootstrap, including composite installs", () => {
     let jobs = 0;
     for (const file of readdirSync(join(root, ".github/workflows"))) {
       const workflow = parse(
@@ -140,7 +140,7 @@ const good = {
 // Each test spawns bash, a stub curl and a few coreutils: about 0.2 s on an idle
 // machine, but process start-up stretches to tens of seconds under heavy load.
 describe("pin.sh", { timeout: 120_000 }, () => {
-  it("[FD-VER-038] points npm, pnpm, Corepack, pip and uv at the proxy and prints neither origin nor token", () => {
+  it("[FD-VER-041] points npm, pnpm, Corepack, pip and uv at the proxy and prints neither origin nor token", () => {
     const r = runPin(good);
     expect(r.status).toBe(0);
     expect(r.githubEnv.trim().split("\n")).toEqual([
@@ -196,7 +196,7 @@ describe("pin.sh", { timeout: 120_000 }, () => {
     ["a refused token", good, "401", /refused the token/],
     ["an unavailable proxy", good, "502", /answered 502/],
     ["an unreachable proxy", good, "unreachable", /answered unreachable/],
-  ])("[FD-VER-039] fails the job on %s and exports nothing", (_, env, status, message) => {
+  ])("[FD-VER-042] fails the job on %s and exports nothing", (_, env, status, message) => {
     const r = runPin(env, status);
     expect(r.status).toBe(1);
     expect(r.out).toMatch(message);
@@ -208,7 +208,7 @@ describe("pin.sh", { timeout: 120_000 }, () => {
     expect(readFileSync(join(r.dir, "ws", "pnpm-lock.yaml"), "utf8")).toBe(lockfile);
   });
 
-  it("[FD-VER-039] writes no npmrc before the inputs check out", () => {
+  it("[FD-VER-042] writes no npmrc before the inputs check out", () => {
     const r = runPin({ ...good, REGISTRY_PROXY_URL: "" });
     expect(existsSync(join(r.dir, "registry-proxy"))).toBe(false);
   });
