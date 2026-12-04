@@ -1,0 +1,20 @@
+name: registry-proxy
+description: >-
+  Points npm, pnpm, Corepack, pip and uv at the registry proxy for the rest of
+  the job, with no other registry or index, and fails the job when the proxy
+  origin or client token is missing or refused.
+inputs:
+  url:
+    description: The proxy's https origin, from a repository variable.
+    required: true
+  token:
+    description: This repository's client token for the proxy, from a repository secret.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REGISTRY_PROXY_URL: ${{ inputs.url }}
+        REGISTRY_PROXY_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/pin.sh"

@@ -847,6 +847,7 @@ const runCiJob = (
     (step) => {
       expect(
         step.uses?.startsWith("actions/checkout@") === true ||
+          step.uses === "./.github/actions/registry-proxy" ||
           step.uses === "./.github/actions/v2-setup",
         step.uses,
       ).toBe(true);
@@ -1232,7 +1233,7 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
       until: isDryRun,
       pnpm: bad.pnpm,
     });
-    expect(failed.results.map((s) => s.ok)).toEqual([true, true, false]);
+    expect(failed.results.map((s) => s.ok)).toEqual([true, true, true, false]);
     expect(failed.results.at(-1)!.output).toContain("failure placeholder docs.routes[0].pattern");
     expect(bad.dryRuns()).toEqual([]);
   }, 120_000);
@@ -1247,7 +1248,7 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
       "\n```mermaid\nflowchart LR\n  A[unclosed --> B\n```\n",
     );
     const bad = runCiJob("docs", "docs-diagram", diagram);
-    expect(bad.results.map((s) => s.ok)).toEqual([true, true, false]);
+    expect(bad.results.map((s) => s.ok)).toEqual([true, true, true, false]);
     expect(bad.results.at(-1)!.output).toMatch(/specs\/operability\.md:\d+: failed \(parse\)/);
 
     // A broken local link passes the diagram check and fails the build, which read it from specs/.
@@ -1257,8 +1258,8 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
       "\nSee [the retired page](retired-page.md).\n",
     );
     const broken = runCiJob("docs", "docs-link", link);
-    expect(broken.results.map((s) => s.ok)).toEqual([true, true, true, false]);
-    expect(broken.results[2]!.output).toMatch(/\d+ diagrams, 0 failed, 0 repairs/);
+    expect(broken.results.map((s) => s.ok)).toEqual([true, true, true, true, false]);
+    expect(broken.results[3]!.output).toMatch(/\d+ diagrams, 0 failed, 0 repairs/);
     const build = broken.results.at(-1)!.output;
     expect(build).toContain("specs/operability.md: broken link: retired-page.md");
     // The page the build made from specs/operability.md carries the link that has no page.
@@ -1272,7 +1273,7 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
       diffJson(referenceProfile, projectForReference(buildProfile("production", 0))).length,
     ).toBeGreaterThan(0);
     const clean = runCiJob("profile-reference", "profile-clean", mirror("profile-clean"));
-    expect(clean.results.map((s) => s.ok)).toEqual([true, true, true]);
+    expect(clean.results.map((s) => s.ok)).toEqual([true, true, true, true]);
     expect(clean.results.at(-1)!.output).toContain("profile-reference: 0 unlisted difference(s)");
 
     // A value the list does not cover fails the job.
@@ -1283,7 +1284,7 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
     expect(changed).not.toBe(text);
     writeFileSync(reference, changed);
     const bad = runCiJob("profile-reference", "profile-drifted", drifted);
-    expect(bad.results.map((s) => s.ok)).toEqual([true, true, false]);
+    expect(bad.results.map((s) => s.ok)).toEqual([true, true, true, false]);
     expect(bad.results.at(-1)!.output).toMatch(
       /phase 0 classes\.interactive\.rank: reference 9, FlareDispatch 2/,
     );
@@ -1298,6 +1299,7 @@ describe("the CI jobs the merge gate and the deploy rest on", () => {
  * control plane's records with.
  */
 const PULL_REQUEST_SECRETS = [
+  "REGISTRY_PROXY_TOKEN",
   "MAMEKO_DEPLOY_KEY",
   "FD_OPERATOR_OVERLAY",
   "FD_ACCESS_CLIENT_ID",

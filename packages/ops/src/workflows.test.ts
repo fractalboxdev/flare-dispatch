@@ -140,6 +140,7 @@ describe("deploy workflow", () => {
   it("passes the CI it calls each secret by name, and runs deploy and doctor in the production environment", () => {
     const call = deploy.jobs["ci"]!;
     expect(call.secrets).toEqual({
+      REGISTRY_PROXY_TOKEN: "${{ secrets.REGISTRY_PROXY_TOKEN }}",
       MAMEKO_DEPLOY_KEY: "${{ secrets.MAMEKO_DEPLOY_KEY }}",
       CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
       FD_R2_CONFORMANCE_API_TOKEN: "${{ secrets.FD_R2_CONFORMANCE_API_TOKEN }}",
