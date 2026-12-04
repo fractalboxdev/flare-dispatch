@@ -16,6 +16,8 @@ on:
   # A call passes each secret by name. The phase-gate job reads its credentials from its protected environment.
   workflow_call:
     secrets:
+      REGISTRY_PROXY_TOKEN:
+        required: true
       MAMEKO_DEPLOY_KEY:
         required: true
       CLOUDFLARE_ACCOUNT_ID:
@@ -41,6 +43,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -52,6 +58,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -63,6 +73,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -77,6 +91,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -96,6 +114,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -114,6 +136,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -129,6 +155,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -196,6 +226,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      # The immutable proxy action remains available when the base checkout has no local copy.
+      - uses: fractalboxdev/flare-dispatch/.github/actions/registry-proxy@1b8afb378c778ec9c241dbbbe6ce3b1d01a47b96
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -223,6 +258,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -240,6 +279,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -256,6 +299,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -268,6 +315,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -281,6 +332,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -299,6 +354,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
@@ -329,6 +388,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}

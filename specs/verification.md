@@ -118,6 +118,14 @@ The default branch's ruleset requires these checks on every pull request. A pull
 
 `V-LIVE` and `V-MEASURE` run against a deployed control plane and are not merge checks.
 
+Every CI job that installs packages uses `.github/actions/registry-proxy` before its first install, including
+`pnpm/action-setup` bootstrap and installs inside composite actions. The action reads the bare HTTPS origin from
+the repository variable `REGISTRY_PROXY_URL` and the client token from the repository secret `REGISTRY_PROXY_TOKEN`.
+It authenticates before configuring npm, pnpm, Corepack, pip and uv. Private GitHub Packages scopes resolve through
+the proxy; their committed lockfile URLs become relative only in the job's checkout. A missing input, refused token
+or unreachable proxy fails the job before installation. Fork pull requests receive no secrets and need a maintainer
+to run them from a branch in this repository.
+
 ### Phase gates
 
 A phase-gate pull request moves `.github/phase` from n to n + 1. Its `phase-gate` job passes only when every condition holds:
@@ -301,12 +309,12 @@ Counts come from the requirement lines under `specs/`, the example line in [READ
 
 | Phase | Requirements | `V-UNIT` | `V-CONF` | `V-SIM` | `V-REPLAY` | `V-E2E-LOCAL` | `V-DEPLOY` | `V-LIVE` | `V-MEASURE` | `V-PROOF` | `V-DIFF` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | 543 | 495 | 24 | 31 | 14 | 29 | 49 | 23 | 4 | 14 | 11 |
+| 0 | 545 | 497 | 24 | 31 | 14 | 29 | 49 | 23 | 4 | 14 | 11 |
 | 1 | 54 | 47 | 8 | 3 | 1 | 8 | 2 | 0 | 2 | 3 | 0 |
 | 2 | 247 | 245 | 3 | 12 | 4 | 7 | 13 | 2 | 0 | 1 | 1 |
 | 3 | 25 | 24 | 0 | 1 | 0 | 1 | 1 | 0 | 0 | 0 | 0 |
 | 4 | 100 | 62 | 31 | 8 | 2 | 7 | 6 | 1 | 0 | 22 | 0 |
-| All | 969 | 873 | 66 | 55 | 21 | 52 | 71 | 26 | 6 | 40 | 12 |
+| All | 971 | 875 | 66 | 55 | 21 | 52 | 71 | 26 | 6 | 40 | 12 |
 
 **By area**
 
@@ -329,11 +337,14 @@ Counts come from the requirement lines under `specs/`, the example line in [READ
 | `AGT` | 132 | 28 · 0 · 80 · 22 · 2 | 130 | 4 | 4 | 2 | 2 | 2 | 0 | 0 | 4 | 8 |
 | `GATE` | 147 | 85 · 0 · 62 · 0 · 0 | 146 | 3 | 14 | 7 | 11 | 1 | 0 | 0 | 2 | 2 |
 | `SPD` | 4 | 4 · 0 · 0 · 0 · 0 | 4 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `VER` | 37 | 37 · 0 · 0 · 0 · 0 | 32 | 1 | 0 | 0 | 0 | 3 | 1 | 2 | 0 | 0 |
+| `VER` | 39 | 39 · 0 · 0 · 0 · 0 | 34 | 1 | 0 | 0 | 0 | 3 | 1 | 2 | 0 | 0 |
 
 ## Requirements
 
 ### Requirement lines
+
+- **FD-VER-038** · phase 0 · `V-UNIT` — When a CI job installs npm or PyPI packages, the job must configure the registry proxy from `vars.REGISTRY_PROXY_URL` and `secrets.REGISTRY_PROXY_TOKEN` before its first install or package-manager bootstrap, including installs inside composite actions.
+- **FD-VER-039** · phase 0 · `V-UNIT` — If the registry proxy origin or token is missing, the token is refused or the proxy is unreachable, then the registry proxy action must fail before exporting package-manager configuration or starting an install.
 
 - **FD-VER-001** · phase 0 · `V-UNIT` — On every pull request and every push to the default branch, CI must run the `spec-tags` check over every `.md` file under `specs/` except `specs/adr/`, ignoring lines inside fenced code blocks.
 - **FD-VER-002** · phase 0 · `V-UNIT` — If a line that starts with `- **FD-` does not match the requirement form `- **FD-<AREA>-NNN** · phase <0–4> · <tags> — <sentence>`, then the `spec-tags` check must fail naming the file and line.

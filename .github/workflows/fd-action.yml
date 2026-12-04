@@ -25,6 +25,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
       - uses: ./.github/actions/v2-setup
         with:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
