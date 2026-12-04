@@ -6,11 +6,13 @@
 import {
   CLOUD_ISSUE_BRANCH_PREFIX,
   issueBranch,
+  issueDigest,
   TRIAGE_LABELS,
   TRUSTED_ASSOCIATIONS,
 } from "@fractalboxdev/flare-dispatch-agentic";
 import {
   canWrite,
+  ISSUE_EVENT_PAGES,
   GithubRead,
   type GithubReadError,
   type IssueSummary,
@@ -31,6 +33,9 @@ export const ISSUE_FIX_RUN = "issue-pr";
 /** How often the minute tick plans the issue-fix unit. */
 export const ISSUE_FIX_EVERY_MINUTES = 5;
 
+/** The GitHub requests one issue's checks make at most: the open pull requests, every event page and the permission. */
+export const ISSUE_FIX_READS = ISSUE_EVENT_PAGES + 2;
+
 /** The most executions of the recipe one repository holds that have not concluded (FD-INT-077). */
 export const ISSUE_FIX_REPO_CAP = 1;
 
@@ -43,6 +48,8 @@ export type IssueFixDecision =
       /** Whether the maintainer label, not the author's association, admitted the issue (FD-INT-075). */
       readonly maintainerAdmitted: boolean;
       readonly authorAssociation: string;
+      /** The digest of the issue's title and body the run is pinned to (FD-AGT-140). */
+      readonly issueDigest: string;
     }
   | { readonly _tag: "Refuse"; readonly reason: string };
 
@@ -64,14 +71,18 @@ const startedLast = (records: readonly RecordWithStatus[]): number | null =>
 /**
  * Whether the issue's fix is admitted now. The checks run in this order, and the first that fails refuses:
  *
- * 1. no execution of the recipe in the repository has concluded, held ones included (the cap, FD-INT-077);
- * 2. none for this issue has not concluded, and the label was applied after the issue's latest execution started
- *    (FD-INT-076);
- * 3. the author is OWNER, MEMBER or COLLABORATOR, or the entry's `maintainerLabel` is on the issue and the actor of its
- *    latest `labeled` event holds write, maintain or admin permission, which `triage` does not (FD-INT-075);
- * 4. no open pull request has the issue's branch as its head (FD-INT-077).
+ * 1. no execution of the recipe in the repository has concluded, held ones included (the cap, FD-AGT-137);
+ * 2. none for this issue has not concluded (FD-AGT-136);
+ * 3. the author is OWNER, MEMBER or COLLABORATOR, or the entry's `maintainerLabel` is on the issue (FD-AGT-135);
+ * 4. the issue has changed since the latest execution started, which a label applied again does (FD-AGT-136); this
+ *    check reads no event;
+ * 5. no open pull request has the issue's branch as its head (FD-AGT-137);
+ * 6. the latest `labeled` event of `triage:fix-pending` is later than that start (FD-AGT-136), and, for a
+ *    maintainer-label admission, the actor of that label's latest `labeled` event holds write, maintain or admin
+ *    permission, which `triage` does not (FD-AGT-135).
  *
- * A store or GitHub read that fails refuses the issue with `read-failed` and the read's tag.
+ * A store or GitHub read that fails refuses the issue with `read-failed` and the read's tag (FD-AGT-138). The reads
+ * cost at most `ISSUE_FIX_READS` GitHub requests.
  */
 export const decideIssueFix = (input: {
   readonly repo: string;
@@ -93,29 +104,31 @@ export const decideIssueFix = (input: {
       !issue.labels.includes(input.maintainerLabel)
     )
       return refuse("maintainer-label-absent");
-    const events = yield* github.labeledEvents(repo, issue.number);
-    const fix = latestLabeled(events, FIX_PENDING_LABEL);
-    if (fix === undefined) return refuse("fix-label-event-missing");
     const started = startedLast(earlier);
-    if (started !== null && !(Date.parse(fix.createdAt) > started)) return refuse("already-run");
-    if (!trusted) {
-      const label = input.maintainerLabel!;
-      const applied = latestLabeled(events, label);
-      if (applied === undefined || applied.actor === null)
-        return refuse("maintainer-label-actor-unknown");
-      const permission = yield* github.permission(repo, applied.actor);
-      if (!canWrite(permission)) return refuse("maintainer-label-actor-without-write");
-    }
+    // Nothing changed on the issue since the latest execution started, so the label was not applied again.
+    if (started !== null && !(Date.parse(issue.updatedAt) > started)) return refuse("already-run");
     const pulls = yield* github.pullsFromBranch(
       repo,
       issueBranch(issue.number, CLOUD_ISSUE_BRANCH_PREFIX),
     );
     if (pulls.length > 0) return refuse("open-pull-request");
+    const events = yield* github.labeledEvents(repo, issue.number);
+    const fix = latestLabeled(events, FIX_PENDING_LABEL);
+    if (fix === undefined) return refuse("fix-label-event-missing");
+    if (started !== null && !(Date.parse(fix.createdAt) > started)) return refuse("already-run");
+    if (!trusted) {
+      const applied = latestLabeled(events, input.maintainerLabel!);
+      if (applied === undefined || applied.actor === null)
+        return refuse("maintainer-label-actor-unknown");
+      const permission = yield* github.permission(repo, applied.actor);
+      if (!canWrite(permission)) return refuse("maintainer-label-actor-without-write");
+    }
     return {
       _tag: "Admit",
       labelEventId: fix.id,
       maintainerAdmitted: !trusted,
       authorAssociation: issue.authorAssociation,
+      issueDigest: yield* issueDigest(issue.title, issue.body),
     } satisfies IssueFixDecision;
   }).pipe(
     Effect.catch((e: GithubReadError | StoreUnavailable) =>

@@ -152,6 +152,23 @@ const readModelCalls = (db: D1Binding) => (executionId: string) =>
     return false;
   });
 
+/** The `issue` number of the execution's recorded inputs, from intake's record of the request. */
+const readIssue = (db: D1Binding) => (executionId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* rows<{ issue: number | null }>(
+      db,
+      "intake",
+      "select json_extract(inputs_json, '$.issue') as issue from intake_records where execution_id = ?",
+      executionId,
+    );
+    if (row === undefined)
+      return yield* new StagedWriteReadFailed({
+        source: "intake",
+        detail: `no intake record for ${executionId}`,
+      });
+    return typeof row.issue === "number" ? row.issue : null;
+  });
+
 /** The live `WritebackRecords` Layer the control plane composes for the `pr.propose` applier and the writeback gate. */
 export const writebackRecordsLayer = (
   config: WritebackRecordsConfig,
@@ -160,6 +177,7 @@ export const writebackRecordsLayer = (
     blobs: readBlobs(config),
     modelCalls: readModelCalls(config.db),
     issuedCredentials: config.issuedCredentials,
+    issueOf: readIssue(config.db),
     runOf: (executionId) =>
       Effect.map(
         rows<{ run: string }>(

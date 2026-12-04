@@ -35,6 +35,11 @@ export const IssuePrInput = Schema.Struct({
    * new pull request (FD-AGT-106).
    */
   revise: Schema.optionalKey(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+  /**
+   * The SHA-256 of the issue's title and body as intake read them when it admitted the run (`issueDigest`); an issue
+   * whose text differs when the run reads it concludes `skipped` (FD-AGT-140).
+   */
+  issueDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
   /** The prefix of the pull request's branch, `issue-` when absent: the branch is `<prefix><issue>` (FD-AGT-098). */
   branchPrefix: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,60}$/)),
@@ -42,6 +47,15 @@ export const IssuePrInput = Schema.Struct({
   ...AgentLeaseField,
 });
 export type IssuePrInput = typeof IssuePrInput.Type;
+
+/** The SHA-256, in hex, of an issue's title and body: what a run admitted from a label is pinned to (FD-AGT-140). */
+export const issueDigest = (title: string, body: string): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify([title, body]));
+    return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+  });
 
 /**
  * An `issue-pr` manifest entry's parameters (FD-INT-075): `maintainerLabel` names the label whose most recent
@@ -164,6 +178,8 @@ export const DEFAULT_BRANCH_PREFIX = "issue-";
  * `flare-dispatch/issue` with one `-<n>` segment (FD-GH-105). `fd local`, which applies its own writes, keeps
  * `issue-<n>` (FD-AGT-133).
  */
+export const ISSUE_PR_RUN = "issue-pr";
+
 export const CLOUD_ISSUE_BRANCH_PREFIX = `${BRANCH_PREFIX}${DEFAULT_BRANCH_PREFIX}`;
 
 /** The branch an issue's pull request uses: `<prefix><issue>`, `issue-<n>` by default (FD-AGT-098). */
@@ -1219,6 +1235,11 @@ export const runIssuePr = (input: IssuePrInput) =>
     const issue = yield* (yield* IssueRead).issue(repository, input.issue);
     if (issue.state !== "open")
       return { _tag: "skipped", detail: "not-applicable: issue-closed" } satisfies RunResult;
+    if (
+      input.issueDigest !== undefined &&
+      (yield* issueDigest(issue.title, issue.body)) !== input.issueDigest
+    )
+      return { _tag: "skipped", detail: "not-applicable: issue-changed" } satisfies RunResult;
     const trusted = TRUSTED_ASSOCIATIONS.has(issue.authorAssociation);
     if (!trusted && input.allowUntrustedAuthor !== true)
       return { _tag: "skipped", detail: "not-applicable: author-not-trusted" } satisfies RunResult;

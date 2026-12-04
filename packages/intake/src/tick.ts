@@ -7,6 +7,7 @@
 import {
   GithubRead,
   InstallationQuota,
+  LABELLED_ISSUE_PAGES,
   type PullSummary,
 } from "@fractalboxdev/flare-dispatch-github";
 import { IssuePrParams } from "@fractalboxdev/flare-dispatch-agentic";
@@ -17,6 +18,7 @@ import {
   decideIssueFix,
   FIX_PENDING_LABEL,
   ISSUE_FIX_EVERY_MINUTES,
+  ISSUE_FIX_READS,
   ISSUE_FIX_RUN,
   ISSUE_LABEL_TRIGGER,
 } from "./issue-fix.ts";
@@ -202,7 +204,7 @@ const sweep = (unit: TickUnit & { readonly _tag: "sweep" }) =>
       const repo = repos[i]!;
       // A unit that continues another resumes at the pull request its predecessor stopped before.
       const from = i === unit.repoIndex ? (unit.pullIndex ?? 0) : 0;
-      const listed = spent.spend(1, 0);
+      const listed = spent.spend(LABELLED_ISSUE_PAGES, 0);
       if (listed !== null)
         return stop(listed, { repoIndex: i, pullIndex: from, pullsSeen, submitted: made(i, from) });
       const pulls = (yield* github.openPulls(repo))
@@ -351,9 +353,8 @@ const schedules = (unit: TickUnit & { readonly _tag: "schedules" }) =>
     return finished(outcome);
   });
 
-/** The subrequests and D1 queries one labelled issue costs: its reads and one submission. */
-const ISSUE_SUBREQUESTS = 6 + SUBMISSION_SUBREQUESTS;
-const ISSUE_D1_QUERIES = 2 + SUBMISSION_D1_QUERIES;
+/** The D1 queries one labelled issue's checks make: the repository's live executions and the issue's. */
+const ISSUE_D1_QUERIES = 2;
 
 /**
  * One installation's issue fixes: for each repository whose default-branch manifest lists `issue-pr` with the
@@ -394,11 +395,11 @@ const issueFixes = (unit: TickUnit & { readonly _tag: "issues" }) =>
       if (first === undefined) continue;
       const params = Schema.decodeUnknownOption(IssuePrParams)(first.entry.params ?? {});
       if (Option.isNone(params)) continue;
-      const listed = spent.spend(1, 0);
+      const listed = spent.spend(LABELLED_ISSUE_PAGES, 0);
       if (listed !== null) return stop(listed, i, from);
       const issues = yield* github.labelledIssues(repo, FIX_PENDING_LABEL);
       for (const [k, issue] of [...issues.entries()].slice(from)) {
-        const bound = spent.spend(ISSUE_SUBREQUESTS, ISSUE_D1_QUERIES);
+        const bound = spent.spend(ISSUE_FIX_READS, ISSUE_D1_QUERIES);
         if (bound !== null) return stop(bound, i, k);
         const decision = yield* decideIssueFix({
           repo,
@@ -413,6 +414,9 @@ const issueFixes = (unit: TickUnit & { readonly _tag: "issues" }) =>
           });
           continue;
         }
+        // The submission is charged once the checks admit the issue; a unit that cannot afford it resumes here.
+        const submitBound = spent.spend(SUBMISSION_SUBREQUESTS, SUBMISSION_D1_QUERIES);
+        if (submitBound !== null) return stop(submitBound, i, k);
         const [owner = "", name = ""] = repo.split("/");
         const made = yield* submitEach([
           submission({
@@ -426,6 +430,7 @@ const issueFixes = (unit: TickUnit & { readonly _tag: "issues" }) =>
               repo: { owner, name },
               issue: issue.number,
               baseBranch: defaultBranch,
+              issueDigest: decision.issueDigest,
               ...(decision.maintainerAdmitted ? { allowUntrustedAuthor: true } : {}),
             },
             installation: unit.installation,

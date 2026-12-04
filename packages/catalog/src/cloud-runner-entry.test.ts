@@ -437,6 +437,7 @@ describe("issue-pr on a Container", () => {
       [
         "#!/bin/sh",
         `printf '%s\n' "$*" > ${record}.args`,
+        `printf '%s' "$FD_EDIT_LOOP_COMMANDS" > ${record}.commands`,
         `cat > ${record}.prompt`,
         "echo fixed >> README.md",
         "",
@@ -502,6 +503,11 @@ describe("issue-pr on a Container", () => {
     const { dir, d, result, record } = await run("MEMBER");
     expect(result).toEqual({ _tag: "success" });
     expect(readFileSync(`${record}.args`, "utf8").trim()).toBe("");
+    // The loop's shell may run the check runner alone, outside the checkout: no check names none else.
+    const commands = JSON.parse(readFileSync(`${record}.commands`, "utf8")) as string[];
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatch(/\/fd-check$/);
+    expect(commands[0]!.startsWith(dir)).toBe(false);
     expect(readFileSync(`${record}.prompt`, "utf8")).toContain("#7: Readme lacks a fix");
     const digest = sha256("readme\nmore\nfixed\n");
     const manifest = JSON.parse(new TextDecoder().decode(d.artifacts.get(STAGED_WRITE_MANIFEST)));
@@ -522,6 +528,7 @@ describe("issue-pr on a Container", () => {
     const { d, result, record } = await run("NONE", { allowUntrustedAuthor: true });
     expect(result).toEqual({ _tag: "success" });
     expect(readFileSync(`${record}.args`, "utf8").trim()).toBe("--no-shell");
+    expect(readFileSync(`${record}.commands`, "utf8")).toBe("");
     expect(d.artifacts.has(STAGED_WRITE_MANIFEST)).toBe(false);
     expect([...d.artifacts.keys()].filter((n) => n.startsWith("staged-write."))).toEqual([]);
     expect(new TextDecoder().decode(d.artifacts.get("issue-pr.change.diff"))).toContain("+fixed");

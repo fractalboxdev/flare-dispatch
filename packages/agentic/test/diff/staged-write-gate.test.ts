@@ -86,6 +86,7 @@ const decideAll = async (events: readonly WritebackEvent[]) => {
     modelCalls: () => Effect.succeed(false),
     issuedCredentials: () => Effect.sync(() => at.gate.evidence.issuedCredentials),
     runOf: () => Effect.succeed(null),
+    issueOf: () => Effect.succeed(null),
   });
   const usage = Layer.succeed(CapacityUsage, {
     modelCalls: (leaseId, executionId) =>

@@ -73,6 +73,7 @@ const fakeGithub = (base: string) => {
   const ok = <A>(a: A): Effect.Effect<A, GitDataError> => Effect.succeed(a);
   const layer = Layer.succeed(GitData, {
     defaultBranch: () => ok("main"),
+    issueAuthorAssociation: () => ok("MEMBER"),
     branchProtected: (_r, branch) => ok(branch === "main"),
     refSha: (_r, branch) => ok(refs.get(branch) ?? null),
     compareStatus: (_r, head, commit) => ok(head === commit ? "identical" : "diverged"),

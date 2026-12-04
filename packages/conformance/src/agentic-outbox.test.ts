@@ -238,6 +238,7 @@ const memoryGithub = () => {
       Effect.sync(() => (writes.push({ via: `git:${call}`, kind: "", key: "" }), a));
   const git = Layer.succeed(GitData, {
     defaultBranch: () => Effect.succeed("main"),
+    issueAuthorAssociation: () => Effect.succeed("MEMBER"),
     branchProtected: (_r, branch) => Effect.succeed(branch === "main"),
     refSha: (_r, branch) => Effect.succeed(branch === "main" ? MANIFEST.baseCommit : null),
     compareStatus: () => Effect.succeed("identical" as const),

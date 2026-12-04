@@ -78,6 +78,8 @@ const recordsLayer = (
     fail?: boolean;
     /** The run the executions row records; null for no row, `fail` for a failed read. */
     run?: string | null | "fail";
+    /** The issue the execution's inputs name; null for none. */
+    issue?: number | null;
   } = {},
 ) =>
   Layer.succeed(WritebackRecords, {
@@ -94,6 +96,7 @@ const recordsLayer = (
           ),
     modelCalls: () => Effect.succeed(opts.modelCalls ?? false),
     issuedCredentials: () => Effect.succeed([]),
+    issueOf: () => Effect.succeed(opts.issue === undefined ? null : opts.issue),
     runOf: () =>
       opts.run === "fail"
         ? Effect.fail(new StagedWriteReadFailed({ source: "executions", detail: "down" }))
@@ -157,7 +160,7 @@ describe("pr.propose", () => {
     });
   });
 
-  it("[FD-GH-109] opens issue-pr's draft pull request from flare-dispatch/issue-<n> to the base branch, and refuses the local branch issue-<n>", async () => {
+  describe("issue-pr", () => {
     const issuePr = {
       writebackFor: (run: string) => (run === "issue-pr" ? agenticWriteback(run) : undefined),
       appLogin: "flare-dispatch[bot]",
@@ -172,25 +175,62 @@ describe("pr.propose", () => {
       ...row(m),
       payload: { executionId: "x1", run: "issue-pr", repo: { owner: "o", name: "r" }, manifest: m },
     });
-    const applyIssue = (repo: FakeRepo, m: Manifest) =>
+    const applyIssue = (repo: FakeRepo, m: Manifest, issue: number | null = 7) =>
       Effect.runPromise(
         applyPrPropose(issuePr)(issueRow(m)).pipe(
-          Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer({ run: "issue-pr" }))),
+          Effect.provide(Layer.merge(fakeGitLayer(repo), recordsLayer({ run: "issue-pr", issue }))),
         ),
       );
-    const repo = fakeRepo();
-    expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toEqual({
-      _tag: "applied",
-      externalRef: "https://github.com/o/r/pull/1",
+    const repoWith = (association: string) => {
+      const repo = fakeRepo();
+      repo.issueAssociations.set(7, association);
+      return repo;
+    };
+
+    it("[FD-GH-109] opens a draft pull request from flare-dispatch/issue-<n> to the base branch, and refuses the local branch issue-<n>", async () => {
+      const repo = repoWith("MEMBER");
+      expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toEqual({
+        _tag: "applied",
+        externalRef: "https://github.com/o/r/pull/1",
+      });
+      expect(repo.pulls[0]).toMatchObject({
+        draft: true,
+        base: "main",
+        head: "flare-dispatch/issue-7",
+      });
+      const local = repoWith("MEMBER");
+      expect(await applyIssue(local, fix("issue-7"))).toMatchObject({ _tag: "refused" });
+      expect(local.calls.filter((c) => WRITES.includes(c))).toEqual([]);
     });
-    expect(repo.pulls[0]).toMatchObject({
-      draft: true,
-      base: "main",
-      head: "flare-dispatch/issue-7",
+
+    it("[FD-AGT-139] refuses a write for an issue whose author GitHub no longer reports as trusted, before any write", async () => {
+      for (const association of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"]) {
+        const repo = repoWith(association);
+        expect(await applyIssue(repo, fix("flare-dispatch/issue-7"))).toEqual({
+          _tag: "refused",
+          reason: "writeback: author-not-trusted",
+        });
+        expect(repo.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+      }
+      for (const association of ["OWNER", "MEMBER", "COLLABORATOR"])
+        expect((await applyIssue(repoWith(association), fix("flare-dispatch/issue-7")))._tag).toBe(
+          "applied",
+        );
     });
-    const local = fakeRepo();
-    expect(await applyIssue(local, fix("issue-7"))).toMatchObject({ _tag: "refused" });
-    expect(local.calls.filter((c) => WRITES.includes(c))).toEqual([]);
+
+    it("[FD-AGT-139] refuses a branch other than the one of the issue the inputs name, and an execution whose inputs name none", async () => {
+      const other = repoWith("MEMBER");
+      expect(await applyIssue(other, fix("flare-dispatch/issue-8"))).toEqual({
+        _tag: "refused",
+        reason: "writeback: branch-invalid",
+      });
+      const none = repoWith("MEMBER");
+      expect(await applyIssue(none, fix("flare-dispatch/issue-7"), null)).toMatchObject({
+        _tag: "refused",
+        reason: "writeback: branch-invalid",
+      });
+      expect([...other.calls, ...none.calls].filter((c) => WRITES.includes(c))).toEqual([]);
+    });
   });
 
   it("[FD-AGT-013] commits the blobs read back from the artifact store byte for byte, and refuses a swapped one", async () => {

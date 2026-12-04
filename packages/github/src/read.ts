@@ -52,11 +52,11 @@ export const CheckRunSummary = Schema.Struct({
 });
 export type CheckRunSummary = typeof CheckRunSummary.Type;
 
-export const RepoPermission = Schema.Literals(["admin", "write", "read", "none"]);
+export const RepoPermission = Schema.Literals(["admin", "maintain", "write", "read", "none"]);
 export type RepoPermission = typeof RepoPermission.Type;
 
-/** Whether a permission lets its principal push, merge and manage labels: `write` or `admin`. */
-export const canWrite = (p: RepoPermission) => p === "admin" || p === "write";
+/** Whether a permission lets its principal push, merge and manage labels: `write`, `maintain` or `admin`. */
+export const canWrite = (p: RepoPermission) => p === "admin" || p === "maintain" || p === "write";
 
 /** An open issue as the labelled-issue read reports it; a pull request is never one. */
 export const IssueSummary = Schema.Struct({
@@ -64,6 +64,10 @@ export const IssueSummary = Schema.Struct({
   /** The issue author's relation to the repository, e.g. `MEMBER` or `NONE`. */
   authorAssociation: Schema.String,
   labels: Schema.Array(Schema.String),
+  /** When the issue last changed, a label application included, ISO 8601. */
+  updatedAt: Schema.String,
+  title: Schema.String,
+  body: Schema.String,
 });
 export type IssueSummary = typeof IssueSummary.Type;
 
@@ -77,6 +81,9 @@ export const LabeledEvent = Schema.Struct({
   createdAt: Schema.String,
 });
 export type LabeledEvent = typeof LabeledEvent.Type;
+
+/** Pages of 100 the labelled-issue read takes at most: the 300 oldest issues, so a later issue waits for an earlier one. */
+export const LABELLED_ISSUE_PAGES = 3;
 
 /** Pages of 100 the issue-event read takes at most; a timeline past them fails the read. */
 export const ISSUE_EVENT_PAGES = 10;
@@ -128,7 +135,10 @@ export class GithubRead extends Context.Service<
       repo: string,
       login: string,
     ) => Effect.Effect<RepoPermission, GithubReadError>;
-    /** The repository's open issues that carry `label`, most recently created first, at most 100; pull requests excluded. */
+    /**
+     * The repository's open issues that carry `label`, oldest first, at most `LABELLED_ISSUE_PAGES` pages of 100; pull
+     * requests excluded.
+     */
     readonly labelledIssues: (
       repo: string,
       label: string,
@@ -327,34 +337,44 @@ export const githubReadLayer = (options: GithubClientOptions) =>
             return (yield* decode(Schema.Struct({ permission: RepoPermission }))(raw)).permission;
           }),
         labelledIssues: (repo, label) =>
-          Effect.map(
-            Effect.flatMap(
-              get(
-                repo,
-                `/repos/${repo}/issues?state=open&sort=created&direction=desc&per_page=100&labels=${encodeURIComponent(label)}`,
-              ),
-              decode(
-                Schema.Array(
-                  Schema.Struct({
-                    number: Schema.Number,
-                    author_association: Schema.String,
-                    labels: Schema.Array(
-                      Schema.Union([Schema.String, Schema.Struct({ name: Schema.String })]),
-                    ),
-                    pull_request: Schema.optionalKey(Schema.Unknown),
-                  }),
+          Effect.gen(function* () {
+            const out: IssueSummary[] = [];
+            for (let page = 1; page <= LABELLED_ISSUE_PAGES; page++) {
+              const items = yield* Effect.flatMap(
+                get(
+                  repo,
+                  `/repos/${repo}/issues?state=open&sort=created&direction=asc&per_page=100&page=${page}&labels=${encodeURIComponent(label)}`,
                 ),
-              ),
-            ),
-            (items) =>
-              items
-                .filter((i) => i.pull_request === undefined)
-                .map((i) => ({
-                  number: i.number,
-                  authorAssociation: i.author_association,
-                  labels: i.labels.map((l) => (typeof l === "string" ? l : l.name)),
-                })),
-          ),
+                decode(
+                  Schema.Array(
+                    Schema.Struct({
+                      number: Schema.Number,
+                      title: Schema.String,
+                      body: Schema.NullOr(Schema.String),
+                      author_association: Schema.String,
+                      updated_at: Schema.String,
+                      labels: Schema.Array(
+                        Schema.Union([Schema.String, Schema.Struct({ name: Schema.String })]),
+                      ),
+                      pull_request: Schema.optionalKey(Schema.Unknown),
+                    }),
+                  ),
+                ),
+              );
+              for (const i of items)
+                if (i.pull_request === undefined)
+                  out.push({
+                    number: i.number,
+                    authorAssociation: i.author_association,
+                    updatedAt: i.updated_at,
+                    title: i.title,
+                    body: i.body ?? "",
+                    labels: i.labels.map((l) => (typeof l === "string" ? l : l.name)),
+                  });
+              if (items.length < 100) break;
+            }
+            return out;
+          }),
         labeledEvents: (repo, issue) =>
           Effect.gen(function* () {
             const out: LabeledEvent[] = [];

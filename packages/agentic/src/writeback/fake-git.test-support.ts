@@ -23,6 +23,8 @@ export interface FakeRepo {
     labels: string[];
   })[];
   readonly protectedBranches: Set<string>;
+  /** The `author_association` of each issue's author; any other issue's is `NONE`. */
+  readonly issueAssociations: Map<number, string>;
   failNext: { call: string; status: number } | null;
 }
 
@@ -43,6 +45,7 @@ export const fakeRepo = (): FakeRepo => {
     files: new Map(),
     pulls: [],
     protectedBranches: new Set(["main"]),
+    issueAssociations: new Map(),
     failNext: null,
   };
 };
@@ -65,6 +68,8 @@ export const fakeGitLayer = (
     });
   return Layer.succeed(GitData, {
     defaultBranch: () => record("defaultBranch", () => "main"),
+    issueAuthorAssociation: (_r, issue) =>
+      record("issueAuthorAssociation", () => repo.issueAssociations.get(issue) ?? "NONE"),
     branchProtected: (_r, b) => record("branchProtected", () => repo.protectedBranches.has(b)),
     refSha: (_r, b) => record("refSha", () => repo.refs.get(b) ?? null),
     compareStatus: (_r, base, head) =>

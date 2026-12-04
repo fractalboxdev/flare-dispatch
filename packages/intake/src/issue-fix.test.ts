@@ -1,11 +1,11 @@
-import { IssuePrParams } from "@fractalboxdev/flare-dispatch-agentic";
+import { IssuePrParams, issueDigest } from "@fractalboxdev/flare-dispatch-agentic";
 import {
   GithubHttpError,
   type IssueSummary,
   type LabeledEvent,
 } from "@fractalboxdev/flare-dispatch-github";
 import type { FakeRepo } from "@fractalboxdev/flare-dispatch-github/testing";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   BASE,
@@ -32,8 +32,22 @@ const OPTED_IN = manifest([
 ]);
 const TRUSTED_ONLY = manifest([{ recipe: "issue-pr", triggers: ["issue-label"] }]);
 
-const issue = (number: number, association = "MEMBER", labels: string[] = [FIX_PENDING_LABEL]) =>
-  ({ number, authorAssociation: association, labels }) satisfies IssueSummary;
+const ISSUE_TITLE = "Readme lacks a fix";
+const ISSUE_BODY = "Append a line.";
+const issue = (
+  number: number,
+  association = "MEMBER",
+  labels: string[] = [FIX_PENDING_LABEL],
+  updatedAt = "2026-11-04T23:00:00Z",
+) =>
+  ({
+    number,
+    authorAssociation: association,
+    labels,
+    updatedAt,
+    title: ISSUE_TITLE,
+    body: ISSUE_BODY,
+  }) satisfies IssueSummary;
 
 let eventId = 100;
 const labeled = (label: string, actor: string | null, createdAt: string): LabeledEvent => ({
@@ -65,6 +79,8 @@ const inputsOf = (h: Harness) =>
 const conclude = (h: Harness) =>
   h.rows("update mameko_executions set status = 'success' returning id");
 
+const DIGEST = await Effect.runPromise(issueDigest(ISSUE_TITLE, ISSUE_BODY));
+
 describe("issue fixes", () => {
   it("[FD-AGT-134] plans the issue-fix unit every 5 min and pins its execution to the default branch's head with the issue as input", async () => {
     expect(ISSUE_FIX_EVERY_MINUTES).toBe(5);
@@ -76,7 +92,12 @@ describe("issue fixes", () => {
     expect(ids).toHaveLength(1);
     expect(inputsOf(h)).toEqual([
       {
-        inputs: { repo: { owner: "acme", name: "app" }, issue: 7, baseBranch: "main" },
+        inputs: {
+          repo: { owner: "acme", name: "app" },
+          issue: 7,
+          baseBranch: "main",
+          issueDigest: DIGEST,
+        },
         associations: ["MEMBER"],
         trigger: "cron",
         sha: BASE,
@@ -148,6 +169,7 @@ describe("issue fixes", () => {
           repo: { owner: "acme", name: "app" },
           issue: 7,
           baseBranch: "main",
+          issueDigest: DIGEST,
           allowUntrustedAuthor: true,
         },
         associations: ["NONE"],
@@ -257,6 +279,31 @@ describe("issue fixes", () => {
     expect(await admitted(h)).toEqual([]);
   });
 
+  it("[FD-AGT-136] reads no event for an issue that has not changed since its latest execution started", async () => {
+    const h = await setup({
+      issues: [issue(7)],
+      labeledEvents: { 7: [labeled(FIX_PENDING_LABEL, "app[bot]", BEFORE)] },
+    });
+    expect(await admitted(h)).toHaveLength(1);
+    conclude(h);
+    // The issue's last change is before the execution started.
+    h.reads.repos[REPO]!.issues = [issue(7, "MEMBER", [FIX_PENDING_LABEL], BEFORE)];
+    const before = h.reads.calls.length;
+    expect(await admitted(h)).toEqual([]);
+    expect(h.reads.calls.slice(before).filter((c) => c.startsWith("labeledEvents"))).toEqual([]);
+    expect(h.reads.calls.slice(before).filter((c) => c.startsWith("pullsFromBranch"))).toEqual([]);
+  });
+
+  it("[FD-AGT-140] pins the run to the digest of the issue's title and body at admission", async () => {
+    const h = await setup({
+      issues: [issue(7)],
+      labeledEvents: { 7: [labeled(FIX_PENDING_LABEL, "app[bot]", BEFORE)] },
+    });
+    await admitted(h);
+    expect(inputsOf(h)[0]?.inputs["issueDigest"]).toBe(DIGEST);
+    expect(DIGEST).not.toBe(await Effect.runPromise(issueDigest(ISSUE_TITLE, "Append two lines.")));
+  });
+
   it("[FD-AGT-136] reads a label applied before the execution started as already served", async () => {
     const h = await setup({
       issues: [issue(7)],
@@ -281,6 +328,24 @@ describe("issue fixes", () => {
     expect(h.reads.calls).toContain(`pullsFromBranch ${REPO}`);
     h.reads.repos[REPO]!.branchPulls = {};
     expect(await admitted(h)).toHaveLength(1);
+  });
+
+  it("[FD-AGT-134] charges each issue the worst case of its reads and continues a unit that reaches the subrequest bound", async () => {
+    const numbers = Array.from({ length: 70 }, (_, i) => i + 1);
+    const h = await setup({
+      issues: numbers.map((n) => issue(n)),
+      branchPulls: Object.fromEntries(numbers.map((n) => [`flare-dispatch/issue-${n}`, [n]])),
+    });
+    const first = await h.run(runTickUnit(unit));
+    expect(first.stoppedAt).toBe("subrequests");
+    expect(first.next).toMatchObject({ _tag: "issues", repoIndex: 0 });
+    const from = (first.next as { issueIndex: number }).issueIndex;
+    expect(from).toBeGreaterThan(55);
+    expect(from).toBeLessThan(70);
+    const second = await h.run(runTickUnit(first.next!));
+    expect(second.next).toBeNull();
+    const reads = h.reads.calls.filter((c) => c.startsWith("pullsFromBranch"));
+    expect(reads).toHaveLength(70);
   });
 
   it("[FD-AGT-137] admits one execution per repository: of two labelled issues one starts, and the other waits for it to conclude", async () => {

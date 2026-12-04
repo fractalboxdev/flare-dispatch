@@ -502,7 +502,7 @@ A `containment` identity tightens controls and does not release them. The order 
 ### Manifest and edit loop
 
 - **FD-IFC-119** · phase 2 · `V-UNIT` — The repository manifest must accept an entry for the recipe `issue-pr` that lists the trigger `issue-label` and takes the optional parameter `maintainerLabel`, a label name of at most 50 characters; an entry without `issue-label` or a repository without the entry must start no `issue-pr` execution from a label, and an entry without `maintainerLabel` must admit only an issue from a trusted author.
-- **FD-IFC-120** · phase 2 · `V-UNIT` — The edit-loop command of a Container must read its prompt on stdin, edit the checkout it runs in and report nothing else the run acts on; given the argument `--no-shell`, it must offer file tools alone and run no command.
+- **FD-IFC-120** · phase 2 · `V-UNIT` — The edit-loop command of a Container must read its prompt on stdin, edit the checkout it runs in and report nothing else the run acts on; given the argument `--no-shell`, it must offer file tools alone and run no command, and otherwise it must run only the exact commands the JSON list in `FD_EDIT_LOOP_COMMANDS` names, none where the variable is unset.
 
 ### Upgrade gate
 

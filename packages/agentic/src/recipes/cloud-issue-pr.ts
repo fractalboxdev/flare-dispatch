@@ -186,6 +186,13 @@ export const revisionUnservedLayer: Layer.Layer<RevisionRead> = Layer.succeed(Re
 /** The flag the edit-loop command receives where the issue's author is untrusted: file tools alone, no shell. */
 export const NO_SHELL_FLAG = "--no-shell";
 
+/**
+ * The variable that names the commands a trusted author's edit loop may run: a JSON list of exact commands, each the
+ * check runner alone or with one check's name, as `fd local` allows under FD-AGT-116. The loop gives its shell no
+ * other command and none where the variable is unset (FD-IFC-120).
+ */
+export const EDIT_LOOP_COMMANDS_ENV = "FD_EDIT_LOOP_COMMANDS";
+
 /** The edit loop's timeout: 45 min. */
 const EDIT_LOOP_TIMEOUT_MS = 2_700_000;
 const GIT_TIMEOUT_MS = 120_000;
@@ -210,6 +217,12 @@ export interface CloudIssueWorkspaceConfig {
 }
 
 const nul = (out: string) => out.split("\0").filter((p) => p !== "");
+
+/** The commands the loop's shell may run: the runner alone, and the runner with each check's name. */
+export const editLoopCommands = (runner: string, checks: readonly string[]): readonly string[] => [
+  runner,
+  ...[...new Set(checks.map(checkName))].map((name) => `${runner} ${name}`),
+];
 
 const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
@@ -303,7 +316,15 @@ export const cloudIssueWorkspacesLayer = (
                   cwd: config.checkout,
                   timeoutMs: config.editLoopTimeoutMs ?? EDIT_LOOP_TIMEOUT_MS,
                   stdin: prompt,
-                  env,
+                  env:
+                    options.shell && input.checks
+                      ? {
+                          ...env,
+                          [EDIT_LOOP_COMMANDS_ENV]: JSON.stringify(
+                            editLoopCommands(runner, checks),
+                          ),
+                        }
+                      : env,
                 },
               ),
               (r) => ({ started: r.started, exitCode: r.exitCode }),

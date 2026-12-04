@@ -41,6 +41,11 @@ export class GitData extends Context.Service<
   GitData,
   {
     readonly defaultBranch: (repo: Repo) => Effect.Effect<string, GitDataError>;
+    /** The `author_association` of the issue's author; a number that names a pull request fails the call. */
+    readonly issueAuthorAssociation: (
+      repo: Repo,
+      issue: number,
+    ) => Effect.Effect<string, GitDataError>;
     readonly branchProtected: (repo: Repo, branch: string) => Effect.Effect<boolean, GitDataError>;
     /** The branch head's sha, or null when the branch does not exist. */
     readonly refSha: (repo: Repo, branch: string) => Effect.Effect<string | null, GitDataError>;
@@ -200,6 +205,28 @@ export const gitDataLayer = (options: GitDataOptions): Layer.Layer<GitData> => {
       Effect.map(
         must(call<{ default_branch: string }>(repo, "repo", "GET", ""), "repo"),
         (r) => r.default_branch,
+      ),
+    issueAuthorAssociation: (repo, issue) =>
+      Effect.flatMap(
+        must(
+          call<{ author_association: string; pull_request?: unknown }>(
+            repo,
+            "issue",
+            "GET",
+            `/issues/${issue}`,
+          ),
+          "issue",
+        ),
+        (i) =>
+          i.pull_request === undefined
+            ? Effect.succeed(i.author_association)
+            : Effect.fail(
+                new GitDataError({
+                  call: "issue",
+                  status: 422,
+                  detail: `#${issue} is a pull request`,
+                }),
+              ),
       ),
     branchProtected: (repo, branch) =>
       Effect.map(
