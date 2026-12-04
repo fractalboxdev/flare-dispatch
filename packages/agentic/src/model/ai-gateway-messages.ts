@@ -69,7 +69,7 @@ export const aiGatewayMessages = (
       try: () =>
         config.fetch(
           `https://gateway.ai.cloudflare.com/v1/${config.accountId}/${config.gatewayId}/${ANTHROPIC_MESSAGES_PATH}`,
-          { method: "POST", ...prepared, redirect: "error", signal },
+          { method: "POST", ...prepared, redirect: "manual", signal },
         ),
       // Transport failures may leave the provider generating; no exception text enters a log or a client error.
       catch: (): MessagesCallFailure => ({

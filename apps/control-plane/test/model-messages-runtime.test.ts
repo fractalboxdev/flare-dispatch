@@ -1,0 +1,117 @@
+// Messages requests under the deployed Worker's compatibility settings and the workerd fetch implementation.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseJsonc } from "@fractalboxdev/flare-dispatch-ops";
+import { runD1Migrations, type D1Like } from "@fractalboxdev/mameko-host-cloudflare/d1";
+import { build } from "esbuild";
+import { Miniflare, Response as MfResponse, type Request as MfRequest } from "miniflare";
+import { beforeAll, describe, expect, it } from "vitest";
+import { signModelLeaseToken } from "../src/model-gateway.ts";
+import { wasmModules, workerdBuild } from "./workerd-bundle.ts";
+
+const SECRET = "model-lease-runtime-test";
+const EXECUTION = "01MSGRUNTIME00000000000001";
+const REPO = "acme/app";
+const BODY = JSON.stringify({
+  model: "claude-sonnet-5-5",
+  max_tokens: 100,
+  messages: [{ role: "user", content: "edit" }],
+});
+const template = parseJsonc(readFileSync(join(import.meta.dirname, "../wrangler.jsonc"), "utf8"));
+let script: string;
+
+beforeAll(async () => {
+  const bundled = await build({
+    entryPoints: [join(import.meta.dirname, "fixtures/messages-worker.ts")],
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    ...workerdBuild,
+    write: false,
+    external: ["cloudflare:*"],
+  });
+  script = bundled.outputFiles[0]!.text;
+}, 120_000);
+
+const plane = async (outboundService: (request: MfRequest) => Promise<MfResponse>) => {
+  const mf = new Miniflare({
+    modules: [{ type: "ESModule", path: "worker.js", contents: script }, ...wasmModules()],
+    compatibilityDate: String(template["compatibility_date"]),
+    compatibilityFlags: (template["compatibility_flags"] ?? []) as string[],
+    d1Databases: { DB: "messages-runtime" },
+    bindings: {
+      DEPLOYMENT: "production",
+      MODEL_LEASE_SECRET: SECRET,
+      POLICY_RULES: { [REPO]: [{ match: {}, confidentiality: "non-confidential" }] },
+      MODEL_AI_GATEWAY_ACCOUNT_ID: "00000000000000000000000000000000",
+      MODEL_AI_GATEWAY_ID: "example-gateway",
+      AI_GATEWAY_TOKEN: "gateway-test-token",
+      MODEL_REGISTRY: {
+        anthropic: {
+          providerId: "anthropic",
+          routeKind: "cloudflare-ai-gateway",
+          providerPath: "anthropic/v1/messages",
+          upstreamModel: "claude-example-upstream",
+          serves: ["transform"],
+          inputPriceMicroUsdPerMTok: 1_000_000,
+          outputPriceMicroUsdPerMTok: 1_000_000,
+        },
+      },
+    },
+    outboundService,
+  });
+  const url = await mf.ready;
+  const db = (await mf.getD1Database("DB")) as unknown as D1Like;
+  await runD1Migrations(db);
+  await db
+    .prepare(
+      "insert into mameko_executions (id, scope_id, run, class, status, enqueued_at, deadline_at) values (?, ?, 'pr-review', 'interactive', 'running', ?, ?)",
+    )
+    .bind(EXECUTION, REPO, Date.now(), Date.now() + 60_000)
+    .run();
+  await db
+    .prepare("insert into mameko_placements (execution_id, state, epoch) values (?, 'leased', 1)")
+    .bind(EXECUTION)
+    .run();
+  const token = await signModelLeaseToken(SECRET, {
+    executionId: EXECUTION,
+    epoch: 1,
+    expiresAt: Date.now() + 60_000,
+  });
+  return { mf, url, db, token };
+};
+
+describe("Messages on the Workers runtime", () => {
+  it("[FD-MDL-084] sends a nonredirected request and refuses a redirect without forwarding gateway credentials", async () => {
+    for (const redirected of [false, true]) {
+      const calls: string[] = [];
+      const { mf, db, token } = await plane(async (request) => {
+        calls.push(request.url);
+        return redirected
+          ? new MfResponse("private provider detail", {
+              status: 302,
+              headers: { location: "https://other.example.com/messages" },
+            })
+          : MfResponse.json({ type: "message", usage: { input_tokens: 20, output_tokens: 5 } });
+      });
+      try {
+        const response = await mf.dispatchFetch("http://plane/v1/model/v1/messages", {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: BODY,
+        });
+        expect(response.status).toBe(redirected ? 503 : 200);
+        expect(await response.text()).not.toContain("private provider detail");
+        expect(calls).toEqual([
+          "https://gateway.ai.cloudflare.com/v1/00000000000000000000000000000000/example-gateway/anthropic/v1/messages",
+        ]);
+        const rows = await db
+          .prepare("select settled_micro_usd as settled from mameko_model_calls")
+          .all();
+        expect(rows.results).toEqual([{ settled: redirected ? 0 : 25 }]);
+      } finally {
+        await mf.dispose();
+      }
+    }
+  });
+});

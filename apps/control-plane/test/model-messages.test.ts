@@ -806,7 +806,7 @@ describe("Messages through AI Gateway", () => {
       "cf-aig-skip-cache": "true",
       "cf-aig-request-timeout": "120000",
     });
-    expect(fake.calls[0]!.init.redirect).toBe("error");
+    expect(fake.calls[0]!.init.redirect).toBe("manual");
     expect(JSON.parse(String(fake.calls[0]!.init.body))).toEqual({
       ...BODY,
       model: GATEWAY_ENTRY.upstreamModel,
