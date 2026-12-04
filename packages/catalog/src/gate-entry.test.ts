@@ -146,7 +146,7 @@ describe("gate image entry", () => {
     expect(gate?.smoke).toContain(SMOKE);
     const dockerfile = readFileSync(join(ROOT, "infra/v2/Dockerfile.gate"), "utf8");
     expect(dockerfile).toContain(`COPY infra/v2/privilege-smoke.sh ${SMOKE}`);
-    expect(dockerfile).toMatch(new RegExp(`^RUN ${SMOKE}$`, "m"));
+    expect(dockerfile).toMatch(new RegExp(`^RUN ${SMOKE} --build$`, "m"));
     expect(dockerfile).toMatch(/useradd --uid 1001 --gid fd-job [^\n]*fd-job\n/);
     // The image declares no `USER`, so the smoke command and the Container runtime start as root.
     expect(dockerfile).not.toMatch(/^USER /m);

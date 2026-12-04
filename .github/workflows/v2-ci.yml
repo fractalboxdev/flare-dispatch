@@ -82,6 +82,25 @@ jobs:
           mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
       - run: pnpm test
 
+  # FD-EXEC-105: the build-time privilege smoke runs on a native amd64 kernel and requires every job-user assertion.
+  gate-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/registry-proxy
+        with:
+          url: ${{ vars.REGISTRY_PROXY_URL }}
+          token: ${{ secrets.REGISTRY_PROXY_TOKEN }}
+      - uses: ./.github/actions/v2-setup
+        with:
+          mameko-deploy-key: ${{ secrets.MAMEKO_DEPLOY_KEY }}
+          cache: "false"
+      - name: Build the gate image on native amd64
+        run: docker build --platform linux/amd64 --build-arg FD_REQUIRE_SECCOMP=1 --progress plain -f infra/v2/Dockerfile.gate .
+
   # FD-VER-001 to FD-VER-013, FD-VER-034 to FD-VER-037. On a pull request the base commit feeds the removal and reuse
   # checks; the coverage report prints the requirements of the current phase that have no harness entry.
   spec-tags:
@@ -400,7 +419,7 @@ jobs:
 
   # conf-r2 is not among the needs: a pull request skips it, and a skipped need skips fallback-ci.
   fallback-ci:
-    needs: [lint, typecheck, unit, spec-tags, deploy-dry-run, profile-reference, formal, conf, sim, replay, diff, e2e-local, docs]
+    needs: [lint, typecheck, unit, gate-image, spec-tags, deploy-dry-run, profile-reference, formal, conf, sim, replay, diff, e2e-local, docs]
     runs-on: ubuntu-latest
     steps:
       - run: echo "every CI command of FD-OPS-026 passed"
