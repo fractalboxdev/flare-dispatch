@@ -1,0 +1,4 @@
+#!/bin/sh
+# The cloud edit loop's entry (specs/runs/agentic.md FD-AGT-121): the pinned Claude Code, run headless in the working
+# directory with the prompt on stdin. The runner starts it as the job user; its exit code is the result.
+exec node --experimental-strip-types --no-warnings /opt/flare-dispatch/packages/edit-loop/src/main.ts "$@"

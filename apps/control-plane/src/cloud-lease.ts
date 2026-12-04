@@ -29,6 +29,12 @@ export const CLOUD_LEASE_KEY = "cloudLease";
 /** The model route a job's model client posts to (specs/interfaces.md § Surfaces and their identity gates). */
 export const MODEL_COMPLETIONS_PATH = `${MODEL_GATEWAY_PATH}completions`;
 
+/**
+ * The Messages route a coding agent posts to: the path the Anthropic SDK appends to a base URL of the model route
+ * (`ANTHROPIC_BASE_URL=<origin>/v1/model`).
+ */
+export const MODEL_MESSAGES_PATH = `${MODEL_GATEWAY_PATH}v1/messages`;
+
 /** A presigned `GET` of one object, valid until `expiresAt`; null where the deploy signs none. */
 export type PresignRead = (
   key: string,

@@ -18,9 +18,10 @@ import { deploymentOf } from "./spec.ts";
 import { httpDeployLedger } from "./worker-deploy.ts";
 
 /**
- * The edit loop's command: the image's coding-agent entry. The gate image installs no coding agent, so the edit loop
- * ends unstarted and a recipe that needs it records `infra: edit loop unavailable` (FD-AGT-067). `issue-pr` starts it
- * with `--no-shell` for an issue from an untrusted author, and the command then offers file tools alone (FD-IFC-119).
+ * The edit loop's command: the image's coding-agent entry, `infra/v2/fd-edit-loop`, which runs the pinned Claude Code
+ * headless in the checkout (FD-AGT-121). A loop that does not start or cannot reach its model route exits unavailable,
+ * and a recipe that needs it records `infra: edit loop unavailable` (FD-AGT-067). `issue-pr` starts it with `--no-shell` for an
+ * issue from an untrusted author, and with `FD_EDIT_LOOP_COMMANDS` for a trusted author's (FD-IFC-120).
  */
 export const EDIT_LOOP_COMMAND: readonly [string, ...string[]] = ["fd-edit-loop"];
 

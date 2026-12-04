@@ -23,10 +23,10 @@ Moving the pin is one change that updates every link, rechecks each cited ID aga
 | [spend.md](spend.md) | FlareDispatch's use of mameko's spend meter: the rate card, the budget and the check re-run line | 0 |
 | [executor-protocol.md](executor-protocol.md) | The `gha` runner's socket authentication, as the launcher port's `verify` | 4 |
 | [executors.md](executors.md) | The GitHub Actions launcher and FlareDispatch's values for the `cloudflare`, `device` and `aws` kinds | 1–4 |
-| [isolation-egress.md](isolation-egress.md) | Egress rules for the `gha` launcher kind | 4 |
+| [isolation-egress.md](isolation-egress.md) | Egress rules for the `gha` launcher kind and the model route's grant on Container pools | 2–4 |
 | [cache-artifacts.md](cache-artifacts.md) | Two-level cache, trust namespaces, cache keys, the object-store presigner, artifacts, retention | 0–2 |
 | [github-output.md](github-output.md) | Check-run lifecycle intents, conclusion mapping, GitHub appliers, the installation quota, merge queue, side outputs | 0–2 |
-| [model-gateway.md](model-gateway.md) | The `workers-ai` and `bedrock` route kinds and their pricing | 0 |
+| [model-gateway.md](model-gateway.md) | The `workers-ai` and `bedrock` route kinds, their pricing, decide calls and the Messages route | 0–2 |
 | [local-scheduler.md](local-scheduler.md) | FlareDispatch's local registration port, reuse policy and writeback gate | 1–2 |
 | [interfaces.md](interfaces.md) | HTTP API, `fd` CLI, MCP tools | 0–4 |
 | [provenance.md](provenance.md) | Statements, provenance tiers, the attestation verifier, the result-acceptance check, transparency log, verification policy | 0–4 |

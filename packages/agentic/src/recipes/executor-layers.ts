@@ -48,6 +48,9 @@ import {
 
 const OUTPUT_CAP = 8 * 1024 * 1024;
 
+/** How long a timed-out process group has to close its pipes after the kill before the result stands without them. */
+const GROUP_KILL_GRACE_MS = 5000;
+
 /** What a finished process answers. `started` is false when the executable could not start. */
 export type ProcessResult = CommandResult & { readonly started: boolean };
 
@@ -63,6 +66,11 @@ export const runProcess = (
     readonly timeoutMs: number;
     readonly stdin?: string;
     readonly env?: NodeJS.ProcessEnv;
+    /**
+     * Runs the command in its own process group and ends the whole group on the timeout, on interruption and after the
+     * command exits, so nothing the command started outlives it or keeps writing to the checkout.
+     */
+    readonly group?: boolean;
   },
 ): Effect.Effect<ProcessResult> =>
   Effect.callback<ProcessResult>((resume) => {
@@ -70,12 +78,44 @@ export const runProcess = (
     let stderr = "";
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(command, [...args], { cwd: options.cwd, env: options.env ?? process.env });
+      child = spawn(command, [...args], {
+        cwd: options.cwd,
+        env: options.env ?? process.env,
+        detached: options.group === true,
+      });
     } catch (e) {
       resume(Effect.succeed({ started: false, exitCode: null, stdout, stderr: String(e) }));
       return;
     }
-    const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
+    const kill = () => {
+      if (options.group === true && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch {
+          // The group is already gone.
+        }
+      }
+      child.kill("SIGKILL");
+    };
+    let settled = false;
+    const finish = (result: ProcessResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      resume(Effect.succeed(result));
+    };
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      kill();
+      // A process that escaped the group and holds the pipes open must not hold the run: the result follows the kill.
+      if (options.group === true)
+        grace = setTimeout(
+          () => finish({ started: true, exitCode: null, stdout, stderr }),
+          GROUP_KILL_GRACE_MS,
+        );
+    }, options.timeoutMs);
     child.stdout.on("data", (c: Buffer) => {
       if (stdout.length < OUTPUT_CAP) stdout += c.toString("utf8");
     });
@@ -83,13 +123,12 @@ export const runProcess = (
       if (stderr.length < OUTPUT_CAP) stderr += c.toString("utf8");
     });
     child.on("error", (e) => {
-      clearTimeout(timer);
-      resume(Effect.succeed({ started: false, exitCode: null, stdout, stderr: e.message }));
+      finish({ started: false, exitCode: null, stdout, stderr: e.message });
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
       // A null code here means a signal ended a process that started, such as the timeout's SIGKILL.
-      resume(Effect.succeed({ started: true, exitCode: code, stdout, stderr }));
+      if (options.group === true) kill();
+      finish({ started: true, exitCode: code, stdout, stderr });
     });
     // A started command can close stdin before consuming the prompt (or exit while it is being written).
     // Its close/exit status still owns the result; a late pipe error must not escape into the executor process.
@@ -98,7 +137,8 @@ export const runProcess = (
     else child.stdin.end();
     return Effect.sync(() => {
       clearTimeout(timer);
-      child.kill("SIGKILL");
+      clearTimeout(grace);
+      kill();
     });
   });
 
@@ -329,6 +369,7 @@ export const editLoopLayer = (
           cwd: checkout,
           timeoutMs,
           stdin: prompt,
+          group: true,
           ...(env === undefined ? {} : { env }),
         }),
         (r): EditLoopResult => ({ started: r.started, exitCode: r.exitCode }),
