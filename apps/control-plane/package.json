@@ -40,6 +40,6 @@
     "typescript": "^5.6.3",
     "vitest": "^3.2.0",
     "workerd": "1.20261019.1",
-    "wrangler": "^4.140.0"
+    "wrangler": "4.140.0"
   }
 }

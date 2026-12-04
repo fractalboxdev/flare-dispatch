@@ -1,0 +1,44 @@
+diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
+index 525f238bc094bdeabd82d499be306aa9ec864f36..fd1f11fcddb70853904bbb454d4d40b389914f0d 100644
+--- a/wrangler-dist/cli.js
++++ b/wrangler-dist/cli.js
+@@ -162234,19 +162234,26 @@ var init_assets5 = __esm({
+               const manifestEntry = bucket[0];
+               const absFilePath = path28__namespace.join(assetDirectory, manifestEntry[0]);
+               const contentType = getContentType(absFilePath);
+-              res = await fetchResult(
+-                complianceConfig,
+-                `/accounts/${accountId}/workers/assets/upload/${manifestEntry[1].hash}`,
+-                {
+-                  method: "POST",
+-                  headers: {
+-                    Authorization: `Bearer ${initializeAssetsResponse.jwt}`,
+-                    "Content-Type": contentType ?? "application/null"
+-                  },
+-                  body: fs14.createReadStream(absFilePath),
+-                  duplex: "half"
+-                }
+-              );
++              const assetFile = await fs$1.open(absFilePath, "r");
++              try {
++                const { size } = await assetFile.stat();
++                res = await fetchResult(
++                  complianceConfig,
++                  `/accounts/${accountId}/workers/assets/upload/${manifestEntry[1].hash}`,
++                  {
++                    method: "POST",
++                    headers: {
++                      Authorization: `Bearer ${initializeAssetsResponse.jwt}`,
++                      "Content-Type": contentType ?? "application/null",
++                      "Content-Length": String(size)
++                    },
++                    body: assetFile.createReadStream({ autoClose: false }),
++                    duplex: "half"
++                  }
++                );
++              } finally {
++                await assetFile.close();
++              }
+             } else {
+               const payload = new import_undici7.FormData();
+               for (const manifestEntry of bucket) {

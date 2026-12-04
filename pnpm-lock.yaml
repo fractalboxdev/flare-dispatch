@@ -10,6 +10,9 @@ overrides:
   hono: ^4.13.16
   ip-address: ^10.7.4
 
+patchedDependencies:
+  wrangler@4.140.0: 69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6
+
 importers:
 
   .:
@@ -42,8 +45,8 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(lightningcss@1.33.0)(msw@2.15.0(@types/node@22.20.1)(typescript@5.9.3))(tsx@4.23.11)(yaml@2.9.0)
       wrangler:
-        specifier: ^4.140.0
-        version: 4.140.0(@cloudflare/workers-types@4.20260702.1)(@types/node@22.20.1)
+        specifier: 4.140.0
+        version: 4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@4.20260702.1)(@types/node@22.20.1)
 
   apps/control-plane:
     dependencies:
@@ -127,8 +130,8 @@ importers:
         specifier: 1.20261019.1
         version: 1.20261019.1
       wrangler:
-        specifier: ^4.140.0
-        version: 4.140.0(@cloudflare/workers-types@5.20261012.1)(@types/node@22.20.1)
+        specifier: 4.140.0
+        version: 4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@5.20261012.1)(@types/node@22.20.1)
 
   apps/dispatcher:
     dependencies:
@@ -170,8 +173,8 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.6)(lightningcss@1.33.0)(msw@2.15.0(@types/node@24.13.6)(typescript@5.9.3))(tsx@4.23.11)(yaml@2.9.0)
       wrangler:
-        specifier: ^4.140.0
-        version: 4.140.0(@cloudflare/workers-types@4.20260702.1)(@types/node@24.13.6)
+        specifier: 4.140.0
+        version: 4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@4.20260702.1)(@types/node@24.13.6)
 
   apps/docs:
     devDependencies:
@@ -215,8 +218,8 @@ importers:
         specifier: ^5.6.3
         version: 5.9.3
       wrangler:
-        specifier: ^4.140.0
-        version: 4.140.0(@cloudflare/workers-types@5.20261104.1)(@types/node@24.13.6)
+        specifier: 4.140.0
+        version: 4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@5.20261104.1)(@types/node@24.13.6)
 
   apps/substrate:
     dependencies:
@@ -243,8 +246,8 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(lightningcss@1.33.0)(msw@2.15.0(@types/node@22.20.1)(typescript@5.9.3))(tsx@4.23.11)(yaml@2.9.0)
       wrangler:
-        specifier: ^4.140.0
-        version: 4.140.0(@cloudflare/workers-types@4.20260702.1)(@types/node@22.20.1)
+        specifier: 4.140.0
+        version: 4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@4.20260702.1)(@types/node@22.20.1)
 
   packages/agentic:
     dependencies:
@@ -488,8 +491,8 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.1)(lightningcss@1.33.0)(msw@2.15.0(@types/node@22.20.1)(typescript@5.9.3))(tsx@4.23.11)(yaml@2.9.0)
       wrangler:
-        specifier: ^4.140.0
-        version: 4.140.0(@cloudflare/workers-types@5.20261012.1)(@types/node@22.20.1)
+        specifier: 4.140.0
+        version: 4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@5.20261012.1)(@types/node@22.20.1)
 
   packages/core:
     devDependencies:
@@ -10740,7 +10743,7 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261019.1
       '@cloudflare/workerd-windows-64': 1.20261019.1
 
-  wrangler@4.140.0(@cloudflare/workers-types@4.20260702.1)(@types/node@22.20.1):
+  wrangler@4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@4.20260702.1)(@types/node@22.20.1):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.0
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260923.1)
@@ -10758,7 +10761,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  wrangler@4.140.0(@cloudflare/workers-types@4.20260702.1)(@types/node@24.13.6):
+  wrangler@4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@4.20260702.1)(@types/node@24.13.6):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.0
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260923.1)
@@ -10776,7 +10779,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  wrangler@4.140.0(@cloudflare/workers-types@5.20261012.1)(@types/node@22.20.1):
+  wrangler@4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@5.20261012.1)(@types/node@22.20.1):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.0
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260923.1)
@@ -10794,7 +10797,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  wrangler@4.140.0(@cloudflare/workers-types@5.20261104.1)(@types/node@24.13.6):
+  wrangler@4.140.0(patch_hash=69dae2d7eb9c6e3a8c573063aa8f34fa6c42693a7c225c3e140af7fddb12bda6)(@cloudflare/workers-types@5.20261104.1)(@types/node@24.13.6):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.0
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260923.1)

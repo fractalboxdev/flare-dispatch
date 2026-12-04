@@ -168,7 +168,7 @@ describe("repository deploy authority", () => {
     ).toEqual(empty);
   });
 
-  it("[FD-GATE-148] admits Wrangler's recorded deploy path shapes with script credentials and the upload session JWT", async () => {
+  it("[FD-GATE-148] admits recorded method and path shapes; real asset request framing is covered by wrangler-assets.test.ts", async () => {
     const grants = scriptDeployGrants(ACCOUNT, ["widgets"], "fixture-deploy-token");
     const paths = JSON.parse(
       readFileSync(join(import.meta.dirname, "fixtures/wrangler-deploy-paths.json"), "utf8"),
@@ -202,6 +202,7 @@ describe("repository deploy authority", () => {
         grant: "cf-api",
         credential: entry.credential === "deploy" ? "Bearer fixture-deploy-token" : undefined,
       });
+      if (entry.credential === "session") continue;
       let authorization: string | null = null;
       const body = entry.method === "GET" ? undefined : "fixture-upload";
       const request = new Request(`https://api.cloudflare.com${path}`, {

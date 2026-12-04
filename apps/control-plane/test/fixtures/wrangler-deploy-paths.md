@@ -11,7 +11,9 @@
 
 The asset session response supplies the JWT used as `Authorization` for both upload modes. The upload grant carries no credential, so the outbound handler preserves that JWT. Every other recorded request uses the deploy credential.
 
-Wrangler sends `metricsEnabled: true` on script and version uploads when metrics are enabled. The grant admits that header, and the request fixtures exercise nonempty bodies with their declared lengths.
+Wrangler sends `metricsEnabled: true` on script and version uploads when metrics are enabled. The grant admits that header. The method/path fixture checks matching; `wrangler-assets.test.ts` runs the installed client's asset builder and upload code through a local API and the outbound handler, with real multipart and file-stream bodies, their wire lengths and the upload session JWT.
+
+The repository pins Wrangler 4.140.0 and applies `patches/wrangler@4.140.0.patch`. Single-asset uploads open the file once, read its size from that handle and stream the same handle with `Content-Length`; the handle closes after the request. This preserves streaming and the outbound handler's byte limit. Consumer repositories supply their own deploy tool: their Wrangler must also send an accurate `Content-Length` for streamed uploads. This repository's dependency patch does not modify another repository's installed Wrangler. The gate image's production dependency filter installs no Wrangler.
 
 The strict normalizer refuses encoded separators in scoped registry metadata paths such as `/@scope%2Fpackage` and single-file log paths such as `/v1/logs/<execution>/1%2F<step>%2Fstdout-0-1.ndjson`. GitHub query parameters stay outside the pathname, registry tarball paths with literal segment separators pass, and model paths pass. R2 cache presigns carry SigV4 query authorization and use the outbound handler's dedicated object-store path; the deploy credential never reaches them. Aggregate log reads at `/v1/logs/<execution>?format=text` remain available.
 
