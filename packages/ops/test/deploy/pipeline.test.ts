@@ -239,6 +239,24 @@ describe("fd deploy over the committed templates and the placeholder overlay", (
     expect(resized.stages.at(-1)!.detail).toContain("control-plane.containers.leanpool");
   });
 
+  it("[FD-OPS-017] compatibility flags survive deploy and doctor detects their removal", async () => {
+    const w = world();
+    expect((await deploy(w)).ok).toBe(true);
+    const cp = w.scripts.get(SCRIPT)!;
+    expect(cp.compatibility_flags).toEqual(["enable_request_signal"]);
+    const clean = await Effect.runPromise(fd(w).doctor(OVERLAY));
+    expect(clean.stages.at(-1)).toEqual({ stage: "drift", ok: true, detail: "" });
+
+    cp.compatibility_flags = [];
+    const changed = await Effect.runPromise(fd(w).doctor(OVERLAY));
+    expect(changed.stages.at(-1)).toEqual({
+      stage: "drift",
+      ok: false,
+      detail:
+        'failure control-plane.compatibility_flags: deployed [], recorded ["enable_request_signal"]',
+    });
+  });
+
   it("[FD-OPS-017] a deployed setting that differs from the record fails the drift check with both values, secrets by name only", async () => {
     const w = world();
     w.putSecret(SCRIPT, "GITHUB_APP_PRIVATE_KEY", "pem-value");
