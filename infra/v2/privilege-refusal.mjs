@@ -47,7 +47,13 @@ export async function checkSeccompRefusal(seccompAvailable, unavailableErrno) {
     socket.destroy();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const listenGuard = createServer();
   try {
+    // An occupied pool port makes any bind before privilege refusal fail the test.
+    await new Promise((resolve, reject) => {
+      listenGuard.once("error", reject);
+      listenGuard.listen(8080, "0.0.0.0", resolve);
+    });
     for (const mode of ["register", "listen"]) {
       const state = join(scratch, `${mode}-state`);
       const args = [
@@ -134,6 +140,7 @@ export async function checkSeccompRefusal(seccompAvailable, unavailableErrno) {
     }
     console.log("privilege-smoke: seccomp refusal before registration and listening pass");
   } finally {
+    await new Promise((resolve) => listenGuard.close(resolve));
     server.close();
     rmSync(poolState, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
