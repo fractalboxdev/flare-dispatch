@@ -35,7 +35,7 @@ A run can be started from three sources:
 
 ## Deployment model
 
-Single-tenant BYOC — no multi-tenant SaaS. Deploy with `wrangler deploy` into your own Cloudflare account. The dispatcher serves its API, GitHub App webhook and dashboard on the custom domain its `wrangler.jsonc` routes; the documentation site (`apps/docs`) serves the one in `apps/docs/wrangler.jsonc`. Account-specific values in both workers' committed configs are placeholders; the deploy workflow writes each operator overlay from a repository secret.
+Single-tenant BYOC — no multi-tenant SaaS. Deploy with `wrangler deploy` into your own Cloudflare account. The dispatcher serves its API, GitHub App webhook and dashboard on the custom domain its `wrangler.jsonc` routes; the documentation site (`apps/docs`) serves the one in `apps/docs/wrangler.jsonc`. Account-specific values in both workers' committed configs are placeholders; the v1 deploy workflow writes each operator overlay from a repository secret. The v2 deploy and doctor jobs read the `FD_OPERATOR_OVERLAY` environment secret from `production`.
 
 ## Conventions
 

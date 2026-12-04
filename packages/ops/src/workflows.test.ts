@@ -109,7 +109,7 @@ const vitestInclude = async (dir: string) =>
   ).default.test.include;
 
 describe("deploy workflow", () => {
-  it("[FD-OPS-008] reads the overlay from one repository secret and fails before its first deploy step without it", () => {
+  it("[FD-OPS-008] reads the overlay from the production environment secret and fails before its first deploy step without it", () => {
     const job = deploy.jobs["deploy"]!;
     const read = stepIndex(job, (s) => s.name === "Read the operator overlay");
     const run = stepIndex(job, (s) => s.name === "fd deploy");

@@ -1,13 +1,14 @@
 name: v2-deploy
 
 # The v2 deploy (specs/operability.md § Deploy pipeline): a push to the default branch runs the CI commands of
-# FD-OPS-026 and starts no deploy step until they pass (FD-OPS-030); the deploy reads the operator overlay from one
-# repository secret and fails before its first deploy step without it (FD-OPS-008); `fd deploy` renders through the one
-# renderer and runs the drift check before any change (FD-OPS-007, FD-OPS-009). Every 24 h `fd doctor` runs the drift
-# check and raises the notify alarm `drift` when it fails (FD-OPS-025).
+# FD-OPS-026 and starts no deploy step until they pass (FD-OPS-030); the deploy reads the operator overlay from the
+# production environment secret and fails before its first deploy step without it (FD-OPS-008); `fd deploy` renders
+# through the one renderer and runs the drift check before any change (FD-OPS-007, FD-OPS-009). Every 24 h `fd doctor`
+# runs the drift check and raises the notify alarm `drift` when it fails (FD-OPS-025).
 #
-# CREDENTIALS. `FD_OPERATOR_OVERLAY`: the operator overlay's JSON. `CLOUDFLARE_API_TOKEN`: account-scoped, Workers
-# Scripts:Edit, D1:Edit, Containers:Edit, Account Settings:Read, and Access: Apps and Policies Read for the drift check's
+# CREDENTIALS. `FD_OPERATOR_OVERLAY`: the operator overlay's JSON, owned by the `production` environment.
+# `CLOUDFLARE_API_TOKEN`: account-scoped, Workers Scripts:Edit, D1:Edit, Containers:Edit, Account Settings:Read, and
+# Access: Apps and Policies Read for the drift check's
 # read of the Access applications (FD-OPS-088); with no Account API Tokens:Read, the drift check reports the presign
 # token's scope unchecked (FD-CACHE-091). `R2_PRESIGN_ACCESS_KEY_ID`, `R2_PRESIGN_SECRET_ACCESS_KEY`: the presign
 # token's S3 key pair, the control plane's secrets of the same names, with which `fd deploy` and `fd doctor` read and
