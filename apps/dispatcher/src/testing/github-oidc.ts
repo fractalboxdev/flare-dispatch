@@ -59,3 +59,14 @@ export const oidcAuthorization = async (repo: string) =>
     repository: repo,
     repository_owner: repo.split("/")[0],
   })}`;
+
+/** Change a signature byte while retaining the fixture's issuer, claims and key id. */
+export const invalidOidcAuthorization = async (repo: string) => {
+  const authorization = await oidcAuthorization(repo);
+  const signature = authorization.lastIndexOf(".") + 1;
+  return (
+    authorization.slice(0, signature) +
+    (authorization[signature] === "A" ? "B" : "A") +
+    authorization.slice(signature + 1)
+  );
+};

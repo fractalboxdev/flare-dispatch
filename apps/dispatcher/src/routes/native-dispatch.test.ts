@@ -1,4 +1,4 @@
-import { installOidcFixture, oidcAuthorization } from "../testing/github-oidc";
+import { installOidcFixture, invalidOidcAuthorization, oidcAuthorization } from "../testing/github-oidc";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { handleRequest } from "../router";
 import { sign } from "../hmac";
@@ -22,6 +22,31 @@ const post=async(value:unknown,valid=true)=>{
     headers:{authorization:await oidcAuthorization(typeof value === "object" && value !== null && "repo" in value ? String(value.repo) : request.repo),"content-type":"application/json","x-flaredispatch-signature":valid ? await sign(key,bytes) : "sha256=invalid"}});
 };
 describe("authenticated native execution trigger",()=>{
+  it.each(["missing", "malformed", "signature"] as const)("refuses %s identity before decoding the body", async reason => {
+    const f = open();
+    const authorization = reason === "missing" ? undefined : reason === "malformed"
+      ? "Bearer invalid" : await invalidOidcAuthorization(request.repo);
+    for (const text of ["not JSON", "{}"] ) {
+      const bytes = new TextEncoder().encode(text);
+      const message = new Request("https://worker.test/v1/native-runs", { method: "POST", body: bytes,
+        headers: { "x-flaredispatch-signature": await sign(key, bytes),
+          ...(authorization === undefined ? {} : { authorization }) } });
+      const response = await handleRequest(message, f.env);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: "unauthorized", reason: `oidc_${reason}` });
+    }
+    expect(f.workflow.calls).toHaveLength(0); expect(f.db).not.toHaveBeenCalled();
+  });
+  it("validates the native body after successful authentication", async () => {
+    const f = open(), authorization = await oidcAuthorization(request.repo);
+    for (const text of ["not JSON", "{}"] ) {
+      const bytes = new TextEncoder().encode(text);
+      const message = new Request("https://worker.test/v1/native-runs", { method: "POST", body: bytes,
+        headers: { "x-flaredispatch-signature": await sign(key, bytes), authorization } });
+      expect((await handleRequest(message, f.env)).status).toBe(400);
+    }
+    expect(f.workflow.calls).toHaveLength(0); expect(f.db).not.toHaveBeenCalled();
+  });
   it("requires the native caller's repository identity in addition to HMAC", async () => {
     const f = open();
     for (const authorization of [undefined, await oidcAuthorization("other/repository")]) {
@@ -91,7 +116,7 @@ describe("authenticated native execution trigger",()=>{
   it("refuses signed invalid UTF8 and query claims before creating an instance", async () => {
     const f = open(), bytes = new Uint8Array([0xff]);
     const invalid = new Request("https://worker.test/v1/native-runs", { method:"POST", body:bytes,
-      headers:{ "x-flaredispatch-signature":await sign(key,bytes) } });
+      headers:{ "x-flaredispatch-signature":await sign(key,bytes), authorization: await oidcAuthorization(request.repo) } });
     expect((await handleRequest(invalid,f.env)).status).toBe(400);
     const query = await post(request);
     expect((await handleRequest(new Request(`${query.url}?token=fixture-forbidden`,query),f.env)).status).toBe(400);

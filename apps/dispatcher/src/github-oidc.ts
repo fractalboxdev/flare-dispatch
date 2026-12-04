@@ -43,6 +43,28 @@ export class GithubOidcRefused extends Schema.TaggedError<GithubOidcRefused>()(
   { reason: Reason },
 ) {}
 const refused = (reason: typeof Reason.Type) => new GithubOidcRefused({ reason });
+type GithubOidcIdentity = typeof Claims.Type;
+
+const repositoryRefusal = (
+  identity: GithubOidcIdentity,
+  repo: string,
+): GithubOidcRefused | null => {
+  if (
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
+    identity.repository.toLowerCase() !== repo.toLowerCase()
+  )
+    return refused("repository");
+  if (identity.repository_owner.toLowerCase() !== repo.split("/")[0]!.toLowerCase())
+    return refused("owner");
+  return null;
+};
+
+/** Error responses contain a reason class and never a token or claim value. */
+const oidcRefusalResponse = ({ reason }: GithubOidcRefused): Response =>
+  Response.json(
+    { error: "unauthorized", reason: `oidc_${reason}` },
+    { status: 401, headers: { "cache-control": "no-store" } },
+  );
 const bytes = (part: string): Uint8Array => {
   if (!/^[A-Za-z0-9_-]+$/.test(part)) throw refused("malformed");
   return Uint8Array.from(atob(part.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -88,7 +110,7 @@ export const makeGithubOidcVerifier = () => {
       catch: () => refused("jwks_unavailable"),
     });
 
-  return (authorization: string | null, repo: string, audience = DISPATCH_OIDC_AUDIENCE) =>
+  return (authorization: string | null, repo?: string, audience = DISPATCH_OIDC_AUDIENCE) =>
     Effect.gen(function* () {
       if (authorization === null) return yield* Effect.fail(refused("missing"));
       if (!authorization.startsWith("Bearer ") || authorization.length > 16_384)
@@ -158,33 +180,29 @@ export const makeGithubOidcVerifier = () => {
         claims.exp <= claims.nbf
       )
         return yield* Effect.fail(refused("time"));
-      if (
-        !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
-        claims.repository.toLowerCase() !== repo.toLowerCase()
-      )
-        return yield* Effect.fail(refused("repository"));
-      if (claims.repository_owner.toLowerCase() !== repo.split("/")[0]!.toLowerCase())
-        return yield* Effect.fail(refused("owner"));
+      if (repo !== undefined) {
+        const failure = repositoryRefusal(claims, repo);
+        if (failure !== null) return yield* Effect.fail(failure);
+      }
+      return claims;
     });
 };
 
 const verifyGithubOidc = makeGithubOidcVerifier();
 
-/** Error responses contain a reason class and never a token or claim value. */
-export const gateGithubOidc = async (
-  request: Request,
-  repo: string,
-  audience?: string,
-): Promise<Response | null> => {
+/** Authenticate before body decoding; the verified identity remains request-local. */
+export const authenticateGithubOidc = async (request: Request, audience?: string) => {
   const result = await Effect.runPromise(
-    Effect.either(verifyGithubOidc(request.headers.get("authorization"), repo, audience)),
+    Effect.either(verifyGithubOidc(request.headers.get("authorization"), undefined, audience)),
   );
   return Either.match(result, {
-    onRight: () => null,
-    onLeft: ({ reason }) =>
-      Response.json(
-        { error: "unauthorized", reason: `oidc_${reason}` },
-        { status: 401, headers: { "cache-control": "no-store" } },
-      ),
+    onRight: (identity) => ({ ok: true, identity }) as const,
+    onLeft: (failure) => ({ ok: false, response: oidcRefusalResponse(failure) }) as const,
   });
+};
+
+/** The decoded envelope receives authority only from the authenticated identity. */
+export const gateGithubOidc = (identity: GithubOidcIdentity, repo: string): Response | null => {
+  const failure = repositoryRefusal(identity, repo);
+  return failure === null ? null : oidcRefusalResponse(failure);
 };

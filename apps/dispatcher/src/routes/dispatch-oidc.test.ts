@@ -2,7 +2,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { handleRequest } from "../router";
 import { sign } from "../hmac";
 import { makeFakeEnv, makeFakeKv, makeFakeR2, makeFakeWorkflow } from "../test-helpers";
-import { installOidcFixture, oidcAuthorization } from "../testing/github-oidc";
+import {
+  installOidcFixture,
+  invalidOidcAuthorization,
+  oidcAuthorization,
+} from "../testing/github-oidc";
 
 beforeAll(installOidcFixture);
 const body = (repo = "owner/test-repo") => ({
@@ -22,7 +26,9 @@ const fixture = () => {
   return { env, workflow, kv };
 };
 const post = async (payload = body(), authorization?: string, hmac = "fixture-hmac") => {
-  const raw = JSON.stringify(payload);
+  return postRaw(JSON.stringify(payload), authorization, hmac);
+};
+const postRaw = async (raw: string, authorization?: string, hmac = "fixture-hmac") => {
   return new Request("https://dispatcher.example/v1/dispatch/offload-test", {
     method: "POST",
     body: raw,
@@ -35,6 +41,32 @@ const post = async (payload = body(), authorization?: string, hmac = "fixture-hm
 };
 
 describe("dispatch OIDC repository binding through the HTTP router", () => {
+  it.each(["missing", "malformed", "signature"] as const)(
+    "refuses %s identity before parsing a malformed body",
+    async (reason) => {
+      const f = fixture();
+      const authorization =
+        reason === "missing"
+          ? undefined
+          : reason === "malformed"
+            ? "Bearer invalid"
+            : await invalidOidcAuthorization("owner/test-repo");
+      for (const raw of ["not JSON", "{}"]) {
+        const response = await handleRequest(await postRaw(raw, authorization), f.env);
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ error: "unauthorized", reason: `oidc_${reason}` });
+      }
+      expect(f.workflow.calls).toHaveLength(0);
+      expect(f.kv.store.size).toBe(0);
+    },
+  );
+  it("returns body validation errors only after authenticating the caller", async () => {
+    const f = fixture();
+    const authorization = await oidcAuthorization("owner/test-repo");
+    for (const raw of ["not JSON", "{}"])
+      expect((await handleRequest(await postRaw(raw, authorization), f.env)).status).toBe(400);
+    expect(f.workflow.calls).toHaveLength(0);
+  });
   it("accepts both signatures and dispatches exactly the authenticated repository", async () => {
     const f = fixture();
     const response = await handleRequest(

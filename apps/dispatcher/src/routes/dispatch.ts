@@ -28,7 +28,7 @@ import { resolveTargets } from "../grant-catalog";
 import { workflowDashboardUrl } from "../dashboard-url";
 import type { Env } from "../env";
 import { SIGNATURE_HEADER, verify } from "../hmac";
-import { gateGithubOidc } from "../github-oidc";
+import { authenticateGithubOidc, gateGithubOidc } from "../github-oidc";
 import { repositoryInstanceId } from "../instance-id";
 import { readCheckLabel } from "../check-name";
 import { buildLogsUrl, resolveLogLinkSecret, signLogToken } from "../log-token";
@@ -201,8 +201,8 @@ export const handleDispatch = async (
     return json({ error: "unauthorized", message: "HMAC signature missing or invalid" }, 401);
   }
 
-  if (request.headers.get("authorization") === null)
-    return json({ error: "unauthorized", reason: "oidc_missing" }, 401);
+  const authenticated = await authenticateGithubOidc(request, env.DISPATCH_OIDC_AUDIENCE);
+  if (!authenticated.ok) return authenticated.response;
 
   // 4. Parse the body as JSON, then Schema-validate the envelope. A parse
   //    failure or an envelope-shape mismatch is a 400 with the error inlined.
@@ -236,7 +236,7 @@ export const handleDispatch = async (
     );
   }
 
-  const oidcRefusal = await gateGithubOidc(request, body.github.repo, env.DISPATCH_OIDC_AUDIENCE);
+  const oidcRefusal = gateGithubOidc(authenticated.identity, body.github.repo);
   if (oidcRefusal !== null) return oidcRefusal;
   const run = lookupRun(runName);
   if (run === undefined)
