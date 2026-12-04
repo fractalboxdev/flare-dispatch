@@ -144,10 +144,14 @@ describe("deploy workflow", () => {
       CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
       FD_R2_CONFORMANCE_API_TOKEN: "${{ secrets.FD_R2_CONFORMANCE_API_TOKEN }}",
     });
-    // The called workflow declares every secret its jobs name, so none reads as unset by omission.
+    // Environment jobs read their own secret store; the caller supplies secrets to the other jobs.
     const declared = (ci.on["workflow_call"] as { secrets: Record<string, unknown> }).secrets;
     const named = new Set(
-      [...JSON.stringify(ci.jobs).matchAll(/secrets\.(\w+)/g)].map((m) => m[1]!),
+      [
+        ...JSON.stringify(
+          Object.values(ci.jobs).filter((job) => job.environment === undefined),
+        ).matchAll(/secrets\.(\w+)/g),
+      ].map((m) => m[1]!),
     );
     expect(new Set(Object.keys(declared))).toEqual(named);
     for (const name of Object.keys(call.secrets as Record<string, string>))

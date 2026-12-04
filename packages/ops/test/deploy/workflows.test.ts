@@ -96,6 +96,7 @@ type Action = {
   runs: { using: string; steps: Step[] };
 };
 type Job = {
+  environment?: string;
   name?: string;
   needs?: string | string[];
   if?: string;
@@ -1317,6 +1318,17 @@ const jobAt = (wf: Workflow, path: string): { readonly job: Job; readonly wf: Wo
 };
 
 describe("the credentials a pull request reaches", () => {
+  it("[FD-VER-040] gates the phase credentials behind the phase-gate environment and runs only base code without cache or write permissions", () => {
+    const job = ciWorkflow.jobs["phase-gate"]!;
+    expect(job.environment).toBe("phase-gate");
+    expect(job.permissions).toEqual({ contents: "read" });
+    expect(
+      job.steps!.filter((s) => s.uses?.startsWith("actions/checkout@")).map((s) => s.with),
+    ).toEqual([{ ref: "${{ github.event.pull_request.base.sha }}", "persist-credentials": false }]);
+    expect(job.steps!.find((s) => s.uses === "./.github/actions/v2-setup")?.with?.cache).toBe(
+      "false",
+    );
+  });
   it("[FD-IFC-070] no job a pull request starts holds a Cloudflare credential, so pull-request code cannot deploy or change the account outside fd deploy and fd doctor", () => {
     const files = readdirSync(join(ROOT, ".github/workflows")).filter((f) => /\.ya?ml$/.test(f));
     const reached: string[] = [];

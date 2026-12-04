@@ -13,8 +13,7 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
-  # A call passes each secret by name. The phase-gate job runs only on a pull request, so a call leaves its three
-  # credentials unset.
+  # A call passes each secret by name. The phase-gate job reads its credentials from its protected environment.
   workflow_call:
     secrets:
       MAMEKO_DEPLOY_KEY:
@@ -22,12 +21,6 @@ on:
       CLOUDFLARE_ACCOUNT_ID:
         required: false
       FD_R2_CONFORMANCE_API_TOKEN:
-        required: false
-      FD_OPERATOR_OVERLAY:
-        required: false
-      FD_ACCESS_CLIENT_ID:
-        required: false
-      FD_ACCESS_CLIENT_SECRET:
         required: false
 
 concurrency:
@@ -171,6 +164,7 @@ jobs:
   # V-MEASURE thresholds, page alarms and kill lines from GET /v1/ops/phase-gate on the control plane the deploy
   # workflow targets (FD-VER-028, FD-VER-029).
   #
+  # The protected phase-gate environment holds these credentials and requires a reviewer before the job starts.
   # CREDENTIALS. `FD_OPERATOR_OVERLAY`: the operator overlay the deploy reads, for the dispatcher hostname.
   # `FD_ACCESS_CLIENT_ID`, `FD_ACCESS_CLIENT_SECRET`: a Cloudflare Access service token whose common name the overlay
   # lists among `operators`.
@@ -181,6 +175,9 @@ jobs:
   # so no pull-request code runs here, and the install restores and saves no cache, which a pull request's job can
   # write. The credentials reach the records step alone.
   phase-gate:
+    environment: phase-gate
+    permissions:
+      contents: read
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
