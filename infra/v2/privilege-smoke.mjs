@@ -1,6 +1,6 @@
 // The image's entry, trusted runner and commands execute real gate-job leases over the pool socket.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chownSync,
   chmodSync,
@@ -14,8 +14,23 @@ import {
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import { checkSeccompRefusal } from "./privilege-refusal.mjs";
 
 assert.equal(process.getuid(), 0, "privilege smoke starts as the Container runtime's root user");
+const probe = spawnSync("/opt/flare-dispatch/seccomp-probe", [], { encoding: "utf8" });
+assert.ok(probe.status === 0 || probe.status === 77, probe.error?.message ?? probe.stderr);
+process.stdout.write(probe.stdout);
+process.stderr.write(probe.stderr);
+await checkSeccompRefusal(probe.status === 0, /errno=(\d+)/.exec(probe.stderr)?.[1]);
+if (probe.status === 77) {
+  assert.ok(process.argv.includes("--build"), "runtime smoke requires seccomp filter installation");
+  assert.ok(
+    !process.env.FD_REQUIRE_SECCOMP,
+    "native amd64 CI requires seccomp filter installation",
+  );
+  console.log(`privilege-smoke: skipping job-user launch assertions: ${probe.stderr.trim()}`);
+  process.exit(0);
+}
 const state = "/tmp/fd-executor";
 assert.ok(!existsSync(state), "smoke requires a fresh executor state directory");
 const scratch = mkdtempSync("/tmp/fd-privilege-");
