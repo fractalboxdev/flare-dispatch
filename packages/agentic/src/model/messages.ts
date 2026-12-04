@@ -559,6 +559,7 @@ export const relayMessagesStream = (
   let output = 0;
   let inputReported = false;
   let outputReported = false;
+  let finalOutputReported = false;
   let invalidUsage = false;
   let stopped = false;
   let ended = false;
@@ -570,7 +571,7 @@ export const relayMessagesStream = (
     // A settlement that fails is logged: it must not turn a complete answer into an error event.
     await onEnd({
       usage:
-        inputReported && outputReported && !invalidUsage
+        inputReported && outputReported && (!complete || finalOutputReported) && !invalidUsage
           ? { inputTokens: inputOf(inputs), outputTokens: output }
           : null,
       complete,
@@ -672,6 +673,7 @@ export const relayMessagesStream = (
                 if (!isCount(usage["output_tokens"])) invalidUsage = true;
                 else {
                   outputReported = true;
+                  if (event["type"] === "message_delta") finalOutputReported = true;
                   output = Math.max(output, usage["output_tokens"]);
                 }
               }

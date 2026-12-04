@@ -617,6 +617,51 @@ const gatewayFetch = (respond: (init: RequestInit) => Response | Promise<Respons
 };
 
 describe("Messages through AI Gateway", () => {
+  it("[FD-MDL-088] charges the maximum for a complete stream missing final cumulative output usage", async () => {
+    const events = [
+      ANSWER[0]!,
+      { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { type: "message_stop" },
+    ];
+    for (const provider of ["bedrock", "gateway"]) {
+      const { env, spend } = provider === "bedrock" ? await plane() : await gatewayPlane();
+      const fake =
+        provider === "bedrock"
+          ? aws(
+              () =>
+                new Response(
+                  new ReadableStream({
+                    start(controller) {
+                      for (const event of events) controller.enqueue(chunk(event));
+                      controller.close();
+                    },
+                  }),
+                ),
+            )
+          : gatewayFetch(
+              () =>
+                new Response(
+                  events
+                    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+                    .join(""),
+                ),
+            );
+      const pending: Promise<unknown>[] = [];
+      const response = await send(env, await token(), {
+        body: { ...BODY, stream: true },
+        fetch: fake.fetch,
+        waitUntil: (work) => void pending.push(work),
+      });
+      const text = await response.text();
+      expect(text).toContain("event: message_stop");
+      expect(text).not.toContain("event: error");
+      expect(pending).toHaveLength(1);
+      await Promise.all(pending);
+      const [row] = await spend();
+      expect(row!.settled).toBe(row!.max);
+    }
+  });
+
   it("[FD-MDL-088] refuses an exhausted allowance before fetch", async () => {
     const { env, spend } = await gatewayPlane();
     const fake = gatewayFetch();
