@@ -173,7 +173,7 @@ describe("phaseTable", () => {
   it("reads each phase with its goal and count from specs/roadmap.md", () => {
     expect(phases.map((p) => p.phase)).toEqual([0, 1, 2, 3, 4]);
     expect(phases[0]?.goal).toMatch(/^Measure the bet/);
-    expect(phases.map((p) => p.requirements)).toEqual([543, 54, 247, 25, 100]);
+    expect(phases.map((p) => p.requirements)).toEqual([545, 54, 247, 25, 100]);
     expect(phases[0]?.waitsOn).toBe("mameko phase 0");
   });
   it("reads a total equal to the sum of the phases", () => {
