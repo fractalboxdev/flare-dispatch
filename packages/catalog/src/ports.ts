@@ -2,7 +2,7 @@
 // `Intents`, which the runner serves. mameko names `Artifact`, `Cache` and `Children` as capabilities too
 // (`CAPABILITIES` in mameko-run) but serves none of them yet, so each is an FD-owned interface that an executor kind's
 // Layer backs.
-import { Cache, LocalContent } from "@fractalboxdev/mameko-run";
+import { LocalContent } from "@fractalboxdev/mameko-run";
 import { Context, Effect, Layer, Schema } from "effect";
 import type { Outcome } from "./reasons.ts";
 
@@ -59,30 +59,6 @@ export class GateCache extends Context.Service<
     readonly save: (entry: CacheEntry, workspace: string) => Effect.Effect<void>;
   }
 >()("@fractalboxdev/flare-dispatch-catalog/GateCache") {}
-
-/** Cache transfers run outside the job as the executor; its next command receives restored files' job ownership. */
-export const containerGateCache = Layer.effect(
-  GateCache,
-  Effect.gen(function* () {
-    const cache = yield* Cache;
-    return {
-      restore: (entry: CacheEntry) =>
-        cache.restore(entry.key, ".").pipe(
-          Effect.catchTags({
-            StoreUnavailable: () => Effect.succeed(false),
-            CacheCorrupt: () => Effect.succeed(false),
-          }),
-        ),
-      save: (entry: CacheEntry) =>
-        cache.save(entry.key, entry.paths).pipe(
-          Effect.catchTags({
-            StoreUnavailable: () => Effect.void,
-            CacheNamespaceDenied: () => Effect.void,
-          }),
-        ),
-    };
-  }),
-);
 
 /** A child execution's end as the parent reads it: an outcome, or none recorded. */
 export type ChildVerdict =

@@ -172,6 +172,7 @@ try {
                     ? {}
                     : { cache: [{ key: "privilege", paths: ["cache-data"] }] }),
                   command: `node /opt/flare-dispatch/privilege-job.mjs ${mode} ${child.pid} ${state}`,
+                  install: `node /opt/flare-dispatch/privilege-job.mjs install ${child.pid} ${state}`,
                 },
               });
               break;

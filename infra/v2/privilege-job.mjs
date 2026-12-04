@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   mkdirSync,
+  linkSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 const [mode, executor, state] = process.argv.slice(2);
 assert.equal(process.getuid(), 1001);
@@ -28,12 +29,21 @@ assert.throws(() => readdirSync(state), { code: "EACCES" });
 assert.throws(() => readFileSync(join(state, "private-state")), { code: "EACCES" });
 assert.throws(() => writeFileSync(join(state, "private-state"), "changed"), { code: "EACCES" });
 assert.throws(() => writeFileSync(join(state, "job-write"), "changed"), { code: "EACCES" });
-assert.equal(process.env.HOME, process.cwd());
-assert.equal(tmpdir(), process.cwd());
-assert.match(process.cwd(), /^\/workspaces\/w-/);
+assert.match(process.env.HOME, /^\/workspaces\/w-/);
+assert.equal(tmpdir(), process.env.HOME);
+const cwd = relative(process.env.HOME, process.cwd());
+assert.ok(cwd !== ".." && !cwd.startsWith("../") && !isAbsolute(cwd));
 const scratch = mkdtempSync(join(tmpdir(), ".smoke-"));
 writeFileSync(join(scratch, "working-file"), "job");
 rmSync(scratch, { recursive: true });
+if (mode === "install") {
+  mkdirSync("install-links", { mode: 0o700 });
+  writeFileSync("install-links/value", "installed", { mode: 0o600 });
+  linkSync("install-links/value", "install-links/alias");
+  process.exit(0);
+}
+assert.equal(statSync("install-links/value").uid, 1001);
+assert.equal(statSync("install-links/value").nlink, 2);
 if (mode === "timeout") {
   process.on("SIGTERM", () => {});
   // A nonleader descendant cannot escape through setsid.
@@ -45,7 +55,7 @@ if (mode === "timeout") {
     { stdio: "inherit" },
   );
   assert.ok(child.pid);
-  writeFileSync("timeout-pids", `${process.pid} ${child.pid}`);
+  writeFileSync(join(process.env.HOME, "timeout-pids"), `${process.pid} ${child.pid}`);
   setInterval(() => {}, 1000);
 } else {
   if (mode === "restore") {

@@ -4,10 +4,10 @@
 // sandbox, so it imports Node APIs and the control plane never loads it.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readlink, writeFile } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { Effect, Schema } from "effect";
 import type { ProcessRun } from "../recipes/executor-layers.ts";
+import { workspaceFiles } from "../workspace-files.ts";
 import {
   STAGED_WRITE_MANIFEST,
   stagedBlobName,
@@ -68,6 +68,8 @@ export interface StagedWrite {
 export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, StagingFailed> =>
   Effect.gen(function* () {
     const checkout = resolve(input.checkout);
+    const files = workspaceFiles(checkout);
+    const stored = workspaceFiles(dirname(resolve(input.stagingDir)));
     const runGit = (args: readonly string[]) =>
       input.process === undefined
         ? git(checkout, args)
@@ -93,7 +95,7 @@ export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, 
     const paths = [...new Set([...changed, ...untracked])].filter((p) => !insideStaging(p)).sort();
 
     yield* Effect.tryPromise({
-      try: () => mkdir(join(input.stagingDir, "blobs"), { recursive: true }),
+      try: () => stored.directory(join(input.stagingDir, "blobs")),
       catch: (cause) => new StagingFailed({ step: "mkdir", detail: String(cause) }),
     });
 
@@ -103,9 +105,12 @@ export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, 
       const absolute = join(checkout, path);
       const stat = yield* Effect.tryPromise({
         try: () =>
-          lstat(absolute).then(
+          files.stat(absolute).then(
             (s) => s,
-            () => null,
+            (e: NodeJS.ErrnoException) => {
+              if (e.code === "ENOENT") return null;
+              throw e;
+            },
           ),
         catch: (cause) => new StagingFailed({ step: "stat", detail: String(cause) }),
       });
@@ -115,13 +120,12 @@ export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, 
       }
       // A symbolic link is staged as git stores it, its target path, never the file it points to.
       const bytes = yield* Effect.tryPromise({
-        try: () =>
-          stat.isSymbolicLink() ? readlink(absolute, { encoding: "buffer" }) : readFile(absolute),
+        try: () => (stat.isSymbolicLink() ? files.link(absolute) : files.read(absolute)),
         catch: (cause) => new StagingFailed({ step: "read", detail: `${path}: ${String(cause)}` }),
       });
       const digest = sha256Hex(bytes);
       yield* Effect.tryPromise({
-        try: () => writeFile(join(input.stagingDir, "blobs", digest), bytes),
+        try: () => stored.write(join(input.stagingDir, "blobs", digest), bytes),
         catch: (cause) => new StagingFailed({ step: "store", detail: String(cause) }),
       });
       const mode = stat.isSymbolicLink()
@@ -141,7 +145,7 @@ export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, 
       entries,
     };
     yield* Effect.tryPromise({
-      try: () => writeFile(join(input.stagingDir, "manifest.json"), JSON.stringify(manifest)),
+      try: () => stored.write(join(input.stagingDir, "manifest.json"), JSON.stringify(manifest)),
       catch: (cause) => new StagingFailed({ step: "manifest", detail: String(cause) }),
     });
     return { manifest, deleted };
@@ -174,6 +178,7 @@ export const uploadStagedWrite = (
   sink: ArtifactSink,
 ): Effect.Effect<void, StagingFailed> =>
   Effect.gen(function* () {
+    const stored = workspaceFiles(dirname(resolve(stagingDir)));
     const put = (name: string, bytes: Uint8Array, digest: string) =>
       Effect.tryPromise({
         try: () => sink.put(name, bytes, digest),
@@ -182,7 +187,7 @@ export const uploadStagedWrite = (
       });
     for (const digest of new Set(manifest.entries.map((e) => e.digest))) {
       const bytes = yield* Effect.tryPromise({
-        try: () => readFile(join(stagingDir, "blobs", digest)),
+        try: () => stored.read(join(stagingDir, "blobs", digest)),
         catch: (cause) =>
           new StagingFailed({ step: "upload", detail: `${digest}: ${String(cause)}` }),
       });

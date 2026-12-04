@@ -2,14 +2,14 @@
 // the artifact store, the intents and the model gateway, and the cloud executor's composition of them. They import Node
 // APIs, so only the executor entry exports them.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validArtifactName } from "@fractalboxdev/flare-dispatch-cache/artifact-names";
 import { Intents } from "@fractalboxdev/mameko-run";
 import { Effect, Layer, Match, Schema } from "effect";
 import { pathInvalid } from "../staged-write/gate.ts";
+import { workspaceFiles } from "../workspace-files.ts";
 import {
   buildStagedWrite,
   sha256Hex,
@@ -254,16 +254,13 @@ export type ProcessRun = (
  */
 const checkoutFiles = (checkout: string, paths: readonly string[]) =>
   Effect.promise(async () => {
-    const root = await realpath(checkout).catch(() => null);
-    if (root === null) return [];
+    const files = workspaceFiles(checkout);
     const kept: string[] = [];
     let bytes = 0;
     for (const path of paths) {
       if (reviewPathInvalid(path)) continue;
-      const file = join(root, path);
-      const stat = await lstat(file).catch(() => null);
+      const stat = await files.stat(path).catch(() => null);
       if (stat === null || !stat.isFile()) continue;
-      if ((await realpath(file).catch(() => null)) !== file) continue;
       const size = Buffer.byteLength(path) + 1;
       if (bytes + size > REVIEW_LINT_ARGV_BYTES) break;
       bytes += size;
@@ -337,32 +334,27 @@ export const reviewLint =
         .join("\n");
     });
 
-const walk = async (root: string, dir: string): Promise<string[]> => {
-  const out: string[] = [];
-  for (const entry of await readdir(join(root, dir), { withFileTypes: true }).catch(() => [])) {
-    const path = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...(await walk(root, path)));
-    else if (entry.isFile()) out.push(path);
-  }
-  return out;
-};
-
 /** `Checkout` over the checkout directory; a write to a malformed path or outside the checkout is refused. */
-export const checkoutLayer = (checkout: string): Layer.Layer<Checkout> =>
-  Layer.succeed(Checkout, {
-    read: (path) => Effect.promise(() => readFile(join(checkout, path), "utf8").catch(() => null)),
-    list: (dir) => Effect.promise(async () => (await walk(checkout, dir)).sort()),
+export const checkoutLayer = (checkout: string): Layer.Layer<Checkout> => {
+  const files = workspaceFiles(checkout);
+  return Layer.succeed(Checkout, {
+    read: (path) =>
+      Effect.promise(() =>
+        files.read(path).then(
+          (b) => b.toString("utf8"),
+          () => null,
+        ),
+      ),
+    list: (dir) => Effect.promise(async () => (await files.list(dir).catch(() => [])).sort()),
     write: (path, text) =>
-      pathInvalid(path) || relative(checkout, join(checkout, path)).startsWith("..")
+      pathInvalid(path)
         ? Effect.fail(new StageFailed({ detail: `path ${path} is not a checkout path` }))
         : Effect.tryPromise({
-            try: async () => {
-              await mkdir(dirname(join(checkout, path)), { recursive: true });
-              await writeFile(join(checkout, path), text);
-            },
+            try: () => files.write(path, text, { parents: true }),
             catch: (cause) => new StageFailed({ detail: String(cause) }),
           }),
   });
+};
 
 /**
  * `EditLoop` as the configured coding-agent command, with the prompt on its stdin. The sandbox's egress profile and
@@ -466,7 +458,7 @@ export interface CloudAgenticConfig {
   /** The checkout the workspace holds, at `baseCommit`. */
   readonly checkout: string;
   readonly baseCommit: string;
-  /** The staged write's directory, outside the checkout's tracked files. */
+  /** The staged write's workspace directory beside the editable checkout. */
   readonly stagingDir: string;
   /** The coding-agent command of the edit loop. */
   readonly editLoop: readonly [string, ...string[]];
@@ -492,7 +484,7 @@ export interface CloudAgenticConfig {
   readonly issuesRead?: Layer.Layer<IssuesRead>;
   /** `IssueRead` in place of GitHub's issue route, such as `issueFileReadLayer` over a setup-phase read. */
   readonly issueRead?: Layer.Layer<IssueRead>;
-  /** A directory outside the checkout for `issue-pr`'s check runner; the staging directory when absent. */
+  /** A workspace directory beside the editable checkout for `issue-pr`'s check runner; staging when absent. */
   readonly scratchDir?: string;
 }
 
@@ -624,7 +616,7 @@ export const prefetchIssues = (
       }),
     );
     yield* Effect.tryPromise({
-      try: () => writeFile(file, JSON.stringify(record), { mode: 0o600 }),
+      try: () => workspaceFiles(dirname(file)).write(file, JSON.stringify(record)),
       catch: (cause) => new IssuesFileUnwritable({ detail: String(cause) }),
     });
   });
@@ -640,7 +632,10 @@ export const issuesFileReadLayer = (file: string): Layer.Layer<IssuesRead> =>
       Effect.gen(function* () {
         const failed = (detail: string) => new ReadFailed({ source: "issues", detail });
         const text = yield* Effect.tryPromise({
-          try: () => readFile(file, "utf8"),
+          try: () =>
+            workspaceFiles(dirname(file))
+              .read(file)
+              .then((b) => b.toString("utf8")),
           catch: (cause) => failed(String(cause).slice(0, 200)),
         });
         const record = yield* decodeIssuesFile(text).pipe(

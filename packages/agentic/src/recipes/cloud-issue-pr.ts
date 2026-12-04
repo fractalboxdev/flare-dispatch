@@ -2,9 +2,9 @@
 // workspace over the checkout the device executor placed in the job sandbox, with the edit loop, the repository's
 // checks and the staged write bound to it (specs/runs/agentic.md § `issue-pr`, FD-AGT-131 to FD-AGT-135). They import
 // Node APIs, so only the executor entry exports them.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Effect, Layer, Match, Schema } from "effect";
+import { workspaceFiles } from "../workspace-files.ts";
 import { stagedWriteGate } from "../staged-write/gate.ts";
 import {
   buildStagedWrite,
@@ -140,7 +140,7 @@ export const prefetchIssue = (
       ),
     );
     yield* Effect.tryPromise({
-      try: () => writeFile(file, JSON.stringify(record), { mode: 0o600 }),
+      try: () => workspaceFiles(dirname(file)).write(file, JSON.stringify(record)),
       catch: (cause) => new IssueFileUnwritable({ detail: String(cause) }),
     });
   });
@@ -155,7 +155,10 @@ export const issueFileReadLayer = (file: string): Layer.Layer<IssueRead> =>
       Effect.gen(function* () {
         const failed = (detail: string) => new ReadFailed({ source: "issue", detail });
         const text = yield* Effect.tryPromise({
-          try: () => readFile(file, "utf8"),
+          try: () =>
+            workspaceFiles(dirname(file))
+              .read(file)
+              .then((b) => b.toString("utf8")),
           catch: (cause) => failed(String(cause).slice(0, 200)),
         });
         const record = yield* decodeIssueFile(text).pipe(
@@ -205,9 +208,9 @@ export interface CloudIssueWorkspaceConfig {
   /** The checkout the device executor placed in the job sandbox, at `baseCommit`. */
   readonly checkout: string;
   readonly baseCommit: string;
-  /** The staged write's directory, outside the checkout. */
+  /** The staged write's workspace directory beside the editable checkout. */
   readonly stagingDir: string;
-  /** A directory outside the checkout for the check runner. */
+  /** A workspace directory beside the editable checkout for the check runner. */
   readonly scratchDir: string;
   /** The edit loop's command; an untrusted author's issue appends `NO_SHELL_FLAG`. */
   readonly editLoop: readonly [string, ...string[]];
@@ -250,7 +253,9 @@ const storedBlobs = (stagingDir: string, manifest: Manifest) =>
   Effect.forEach(manifest.entries, (e) =>
     Effect.tryPromise({
       try: async (): Promise<StoredBlob> => {
-        const bytes = await readFile(join(stagingDir, "blobs", e.digest));
+        const bytes = await workspaceFiles(dirname(stagingDir)).read(
+          join(stagingDir, "blobs", e.digest),
+        );
         const text = bytes.includes(0) ? null : new TextDecoder().decode(bytes);
         return { path: e.path, digest: e.digest, size: bytes.length, text };
       },
@@ -296,8 +301,12 @@ export const cloudIssueWorkspacesLayer = (
         if (input.checks)
           yield* Effect.tryPromise({
             try: async () => {
-              await mkdir(config.scratchDir, { recursive: true });
-              await writeFile(runner, checkRunnerScript(config.checkout, checks), { mode: 0o755 });
+              const files = workspaceFiles(dirname(config.scratchDir));
+              await files.directory(config.scratchDir);
+              await files.write(runner, checkRunnerScript(config.checkout, checks), {
+                mode: 0o755,
+                exclusive: true,
+              });
             },
             catch: (cause) => new WorkspaceFailed({ detail: `check runner: ${String(cause)}` }),
           });
@@ -361,7 +370,14 @@ export const cloudIssueWorkspacesLayer = (
             }),
           readBase: show,
           read: (path) =>
-            Effect.promise(() => readFile(join(config.checkout, path), "utf8").catch(() => null)),
+            Effect.promise(() =>
+              workspaceFiles(config.checkout)
+                .read(path)
+                .then(
+                  (b) => b.toString("utf8"),
+                  () => null,
+                ),
+            ),
           stage: (stageInput) =>
             Effect.gen(function* () {
               const { manifest } = yield* buildStagedWrite({

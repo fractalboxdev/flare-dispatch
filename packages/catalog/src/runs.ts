@@ -8,7 +8,12 @@ import {
 import { type Cache, type Exec, type Intents, type LocalContent } from "@fractalboxdev/mameko-run";
 import { Layer } from "effect";
 import { runCheck } from "./check.ts";
-import { containerGateExec, processGateExec, type GateExec } from "./command.ts";
+import {
+  containerGateCache,
+  containerGateExec,
+  processGateExec,
+  type GateExec,
+} from "./command.ts";
 import { perExecution, type LeaseLayerContext, type LeaseLayerFailure } from "./execution-lease.ts";
 import { githubReadLayer, type GithubRead } from "./github-read.ts";
 import {
@@ -22,7 +27,7 @@ import {
 } from "./inputs.ts";
 import { runGateJob } from "./job.ts";
 import { runOxlint } from "./oxlint.ts";
-import { containerGateCache, localContentArtifacts, type GateArtifacts } from "./ports.ts";
+import { localContentArtifacts, type GateArtifacts } from "./ports.ts";
 import {
   canaryRun,
   deploySmokeRun,
