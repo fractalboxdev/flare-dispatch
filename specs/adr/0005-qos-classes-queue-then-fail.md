@@ -1,6 +1,6 @@
 # ADR-0005: QoS classes P0–P3 and queue-then-fail
 
-Status: Superseded by mameko [ADR-0007](https://github.com/fractalboxdev/mameko/blob/19b6b4e325c2cd6009a489ad00ee05909bdbd3cc/specs/adr/0007-classes-queue-then-fail.md) and [ADR-0017](https://github.com/fractalboxdev/mameko/blob/19b6b4e325c2cd6009a489ad00ee05909bdbd3cc/specs/adr/0017-application-profiles.md) · 2026-10-24
+Status: Superseded by mameko [ADR-0007](https://github.com/fractalboxdev/mameko/blob/afaee88794e2c2d1cf56d527aaba0d800490d96a/specs/adr/0007-classes-queue-then-fail.md) and [ADR-0017](https://github.com/fractalboxdev/mameko/blob/afaee88794e2c2d1cf56d527aaba0d800490d96a/specs/adr/0017-application-profiles.md) · 2026-10-24
 
 FlareDispatch's values for the classes P0 to P3 are in [profile.md](../profile.md).
 

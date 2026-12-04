@@ -1,4 +1,72 @@
 {
+  "egress": [
+    {
+      "host": "github.com",
+      "method": "GET",
+      "path": "/acme/app.git/info/refs?service=git-upload-pack",
+      "grant": "git-remote"
+    },
+    {
+      "host": "api.github.com",
+      "method": "GET",
+      "path": "/repos/acme/app/pulls?state=open",
+      "grant": "github-api-read"
+    },
+    {
+      "host": "registry.npmjs.org",
+      "method": "GET",
+      "path": "/@scope/name/-/name-1.0.0.tgz",
+      "grant": "package-registries"
+    },
+    {
+      "host": "registry.npmjs.org",
+      "method": "GET",
+      "path": "/@scope%2Fname",
+      "grant": "package-registries"
+    },
+    {
+      "host": "registry.npmjs.org",
+      "method": "GET",
+      "path": "/@scope%2fname",
+      "grant": "package-registries"
+    },
+    {
+      "host": "ci.example.com",
+      "method": "POST",
+      "path": "/v1/model/v1/messages",
+      "grant": "model-gateway"
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1?format=text",
+      "grant": "control-plane-read"
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%2Fstep%2Fstdout-0-1.ndjson",
+      "grant": null
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%2fstep%2fstdout-0-1.ndjson",
+      "grant": null
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%5Cstep%5Cstdout-0-1.ndjson",
+      "grant": null
+    },
+    {
+      "host": "ci.example.com",
+      "method": "GET",
+      "path": "/v1/logs/execution-1/1%252Fstep%252Fstdout-0-1.ndjson",
+      "grant": null
+    }
+  ],
   "common": [
     {
       "method": "GET",

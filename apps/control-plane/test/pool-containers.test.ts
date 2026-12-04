@@ -2,7 +2,9 @@
 // handler registry by the running class's name, so a launch's `setOutboundHandler("egress", …)` fails for a subclass
 // that registered none (MAMEKO-ISO-025).
 import { PoolContainer } from "@fractalboxdev/mameko-host-cloudflare/containers";
+import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
 import { scriptDeployGrants } from "../src/cf-api-grants.ts";
+import { poolGrants } from "../src/pools.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentPool,
@@ -39,6 +41,37 @@ describe("Container pool classes", () => {
       expect(typeof handlers?.["egress"], cls.name).toBe("function");
       expect(typeof libraryRead(cls, "outbound"), cls.name).toBe("function");
     }
+  });
+
+  it("MAMEKO-ISO-109 admits a Container job's scoped-package metadata through its registry grant with the encoded path intact", async () => {
+    const grants = launchGrants(
+      {
+        grants: poolGrants({}),
+        runGrants: { "scoped-package-job": { setup: ["package-registries"], agent: [] } },
+      },
+      "scoped-package-job",
+    ).setup;
+    expect(grants).toContainEqual(
+      expect.objectContaining({ name: "package-registries", pathPrefix: "/" }),
+    );
+    const send = vi.fn(async (_request: Request) => new Response('{"name":"@scope/name"}'));
+    vi.stubGlobal("fetch", send);
+    const url = "https://registry.npmjs.org/@scope%2Fname";
+    for (const cls of [LeanPool, AgentPool, BrowserPool, ReleasePool]) {
+      const handlers = libraryRead(
+        cls,
+        "outboundHandlers",
+      ) as typeof PoolContainer.outboundHandlers;
+      const response = await handlers.egress(new Request(url), {}, {
+        containerId: "fixture-container",
+        className: cls.name,
+        params: { grants, objectStoreHost: null },
+      });
+      expect(response.status, cls.name).toBe(200);
+      expect(await response.json()).toEqual({ name: "@scope/name" });
+    }
+    expect(send).toHaveBeenCalledTimes(4);
+    for (const [request] of send.mock.calls) expect(request.url).toBe(url);
   });
 
   it("[FD-GATE-148] each pool preserves script uploads and hostname refusal through constructor registration", async () => {

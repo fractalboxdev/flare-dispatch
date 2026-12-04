@@ -24,6 +24,12 @@ import { poolGrants, poolSettings } from "../src/pools.ts";
 
 const ACCOUNT = "0".repeat(32);
 const BASE = `/client/v4/accounts/${ACCOUNT}`;
+type RequestShape = { method: string; path: string; credential: "deploy" | "session" };
+const shapes = JSON.parse(
+  readFileSync(join(import.meta.dirname, "fixtures/wrangler-deploy-paths.json"), "utf8"),
+) as Record<"common" | "hostnameReads" | "routes" | "customDomains", RequestShape[]> & {
+  egress: { host: string; method: string; path: string; grant: string | null }[];
+};
 const lease = {
   run: "worker-deploy",
   execution_id: "deploy-1",
@@ -63,20 +69,14 @@ const fixture = async (repo = "acme/app", grants: readonly string[] = ["cf-api"]
 describe("repository deploy authority", () => {
   it("checks GitHub, registry, model and presigned R2 path shapes under the pinned egress decision", async () => {
     const grants = poolGrants({ PUBLIC_ORIGIN: "https://ci.example.com" });
-    for (const [host, method, path] of [
-      ["github.com", "GET", "/acme/app.git/info/refs?service=git-upload-pack"],
-      ["api.github.com", "GET", "/repos/acme/app/pulls?state=open"],
-      ["registry.npmjs.org", "GET", "/@scope/package/-/package-1.0.0.tgz"],
-      ["registry.npmjs.org", "GET", "/@scope%2Fpackage"],
-      ["ci.example.com", "POST", "/v1/model/v1/messages"],
-    ]) {
+    for (const { host, method, path, grant } of shapes.egress) {
       expect(
         decide(
           {
             scheme: "https",
-            host: host!,
-            method: method!,
-            path: new URL(path!, "https://example.com").pathname,
+            host,
+            method,
+            path: new URL(path, "https://example.com").pathname,
             bodyBytes: 0,
             headers: [],
           },
@@ -84,7 +84,7 @@ describe("repository deploy authority", () => {
           "enforce",
         ),
         path,
-      ).toMatchObject({ _tag: path!.includes("%2F") ? "Deny" : "Admit" });
+      ).toMatchObject(grant === null ? { _tag: "Deny" } : { _tag: "Admit", grant });
     }
     const signer = r2Presigner(
       {
@@ -192,10 +192,6 @@ describe("repository deploy authority", () => {
     ).toEqual(empty);
   });
 
-  type RequestShape = { method: string; path: string; credential: "deploy" | "session" };
-  const shapes = JSON.parse(
-    readFileSync(join(import.meta.dirname, "fixtures/wrangler-deploy-paths.json"), "utf8"),
-  ) as Record<"common" | "hostnameReads" | "routes" | "customDomains", RequestShape[]>;
   const requestPath = (path: string) =>
     path
       .replaceAll("<account>", ACCOUNT)
