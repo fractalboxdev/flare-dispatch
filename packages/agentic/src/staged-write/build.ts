@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { Effect, Schema } from "effect";
+import type { ProcessRun } from "../recipes/executor-layers.ts";
 import {
   STAGED_WRITE_MANIFEST,
   stagedBlobName,
@@ -43,6 +44,7 @@ export const sha256Hex = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
 export interface StageInput {
+  readonly process?: ProcessRun;
   readonly checkout: string;
   readonly baseCommit: string;
   /** Where the blobs and the manifest are written; excluded from the staged write when inside the checkout. */
@@ -66,6 +68,18 @@ export interface StagedWrite {
 export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, StagingFailed> =>
   Effect.gen(function* () {
     const checkout = resolve(input.checkout);
+    const runGit = (args: readonly string[]) =>
+      input.process === undefined
+        ? git(checkout, args)
+        : input
+            .process("git", [...GIT_GUARD, ...args], { cwd: checkout, timeoutMs: 60_000, env: {} })
+            .pipe(
+              Effect.flatMap((r) =>
+                r.started && r.exitCode === 0
+                  ? Effect.succeed(r.stdout)
+                  : Effect.fail(new StagingFailed({ step: `git ${args[0]}`, detail: r.stderr })),
+              ),
+            );
     const staging = relative(checkout, resolve(input.stagingDir));
     const insideStaging = (path: string) =>
       !staging.startsWith("..") &&
@@ -73,11 +87,9 @@ export const buildStagedWrite = (input: StageInput): Effect.Effect<StagedWrite, 
       (path === staging || path.startsWith(`${staging.split(sep).join("/")}/`));
 
     const changed = nulList(
-      yield* git(checkout, ["diff", "--name-only", "-z", "--no-renames", input.baseCommit, "--"]),
+      yield* runGit(["diff", "--name-only", "-z", "--no-renames", input.baseCommit, "--"]),
     );
-    const untracked = nulList(
-      yield* git(checkout, ["ls-files", "--others", "--exclude-standard", "-z"]),
-    );
+    const untracked = nulList(yield* runGit(["ls-files", "--others", "--exclude-standard", "-z"]));
     const paths = [...new Set([...changed, ...untracked])].filter((p) => !insideStaging(p)).sort();
 
     yield* Effect.tryPromise({

@@ -52,7 +52,10 @@ const OUTPUT_CAP = 8 * 1024 * 1024;
 const GROUP_KILL_GRACE_MS = 5000;
 
 /** What a finished process answers. `started` is false when the executable could not start. */
-export type ProcessResult = CommandResult & { readonly started: boolean };
+export type ProcessResult = CommandResult & {
+  readonly started: boolean;
+  readonly failure?: "timeout" | "sandbox-lost" | "output-limit";
+};
 
 /**
  * Starts a process and answers its result. A spawn that throws, such as an argument list past the system's limit
@@ -174,13 +177,17 @@ const commandResult = ({ exitCode, stdout, stderr }: CommandResult): CommandResu
 });
 
 const shellRun =
-  (checkout: string, env?: NodeJS.ProcessEnv): Shell["Service"]["run"] =>
+  (
+    checkout: string,
+    env?: NodeJS.ProcessEnv,
+    process: ProcessRun = runProcess,
+  ): Shell["Service"]["run"] =>
   (command, options) =>
     Effect.map(
-      runProcess("sh", ["-c", command], {
+      process("sh", ["-c", command], {
         cwd: options?.cwd ?? checkout,
         timeoutMs: options?.timeoutMs ?? 600_000,
-        ...(env === undefined ? {} : { env }),
+        env: env ?? globalThis.process.env,
       }),
       commandResult,
     );
@@ -230,7 +237,13 @@ const PROBLEM_SUMMARY = /^\d+ problems?$/;
 export type ProcessRun = (
   command: string,
   args: readonly string[],
-  options: { readonly cwd: string; readonly timeoutMs: number; readonly env: NodeJS.ProcessEnv },
+  options: {
+    readonly cwd: string;
+    readonly timeoutMs: number;
+    readonly env: NodeJS.ProcessEnv;
+    readonly stdin?: string;
+    readonly group?: boolean;
+  },
 ) => Effect.Effect<ProcessResult>;
 
 /**
@@ -361,16 +374,17 @@ export const editLoopLayer = (
   command: readonly [string, ...string[]],
   timeoutMs = 1_800_000,
   env?: NodeJS.ProcessEnv,
+  process: ProcessRun = runProcess,
 ) =>
   Layer.succeed(EditLoop, {
     run: (prompt) =>
       Effect.map(
-        runProcess(command[0], command.slice(1), {
+        process(command[0], command.slice(1), {
           cwd: checkout,
           timeoutMs,
           stdin: prompt,
           group: true,
-          ...(env === undefined ? {} : { env }),
+          env: env ?? globalThis.process.env,
         }),
         (r): EditLoopResult => ({ started: r.started, exitCode: r.exitCode }),
       ),
@@ -386,6 +400,7 @@ export const stagedWritesLayer = (
   baseCommit: string,
   stagingDir: string,
   artifacts: ArtifactSink,
+  process?: ProcessRun,
 ): Layer.Layer<StagedWrites> =>
   Layer.succeed(StagedWrites, {
     stage: (input) =>
@@ -395,6 +410,7 @@ export const stagedWritesLayer = (
           baseCommit,
           stagingDir,
           ...input,
+          ...(process === undefined ? {} : { process }),
         });
         yield* uploadStagedWrite(stagingDir, manifest, artifacts);
         return manifest;
@@ -443,6 +459,8 @@ export const runnerIntentsLayer: Layer.Layer<RecipeIntents, never, Intents> = La
 
 /** What the cloud executor knows of one execution's job sandbox. */
 export interface CloudAgenticConfig {
+  /** The executor's supervised job launcher; local mode uses this host's processes. */
+  readonly process?: ProcessRun;
   /** The execution the job sandbox serves, as the lease names it. */
   readonly executionId: string;
   /** The checkout the workspace holds, at `baseCommit`. */
@@ -509,6 +527,7 @@ export const cloudAgenticLayers = (
   config: CloudAgenticConfig,
 ): Layer.Layer<CloudAgenticServices, never, Intents> => {
   const env = sandboxEnv(config.env, { FD_MODEL_GATEWAY_URL: config.modelGatewayUrl });
+  const process = config.process ?? runProcess;
   return Layer.mergeAll(
     modelGatewayClientLayer({
       url: config.modelGatewayUrl,
@@ -516,12 +535,18 @@ export const cloudAgenticLayers = (
       forbidden: config.credentials,
     }),
     Layer.succeed(Shell, {
-      run: shellRun(config.checkout, env),
-      lint: reviewLint(config.reviewLint, config.checkout, config.env, runProcess),
+      run: shellRun(config.checkout, env, process),
+      lint: reviewLint(config.reviewLint, config.checkout, config.env, process),
     }),
     checkoutLayer(config.checkout),
-    editLoopLayer(config.checkout, config.editLoop, config.editLoopTimeoutMs, env),
-    stagedWritesLayer(config.checkout, config.baseCommit, config.stagingDir, config.artifacts),
+    editLoopLayer(config.checkout, config.editLoop, config.editLoopTimeoutMs, env, process),
+    stagedWritesLayer(
+      config.checkout,
+      config.baseCommit,
+      config.stagingDir,
+      config.artifacts,
+      process,
+    ),
     artifactsLayer(config.artifacts),
     runnerIntentsLayer,
     executionsApiReadLayer({ baseUrl: config.controlPlaneUrl, fetch: config.fetch }),
@@ -549,6 +574,7 @@ export const cloudAgenticLayers = (
         : { editLoopTimeoutMs: config.editLoopTimeoutMs }),
       env: config.env,
       artifacts: config.artifacts,
+      process,
     }),
   );
 };

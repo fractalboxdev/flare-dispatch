@@ -5,7 +5,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -40,6 +39,7 @@ import {
 import type { LeaseLayerContext } from "./runs.ts";
 import { nodeScanImage } from "./scan-image.ts";
 import { ScanSettings, type ScanServices } from "./security-gate.ts";
+import { jobProcess, jobRoot } from "./job-process.ts";
 
 /** The lease's `cloudLease` decoded with `schema`, or `CloudLeaseMissing` naming why it does not decode. */
 const cloudLeaseOf = <S extends Schema.Decoder<unknown>>(schema: S, input: unknown) =>
@@ -112,10 +112,10 @@ const unreachableSuppressionLedger: Layer.Layer<SuppressionLedger> = Layer.succe
   },
 );
 
-/** The scratch directory of one execution, outside the checkout, removed when the execution's Layers close. */
-const scratchDir = (prefix: string) =>
+/** One execution's workspace scratch directory, removed when its Layers close. */
+const scratchDir = (root: string, prefix: string) =>
   Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), prefix))),
+    Effect.promise(() => mkdtemp(join(root, prefix))),
     (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
   );
 
@@ -150,8 +150,8 @@ export const SETUP_ISSUE_READER = "issue-pr";
 export const ISSUE_FILE = "issue.json";
 
 /**
- * `issue-pr`'s issue read before the setup phase ends: the issue, fetched under the setup grants to a file outside the
- * checkout, and the `IssueRead` over that file its agent phase uses, so the edit loop beside an untrusted author's text
+ * `issue-pr`'s setup-phase issue read: the issue file lives in workspace metadata, outside the tracked files,
+ * and the agent phase uses `IssueRead` over that file, so the edit loop beside an untrusted author's text
  * reaches no GitHub host (FD-AGT-131). Any other run reads nothing here.
  */
 const setupIssueRead = (
@@ -200,6 +200,8 @@ export const containerAgenticLayers = (
       const config = yield* cloudLeaseOf(AgentLease, lease.input);
       yield* (yield* Workspace).checkout();
       const exec = yield* Exec;
+      const root = yield* jobRoot(exec);
+      const process = jobProcess(exec, root);
       const checkout = yield* workspaceCheckout(exec);
       const issuesRead = yield* setupIssuesRead(
         lease.run,
@@ -207,12 +209,13 @@ export const containerAgenticLayers = (
         checkout.root,
         options.fetch,
       );
-      const scratch = yield* scratchDir("fd-scratch-");
+      const scratch = yield* scratchDir(join(root, ".git"), "fd-scratch-");
       const issueRead = yield* setupIssueRead(lease.run, lease.input, scratch, options.fetch);
       yield* exec.endSetup();
       const artifact = yield* Artifact;
-      const stagingDir = yield* scratchDir("fd-staging-");
+      const stagingDir = yield* scratchDir(join(root, ".git"), "fd-staging-");
       return cloudAgenticLayers({
+        process,
         executionId: lease.executionId,
         checkout: checkout.root,
         baseCommit: checkout.head,
@@ -322,7 +325,10 @@ export const containerScanLayers = (
     Effect.gen(function* () {
       const lease = yield* ExecutionLease;
       const config = yield* cloudLeaseOf(ScanLease, lease.input);
-      const advisoryDir = yield* scratchDir("fd-advisories-");
+      const exec = yield* Exec;
+      const root = yield* jobRoot(exec);
+      const process = jobProcess(exec, root);
+      const advisoryDir = yield* scratchDir(root, ".fd-advisories-");
       return Layer.mergeAll(
         containerGateExec,
         Layer.succeed(ScanSettings, {
@@ -332,7 +338,7 @@ export const containerScanLayers = (
         }),
         presignedScanBundleStore(config, fetch),
         presignedAdvisorySnapshots(config, advisoryDir, fetch),
-        nodeScanImage(),
+        nodeScanImage({ process, cwd: root }),
       );
     }),
   );

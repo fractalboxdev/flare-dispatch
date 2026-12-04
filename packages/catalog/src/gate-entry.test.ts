@@ -25,7 +25,7 @@ const runEntry = async (uid: number, args: readonly string[], env: Record<string
   const stub = (name: string, body: string) => {
     writeFileSync(
       join(dir, name),
-      ["#!/bin/sh", `printf '%s\\n' "$@" > '${dir}/${name}.argv'`, body, ""].join("\n"),
+      ["#!/bin/sh", `printf '%s\\n' "$@" >> '${dir}/${name}.argv'`, body, ""].join("\n"),
     );
     chmodSync(join(dir, name), 0o755);
   };
@@ -66,22 +66,6 @@ const runEntry = async (uid: number, args: readonly string[], env: Record<string
   };
 };
 
-/**
- * Whether this process already holds what the entry's drop gives: `no_new_privs` and every capability set empty. The
- * entry's shell inherits it, so the FD-EXEC-107 case refuses on a developer machine or a CI runner and starts the
- * executor inside the gate image, where a job's commands run after the drop.
- */
-const dropped = (): boolean => {
-  if (!existsSync("/proc/self/status")) return false;
-  const status = readFileSync("/proc/self/status", "utf8");
-  return (
-    /^NoNewPrivs:\s*1$/m.test(status) &&
-    ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((set) =>
-      new RegExp(`^${set}:\\s*0{16}$`, "m").test(status),
-    )
-  );
-};
-
 const DROP = [
   "--reuid=node",
   "--regid=node",
@@ -105,10 +89,22 @@ describe("gate image entry", () => {
       "-g",
       "node",
       "-m",
-      "0711",
+      "0700",
       "/tmp/fd-executor",
+      "-d",
+      "-o",
+      "node",
+      "-g",
+      "node",
+      "-m",
+      "0711",
+      "/workspaces",
     ]);
-    expect(run.setpriv).toEqual([...DROP, ENTRY]);
+    const caps = "-all,+chown,+dac_override,+fowner,+kill,+setgid,+setuid,+setpcap";
+    expect(run.setpriv).toEqual([
+      ...DROP.map((arg) => (arg.endsWith("=-all") ? arg.replace("=-all", `=${caps}`) : arg)),
+      ENTRY,
+    ]);
     expect(run.executor).toBeUndefined();
   });
 
@@ -123,24 +119,14 @@ describe("gate image entry", () => {
     const run = await runEntry(1000, [], { MAMEKO_EXECUTOR_ID: "pool-1" });
     expect(run.setpriv).toBeUndefined();
     expect(run.install).toBeUndefined();
-    if (!dropped()) {
+    {
       expect(run.status).toBe(1);
       expect(run.stderr).toContain("fd-runner: start as root");
       expect(run.executor).toBeUndefined();
-      return;
     }
-    expect(run.status).toBe(0);
-    const at = run.executor?.indexOf("--work-dir") ?? -1;
-    expect(run.executor?.slice(0, 4)).toEqual([
-      "--listen",
-      "0.0.0.0:8080",
-      "--executor-id",
-      "pool-1",
-    ]);
-    expect(run.executor?.[at + 1]).toBe("/tmp/fd-executor");
   });
 
-  it("[FD-EXEC-105] the gate image build and its smoke commands check the entry's privilege drop as root, with the job user in the image", () => {
+  it("[FD-EXEC-105] [FD-EXEC-109] [FD-EXEC-110] [FD-EXEC-111] the gate image build and its smoke commands check real job isolation", () => {
     const manifest = JSON.parse(
       readFileSync(join(ROOT, ".github/flare-dispatch.json"), "utf8"),
     ) as {
@@ -164,17 +150,11 @@ describe("gate image entry", () => {
     expect(dockerfile).toMatch(/useradd --uid 1001 --gid fd-job [^\n]*fd-job\n/);
     // The image declares no `USER`, so the smoke command and the Container runtime start as root.
     expect(dockerfile).not.toMatch(/^USER /m);
-    const smoke = readFileSync(join(ROOT, "infra/v2/privilege-smoke.sh"), "utf8");
-    expect(smoke).toContain('MAMEKO_EXECUTOR_ID=privilege-smoke "$entry"');
-    expect(smoke).toContain("entry=/usr/local/bin/fd-runner");
-    // Each mode's mask: the seven job-user capabilities where the executor runs with `--job-user`, none otherwise.
-    expect(smoke).toContain("grep -qx -- --job-user");
-    expect(smoke).toContain("held=00000000000001eb");
-    expect(smoke).toContain("held=0000000000000000");
-    // The entry passes no `--job-user` today, so it grants the mask of that mode.
+    const smoke = readFileSync(join(ROOT, "infra/v2/privilege-smoke.mjs"), "utf8");
+    expect(smoke).toContain('MAMEKO_EXECUTOR_ID: "privilege-smoke"');
+    expect(smoke).toContain('type: "exec.lease"');
+    expect(smoke).toContain('"00000000000001eb"');
     const entry = readFileSync(ENTRY, "utf8");
-    expect(entry).not.toContain("--job-user");
-    expect(entry).toMatch(/^caps=-all$/m);
-    expect(entry).toMatch(/^held=0{16}$/m);
+    expect(entry).toContain("--job-uid 1001 --job-gid 1001 --job-work-dir /workspaces");
   });
 });

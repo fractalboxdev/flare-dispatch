@@ -118,7 +118,12 @@ const device = (
         events.push(`exec:${argv.join(" ")}`);
         const ran = spawnSync(argv[0]!, argv.slice(1), {
           cwd: join(workspace, String(m["cwd"] ?? "")),
-          env: { PATH: process.env["PATH"], GIT_CONFIG_GLOBAL: "/dev/null" },
+          env: {
+            PATH: process.env["PATH"],
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            ...(m["env"] as Record<string, string>),
+          },
+          input: typeof m["stdin"] === "string" ? Buffer.from(m["stdin"], "base64") : undefined,
         });
         return {
           type: "job.exec.ok",
@@ -532,7 +537,7 @@ describe("issue-pr on a Container", () => {
     expect(d.artifacts.has(STAGED_WRITE_MANIFEST)).toBe(false);
     expect([...d.artifacts.keys()].filter((n) => n.startsWith("staged-write."))).toEqual([]);
     expect(new TextDecoder().decode(d.artifacts.get("issue-pr.change.diff"))).toContain("+fixed");
-    expect(d.events.filter((e) => e.startsWith("exec:")).join("\n")).not.toMatch(/pnpm|npm/);
+    expect(d.events.filter((e) => /^exec:(pnpm|npm|sh) /.test(e))).toEqual([]);
   });
 
   it("[FD-AGT-098] [FD-AGT-132] skips an untrusted author's issue unless the lease allows it, and never starts the edit loop", async () => {
@@ -612,7 +617,7 @@ describe("the scan runs' per-lease Layers", () => {
       });
       expect(events).toEqual([url]);
       // Each lease's run program runs after the device executor serves its grants, and no scanner command runs.
-      expect(d.events).toEqual(
+      expect(d.events.filter((e) => e !== "exec:pwd")).toEqual(
         Array.from({ length: 4 }, () => ["prepare", "grants", "stop"]).flat(),
       );
     },
@@ -643,7 +648,7 @@ describe("the scan runs' per-lease Layers", () => {
         Effect.provide(scanLayers(lease, held)),
       ),
     );
-    expect(held.events).toEqual(["egress:agent"]);
+    expect(held.events.filter((e) => e !== "exec:pwd")).toEqual(["egress:agent"]);
     const refused = device(tempDir("fd-scan-ws-"), () => ({
       type: "socket.error",
       message: "stale",

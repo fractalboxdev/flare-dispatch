@@ -18,7 +18,7 @@ import {
   type Manifest,
   type StoredBlob,
 } from "../staged-write/manifest.ts";
-import { sandboxEnv, runProcess } from "./executor-layers.ts";
+import { sandboxEnv, runProcess, type ProcessRun } from "./executor-layers.ts";
 import { AGENTIC_CATALOG } from "./catalog.ts";
 import {
   CHECK_TIMEOUT_MS,
@@ -201,6 +201,7 @@ const GIT_TIMEOUT_MS = 120_000;
 export const UNTRUSTED_CHANGE_ARTIFACT = "issue-pr.change.diff";
 
 export interface CloudIssueWorkspaceConfig {
+  readonly process?: ProcessRun;
   /** The checkout the device executor placed in the job sandbox, at `baseCommit`. */
   readonly checkout: string;
   readonly baseCommit: string;
@@ -269,8 +270,9 @@ export const cloudIssueWorkspacesLayer = (
   config: CloudIssueWorkspaceConfig,
 ): Layer.Layer<IssueWorkspaces> => {
   const env = sandboxEnv(config.env, { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" });
+  const process = config.process ?? runProcess;
   const git = (args: readonly string[]) =>
-    runProcess("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
+    process("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
       cwd: config.checkout,
       timeoutMs: GIT_TIMEOUT_MS,
       env,
@@ -309,7 +311,7 @@ export const cloudIssueWorkspacesLayer = (
           checkRunner: input.checks ? runner : "fd-check",
           edit: (prompt, options) =>
             Effect.map(
-              runProcess(
+              process(
                 config.editLoop[0],
                 [...config.editLoop.slice(1), ...(options.shell ? [] : [NO_SHELL_FLAG])],
                 {
@@ -335,7 +337,7 @@ export const cloudIssueWorkspacesLayer = (
                   new WorkspaceFailed({ detail: "no check runs for an untrusted author's issue" }),
                 )
               : Effect.flatMap(
-                  runProcess("sh", ["-c", command], {
+                  process("sh", ["-c", command], {
                     cwd: config.checkout,
                     timeoutMs: Math.min(timeoutMs, CHECK_TIMEOUT_MS),
                     env,
@@ -363,6 +365,7 @@ export const cloudIssueWorkspacesLayer = (
           stage: (stageInput) =>
             Effect.gen(function* () {
               const { manifest } = yield* buildStagedWrite({
+                process,
                 checkout: config.checkout,
                 baseCommit: config.baseCommit,
                 stagingDir: config.stagingDir,
