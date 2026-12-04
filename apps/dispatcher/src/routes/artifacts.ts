@@ -40,6 +40,7 @@
 
 import type { Env } from "../env";
 import { artifactKey, jsonError, streamObject } from "../r2-object";
+import { sealed } from "../sealed";
 
 /** Artifacts are immutable per execution+name — safe to cache hard. */
 const ARTIFACT_CACHE = "private, max-age=31536000, immutable";
@@ -80,30 +81,13 @@ const directoryIndex = async (
   });
 };
 
-/**
- * Handle `GET /v1/artifacts/:execution/:name[/...path]`.
- *
- * - Bare `:name` — stream the artifact object itself (a step log, or a
- *   container-tar bundle's `.tar.gz`): the stable download URL.
- * - `:name/<path>` — stream one file the upload-time browse expansion stored
- *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
- *   served as a working static site.
- * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
- *   `index.html` when it has one, else a generated directory listing.
- *
- * @param env        binding env (`RUNS_STORAGE`).
- * @param execution  the execution ULID path segment.
- * @param name       the artifact name path segment.
- * @param subPath    path inside the expanded bundle; `""` with
- *                   `wantsIndex: true` for the trailing-slash entrypoint.
- * @returns `200` streaming the body, or `404` if no such object.
- */
-export const handleArtifact = async (
+/** Resolve the artifact response before `sealed` applies the origin headers. */
+const resolveArtifact = async (
   env: Env,
   execution: string,
   name: string,
-  subPath = "",
-  wantsIndex = false,
+  subPath: string,
+  wantsIndex: boolean,
 ): Promise<Response> => {
   if (wantsIndex && subPath === "") {
     const index = await streamObject(
@@ -128,3 +112,30 @@ export const handleArtifact = async (
   });
   return response ?? jsonError("artifact_not_found", `no artifact at "${key}"`, 404);
 };
+
+/**
+ * Handle `GET /v1/artifacts/:execution/:name[/...path]`.
+ *
+ * - Bare `:name` — stream the artifact object itself (a step log, or a
+ *   container-tar bundle's `.tar.gz`): the stable download URL.
+ * - `:name/<path>` — stream one file the upload-time browse expansion stored
+ *   under the bundle (`tar-extract.ts` in runtime-cf), so an HTML report is
+ *   browsable as a static site; its scripts run in an opaque origin.
+ * - `:name/` (trailing slash) — the browse entrypoint: the bundle's own
+ *   `index.html` when it has one, else a generated directory listing.
+ *
+ * @param env        binding env (`RUNS_STORAGE`).
+ * @param execution  the execution ULID path segment.
+ * @param name       the artifact name path segment.
+ * @param subPath    path inside the expanded bundle; `""` with
+ *                   `wantsIndex: true` for the trailing-slash entrypoint.
+ * @returns `200` streaming the body, or `404` if no such object — every
+ *          response sealed (sealed.ts).
+ */
+export const handleArtifact = async (
+  env: Env,
+  execution: string,
+  name: string,
+  subPath = "",
+  wantsIndex = false,
+): Promise<Response> => sealed(await resolveArtifact(env, execution, name, subPath, wantsIndex));

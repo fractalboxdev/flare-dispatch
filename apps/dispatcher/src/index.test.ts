@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vitest";
 import { checkRunNameFor } from "./check-name";
 import { handleRequest } from "./router";
-import { fingerprint, sign } from "./hmac";
+import { sign } from "./hmac";
 import { makeFakeEnv, makeFakeKv, makeFakeR2, makeFakeWorkflow } from "./test-helpers";
 
 const HMAC_SECRET = "acceptance-test-secret-please-rotate";
@@ -174,11 +174,9 @@ describe("POST /v1/dispatch/:run — HMAC", () => {
     expect(res.status).toBe(401);
   });
 
-  it("401 body carries `dispatcher_secret_fingerprint` for drift diagnosis (issue #24)", async () => {
-    // Locks the diagnostic contract: a 401 always surfaces the dispatcher's
-    // own sha256(HMAC_SECRET)[:8] so the caller-side GHA Action can print a
-    // matching/non-matching pair. Without this, drift between
-    // FLAREDISPATCH_HMAC and HMAC_SECRET is silent and burns operator hours.
+  it("401 body carries nothing derived from the HMAC secret", async () => {
+    // An unauthenticated caller must not get an offline check against a
+    // guessed secret: the body is the error and a fixed message, nothing else.
     const { env } = fixture();
     const bodyText = JSON.stringify(validBody);
     const req = await dispatchRequest("offload-test", bodyText, {
@@ -186,14 +184,14 @@ describe("POST /v1/dispatch/:run — HMAC", () => {
     });
     const res = await handleRequest(req, env);
     expect(res.status).toBe(401);
-    const payload = (await res.json()) as {
-      error: string;
-      message: string;
-      dispatcher_secret_fingerprint: string;
-    };
-    expect(payload.error).toBe("unauthorized");
-    expect(payload.dispatcher_secret_fingerprint).toBe(await fingerprint(HMAC_SECRET));
-    expect(payload.dispatcher_secret_fingerprint).toMatch(/^[0-9a-f]{8}$/);
+    const raw = await res.text();
+    expect(JSON.parse(raw)).toEqual({
+      error: "unauthorized",
+      message: "HMAC signature missing or invalid",
+    });
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(HMAC_SECRET));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    expect(raw).not.toContain(hex.slice(0, 8));
   });
 });
 
@@ -551,6 +549,45 @@ describe("GET /v1/artifacts/:execution/:name/... — browse expansion", () => {
     const res = await handleRequest(new Request(`${base}/data/nope.png`), env);
     expect(res.status).toBe(404);
     expect(await errorOf(res)).toBe("artifact_not_found");
+  });
+
+  // An artifact is content the repository under test produced. Served from the
+  // dispatcher origin, it must render without that origin's authority: no
+  // script, no same-origin access to the Access cookie or the API.
+  it("seals every artifact response: CSP sandbox, nosniff, private cache", async () => {
+    const { env, storage } = seeded();
+    storage.put(`artifacts/${execution}/screenshots/shot.png`, "PNG", "image/png");
+    const urls = [
+      base, // bare tarball
+      `${base}/`, // bundle's own index.html
+      `${base}/data/shot.png`, // nested file
+      `https://dispatcher.example/v1/artifacts/${execution}/screenshots/`, // listing
+      `${base}/data/nope.png`, // 404
+    ];
+    for (const url of urls) {
+      const res = await handleRequest(new Request(url), env);
+      expect(res.headers.get("content-security-policy"), url).toBe("sandbox allow-scripts");
+      expect(res.headers.get("x-content-type-options"), url).toBe("nosniff");
+      expect(res.headers.get("cache-control"), url).toMatch(/^private,/);
+    }
+  });
+
+  it("serves an HTML artifact as text/html under the sandbox, never as a same-origin page", async () => {
+    const { env, storage } = fixture();
+    storage.put(
+      `artifacts/${execution}/playwright-report/index.html`,
+      "<script>fetch('/v1/dashboard.json')</script>",
+      "text/html; charset=utf-8",
+    );
+    const res = await handleRequest(
+      new Request(`https://dispatcher.example/v1/artifacts/${execution}/playwright-report/`),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toBe("sandbox allow-scripts");
+    expect(csp).not.toContain("allow-same-origin");
   });
 });
 

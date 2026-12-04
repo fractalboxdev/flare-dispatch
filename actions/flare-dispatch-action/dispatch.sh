@@ -290,13 +290,12 @@ assemble_body() {
 # openssl reads the body from the FILE (never a here-string, which would append
 # a newline and change the signature). stdin form (not a filename arg) so
 # openssl emits no `HMAC-SHA256(file)=` prefix; `$NF` also tolerates the
-# `(stdin)=` prefix older openssl prints. Sets $SIGNATURE and $LOCAL_FP.
+# `(stdin)=` prefix older openssl prints. Sets $SIGNATURE.
 
 sign_body() {
   local file="$1" sig_hex
   sig_hex="$(openssl dgst -sha256 -hmac "$INPUT_HMAC_SECRET" <"$file" | awk '{ print $NF }')"
   SIGNATURE="sha256=${sig_hex}"
-  LOCAL_FP="$(printf '%s' "$INPUT_HMAC_SECRET" | openssl dgst -sha256 | awk '{ print $NF }' | cut -c1-8)"
 }
 
 # --- idempotency key + URL ---------------------------------------------------
@@ -342,7 +341,7 @@ compute_targets() {
 # Sets $resp; breaks on 202, exits non-zero on a permanent / exhausted failure.
 
 post_with_retry() {
-  local base_backoff_ms max_attempts attempt curl_rc delay dispatcher_fp
+  local base_backoff_ms max_attempts attempt curl_rc delay
   base_backoff_ms="${FLARE_RETRY_BACKOFF_MS:-5000}"
   max_attempts=3
   attempt=0
@@ -369,11 +368,9 @@ post_with_retry() {
       202) break ;;
       401)
         err "FlareDispatch dispatch failed (HTTP 401): ${resp}"
-        dispatcher_fp="$(jq -r '.dispatcher_secret_fingerprint // "<not provided>"' <<<"$resp" 2>/dev/null || echo '<not provided>')"
-        err "HMAC drift between flare-dispatch-action and the Dispatcher Worker."
-        note "  local secret fingerprint      = ${LOCAL_FP}"
-        note "  dispatcher secret fingerprint = ${dispatcher_fp}"
-        note "  If they differ, re-sync HMAC_SECRET on the mismatching side (a trailing newline is the usual culprit)."
+        err "HMAC drift: the hmac-secret input and the Dispatcher's HMAC_SECRET differ."
+        note "  Set both from the same value (gh secret set, wrangler secret put HMAC_SECRET)."
+        note "  A trailing newline pasted into one side and not the other is the usual cause."
         exit 1
         ;;
       400 | 404)

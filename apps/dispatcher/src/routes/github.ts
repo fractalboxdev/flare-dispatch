@@ -26,11 +26,17 @@
 //     `request.url`) — so the same code works on `*.workers.dev`, a custom
 //     domain, and `wrangler dev`.
 //
+//     The form's `state` is signed per flow under a key derived from
+//     `HMAC_SECRET` and bound to the browser by a `__Host-` cookie
+//     (install-state.ts). Nothing is stored.
+//
 //   GET /v1/github/installed?code=<code>&state=<state>
-//     GitHub's `redirect_url` callback. Exchanges `code` for the App's
+//     GitHub's `redirect_url` callback. Checks `state` — it must match the
+//     browser's cookie, carry a valid signature and be at most 600 s old —
+//     and only then exchanges `code` for the App's
 //     credentials via `POST https://api.github.com/app-manifests/<code>/
 //     conversions` (no auth — the code IS the credential, valid for one minute
-//     after creation) and renders a one-shot "Success" page with the
+//     after creation). Renders a one-shot, `no-store` "Success" page with the
 //     `wrangler secret put` commands the operator must run NOW.
 //
 // --- Out of scope (deferred follow-up PRs) -----------------------------------
@@ -39,10 +45,6 @@
 //     map. The manifest declares the hook URL but no receiver is wired yet.
 //   * Installation-token caching — `@fractalboxdev/flare-dispatch-github-app` already exists
 //     but isn't called from the Worker on this PR.
-//   * CSRF state-token *binding*. The form carries a `state` so the GitHub
-//     redirect echoes it back, but we don't persist it to KV yet — single-PR
-//     scope. A follow-up PR will bind state to `IDEMPOTENCY_KV` and reject
-//     callbacks whose state we never minted.
 //
 // --- XSS posture -------------------------------------------------------------
 //
@@ -55,6 +57,15 @@
 // preserved by the surrounding `<pre>`.
 
 import { Effect, Either, Match, Schema } from "effect";
+import type { Env } from "../env";
+import {
+  acceptInstallState,
+  clearedInstallStateCookie,
+  type InstallStateRefusal,
+  installStateCookie,
+  issueInstallState,
+  readInstallStateCookie,
+} from "../install-state";
 
 /**
  * The manifest template ships in `infra/github-app-manifest.json` with three
@@ -153,6 +164,20 @@ const htmlResponse = (body: string, status = 200): Response =>
   new Response(body, {
     status,
     headers: { "content-type": "text/html; charset=utf-8" },
+  });
+
+/**
+ * A `no-store` HTML response that also sets one cookie — the manifest flow's
+ * pages, which carry a state or an App's credentials.
+ */
+const flowResponse = (body: string, status: number, cookie: string): Response =>
+  new Response(body, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": cookie,
+    },
   });
 
 /** A `application/json` error response — used for trivial 4xx paths. */
@@ -372,8 +397,7 @@ const renderOwnerChooser = (): string =>
  * GitHub's docs spell the receiving endpoint as `settings/apps/new` (personal)
  * or `organizations/<org>/settings/apps/new` (org-owned) — `formActionForOwner`
  * picks the right one. The `?state=<csrf>` query is what GitHub echoes back to
- * `redirect_url` so we can (in a follow-up PR) verify the callback wasn't
- * initiated by a third party.
+ * `redirect_url`, where `handleInstalled` accepts it once from this browser.
  */
 const renderInstallForm = (
   manifest: Record<string, unknown>,
@@ -383,7 +407,7 @@ const renderInstallForm = (
   const manifestJson = JSON.stringify(manifest);
   // The hidden `manifest` input value is HTML-attribute-escaped — `htmlEscape`
   // turns `"` into `&quot;` so the `value="..."` boundary holds. The state is
-  // a UUID, so escaping is overkill, but apply it as defense-in-depth.
+  // base64url, so escaping is overkill, but apply it as defense-in-depth.
   const safeManifest = htmlEscape(manifestJson);
   const safeState = htmlEscape(state);
   // `formActionForOwner` already URL-encodes the org segment; we additionally
@@ -411,6 +435,18 @@ const renderInstallForm = (
   });
 };
 
+/** The key material install states are signed under, or `undefined` when unset. */
+const installStateSecret = (env: Env): string | undefined =>
+  typeof env.HMAC_SECRET === "string" && env.HMAC_SECRET.length > 0 ? env.HMAC_SECRET : undefined;
+
+/** 503 for a deploy with no `HMAC_SECRET`: no state can be signed or checked. */
+const installStateUnavailable = (): Response =>
+  jsonError(
+    "install_state_unavailable",
+    "the GitHub App flow signs its state with HMAC_SECRET — run `wrangler secret put HMAC_SECRET`, then restart the flow",
+    503,
+  );
+
 /**
  * Handle `GET /v1/github/install/new` — render either the owner chooser or
  * the manifest-form page, depending on whether `owner` was supplied.
@@ -426,11 +462,15 @@ const renderInstallForm = (
  * both POST `owner`, one with a value, one without.
  *
  * The form's `manifest` is a fresh resolution of `MANIFEST_TEMPLATE` against
- * `new URL(request.url).origin`. We use `crypto.randomUUID()` for the state
- * token; per-request entropy is fine because we don't persist it on this PR
- * (the follow-up PR adds KV binding).
+ * `new URL(request.url).origin`. Each form gets a new signed state, also set
+ * as this browser's `__Host-` cookie (install-state.ts); the page is
+ * `no-store`. With no `HMAC_SECRET` to sign under, the flow cannot start (503).
  */
-export const handleInstallNew = (request: Request): Response => {
+export const handleInstallNew = async (
+  request: Request,
+  env: Env,
+  now: number = Date.now(),
+): Promise<Response> => {
   const url = new URL(request.url);
   const owner = url.searchParams.get("owner");
 
@@ -446,9 +486,12 @@ export const handleInstallNew = (request: Request): Response => {
     );
   }
 
+  const secret = installStateSecret(env);
+  if (secret === undefined) return installStateUnavailable();
+
   const manifest = resolveManifest(url.origin);
-  const state = crypto.randomUUID();
-  return htmlResponse(renderInstallForm(manifest, state, owner));
+  const state = await issueInstallState(secret, now);
+  return flowResponse(renderInstallForm(manifest, state, owner), 200, installStateCookie(state));
 };
 
 // ---------------------------------------------------------------------------
@@ -656,17 +699,42 @@ const renderError = (e: ConversionFailed): string => {
   });
 };
 
+/** Render the page for a callback whose `state` is refused. */
+const renderStateRefused = (refusal: InstallStateRefusal): string => {
+  const reasonText = Match.value(refusal).pipe(
+    Match.when("missing", () => "The callback carried no state."),
+    Match.when(
+      "other-browser",
+      () => "This browser did not start the App-creation flow this callback belongs to.",
+    ),
+    Match.when("forged", () => "The callback's state does not carry this dispatcher's signature."),
+    Match.when("expired", () => "The callback's state is older than 10 minutes."),
+    Match.exhaustive,
+  );
+  return brandPage({
+    title: "FlareDispatch — App creation refused",
+    marker: "§ GitHub App / error",
+    heading: "App creation refused",
+    bodyHtml: `  <div class="callout callout--err">${htmlEscape(reasonText)} No manifest code was exchanged.</div>
+  <p class="cta"><a class="btn" href="/v1/github/install/new">Restart the flow</a></p>`,
+  });
+};
+
 /**
  * Handle `GET /v1/github/installed` — the manifest-conversion callback.
  *
  * Missing `code` → 400 JSON (this is a programmer error in the caller, not
  * something a human is going to see — fall back to JSON so it's grep-able in
- * logs). Successful exchange → 200 HTML. Any conversion failure → 502 HTML
- * with the upstream body inlined (escaped).
+ * logs). A refused `state` → 403 HTML, and the code is never exchanged.
+ * Successful exchange → 200 HTML. Any conversion failure → 502 HTML with the
+ * upstream body inlined (escaped). Every state-checked response clears the
+ * state cookie and is `no-store`.
  */
 export const handleInstalled = async (
   request: Request,
+  env: Env,
   fetchImpl: FetchLike = fetch,
+  now: number = Date.now(),
 ): Promise<Response> => {
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
@@ -678,18 +746,26 @@ export const handleInstalled = async (
     );
   }
 
-  // The state echo is intentionally NOT validated yet — see file header. We
-  // still read it so the (current) noop access is visible in code review.
-  // biome-ignore lint/correctness/noUnusedVariables: see file header re: deferred state binding.
-  const _state = url.searchParams.get("state");
+  const secret = installStateSecret(env);
+  if (secret === undefined) return installStateUnavailable();
+
+  const refusal = await acceptInstallState(
+    secret,
+    url.searchParams.get("state"),
+    readInstallStateCookie(request),
+    now,
+  );
+  if (refusal !== null) {
+    return flowResponse(renderStateRefused(refusal), 403, clearedInstallStateCookie);
+  }
 
   // Run as an `Either` so the typed failure surfaces as a value we can
   // pattern-match on — no `Cause` traversal, no defect handling.
   const result = await Effect.runPromise(Effect.either(exchangeCode(code, fetchImpl)));
 
   return Either.match(result, {
-    onLeft: (e) => htmlResponse(renderError(e), 502),
-    onRight: (app) => htmlResponse(renderSuccess(app)),
+    onLeft: (e) => flowResponse(renderError(e), 502, clearedInstallStateCookie),
+    onRight: (app) => flowResponse(renderSuccess(app), 200, clearedInstallStateCookie),
   });
 };
 
@@ -751,6 +827,9 @@ const renderInstallLlms = (origin: string): string => `# Install FlareDispatch �
 2. The Dispatcher is already deployed and reachable at the origin above
    (\`curl -fsS ${origin}/health\` returns 200). If not, deploy it first with
    \`wrangler deploy\` from the checkout, then re-check.
+3. \`HMAC_SECRET\` is set on the Worker (\`wrangler secret list\` shows it). The
+   App-creation step signs its \`state\` with it; if it is missing, run
+   \`wrangler secret put HMAC_SECRET\` first.
 
 ## Step 1 — Human creates the App (interactive, hand this off)
 
@@ -761,8 +840,8 @@ and ask them to open it and finish the flow:
     ${origin}/v1/github/install/new
 
 Tell them: pick personal vs. org owner, click through to GitHub, create the
-App. GitHub redirects back to a one-time "App created" page that prints five
-secret values. Ask them to paste that page's secret block back to you (or to
+App — in that same browser, within 10 minutes. GitHub redirects back to a
+one-time "App created" page that prints five secret values. Ask them to paste that page's secret block back to you (or to
 run the \`wrangler secret put\` commands themselves if they prefer not to share
 credentials with an agent).
 

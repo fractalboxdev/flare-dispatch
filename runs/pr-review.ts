@@ -63,6 +63,7 @@
 import { Effect, Schema, Match, Option, Either } from "effect";
 import {
   defineRun,
+  flattenCommand,
   step,
   sandbox,
   artifact,
@@ -181,9 +182,22 @@ const DIFF_FILE = "/tmp/pr-review.diff";
 // Best-effort by construction: oxlint runs via `npx` (no image change), and ANY
 // failure — no lintable files, fetch error, read error — degrades to an empty
 // block, so the review proceeds ungrounded and never goes red on this step.
+//
+// The checkout is the PR author's, so nothing in it configures the lint:
+// oxlint runs from a scratch directory outside the checkout (so `npx` reads
+// neither the repository's `.npmrc` nor a binary in its `node_modules`), with
+// `-c` pointing at the config this run writes and `--disable-nested-config`
+// (so no committed `.oxlintrc.json`, and none of its `jsPlugins`, loads). The
+// changed files are passed by absolute path, and the checkout prefix is
+// stripped from the output so findings keep repo-relative anchors.
 
 /** Where the oxlint run writes its findings inside the container. */
 const OXLINT_FILE = "/tmp/pr-review.oxlint.txt";
+/** The scratch directory oxlint runs from — outside every checkout. */
+const OXLINT_DIR = "/tmp/pr-review-oxlint";
+/** The config oxlint loads: its defaults (the `correctness` category), no plugins. */
+const OXLINT_CONFIG = "{}";
+const OXLINT_CONFIG_FILE = `${OXLINT_DIR}/oxlintrc.json`;
 /**
  * oxlint version fetched via `npx` for the grounding block — the SAME exact
  * pin the `oxlint` gate runs, so the findings quoted to the reviewer are the
@@ -201,21 +215,60 @@ const OXLINT_MAX_CHARS = 8000;
 const LINTABLE_EXT = /\.(?:m?[jt]sx?|cjs)$/;
 
 /**
- * Pull the changed (added/modified) file paths from a unified diff's
- * `+++ b/<path>` headers, keep the oxlint-lintable ones, dedupe, and cap.
- * `/dev/null` targets (deletions) are dropped.
+ * Pull the changed (added/modified) file paths from a git diff's `+++ b/<path>`
+ * headers, keep the oxlint-lintable ones, dedupe, and cap.
+ *
+ * A `+++ ` line is a header only inside a file's header block — after its
+ * `diff --git` line and before its first `@@` hunk. Inside a hunk, an added
+ * line whose content starts with `++ ` also reads `+++ …`, and is content. A
+ * content line cannot start with `diff --git` (git prefixes every content line
+ * with ` `, `+` or `-`), so that line alone opens a header block. `/dev/null`
+ * targets (deletions) and C-quoted paths (git quotes a path holding control
+ * characters, `"` or `\`) are dropped.
  */
 const changedLintableFiles = (diff: string): readonly string[] => {
   const files = new Set<string>();
+  let inHeader = false;
   for (const line of diff.split("\n")) {
-    if (!line.startsWith("+++ ")) continue;
-    const target = line.slice(4).trim();
-    if (target === "/dev/null") continue;
-    const path = target.startsWith("b/") ? target.slice(2) : target;
+    if (line.startsWith("diff --git ")) {
+      inHeader = true;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHeader = false;
+      continue;
+    }
+    if (!inHeader || !line.startsWith("+++ b/")) continue;
+    // git appends a TAB to a header whose path contains a space.
+    const path = line.slice("+++ b/".length).replace(/\t$/, "");
     if (LINTABLE_EXT.test(path)) files.add(path);
   }
   return [...files].slice(0, OXLINT_MAX_FILES);
 };
+
+/**
+ * The oxlint command for `files` under `repoDir`, run from an emptied `OXLINT_DIR` with
+ * the run's own config. Each path is one quoted, absolute argv element after
+ * `--`, so a file name can neither break out into the shell nor read as an
+ * option; everything else is constant shell text.
+ */
+const oxlintCommand = (repoDir: string, files: readonly string[]): string =>
+  [
+    `rm -rf ${OXLINT_DIR}`,
+    `mkdir -p ${OXLINT_DIR}`,
+    `cd ${OXLINT_DIR}`,
+    `printf '%s' '${OXLINT_CONFIG}' > ${OXLINT_CONFIG_FILE}`,
+    `${flattenCommand([
+      "npx",
+      "--yes",
+      `oxlint@${OXLINT_VERSION}`,
+      "-c",
+      OXLINT_CONFIG_FILE,
+      "--disable-nested-config",
+      "--",
+      ...files.map((file) => `${repoDir}/${file}`),
+    ])} > ${OXLINT_FILE} 2>&1`,
+  ].join(" && ");
 
 /**
  * Wrap raw oxlint output in a labelled, capped grounding block — "" when there
@@ -305,7 +358,11 @@ export const prReview = defineRun({
   outputs: ReviewOutput,
 
   // A PR verdict someone waits on: admitted ahead of batch work.
-  limits: { maxDurationSec: 1500, maxConcurrency: FULL_AGENTS.length, admissionClass: "interactive" },
+  limits: {
+    maxDurationSec: 1500,
+    maxConcurrency: FULL_AGENTS.length,
+    admissionClass: "interactive",
+  },
 
   // At most one review per PR per window, across BOTH dispatch paths
   // (webhook + Action). Default 60 min; override via CONFIG_KV
@@ -657,11 +714,11 @@ const reviewBody = (input: RunInput, viewerUrl?: string) =>
         // 16KB stdout tail would truncate a busy lint report).
         yield* sandbox.exec({
           container,
-          cwd: repoDir,
-          command: `npx --yes oxlint@${OXLINT_VERSION} ${files.join(" ")} > ${OXLINT_FILE} 2>&1`,
+          cwd: "/tmp",
+          command: oxlintCommand(repoDir, files),
         });
         const out = yield* sandbox.readFile({ container, path: OXLINT_FILE });
-        return groundingBlock(out);
+        return groundingBlock(out.replaceAll(`${repoDir}/`, ""));
       }),
     ).pipe(Effect.catchAllCause(() => Effect.succeed("")));
     const groundedDiff = oxlintBlock.length > 0 ? `${oxlintBlock}\n\n${diff}` : diff;

@@ -16,6 +16,7 @@
 //
 // Spec: specs/pm/plan.md § PR5, specs/05-byoc.md § GitHub App setup.
 
+import { refuseCrossSiteWrite } from "./cross-site";
 import type { Env } from "./env";
 import { handleViaApp } from "./http-app";
 import { handleBrowserCdp } from "./routes/browser-cdp";
@@ -33,6 +34,11 @@ export const handleRequest = async (
   env: Env,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> => {
+  // Before any route: a cookie-bearing write from another site never reaches
+  // a handler (cross-site.ts).
+  const crossSite = refuseCrossSiteWrite(request);
+  if (crossSite !== null) return crossSite;
+
   const url = new URL(request.url);
   const segments = url.pathname.split("/").filter((s) => s.length > 0);
 

@@ -4,7 +4,9 @@
 //
 //   GET /v1/github/install/new   → renders auto-submitting form with
 //                                  origin-substituted manifest.
-//   GET /v1/github/installed     → POSTs to /app-manifests/{code}/conversions,
+//   GET /v1/github/installed     → accepts the flow's signed state from the
+//                                  browser that started it, then POSTs to
+//                                  /app-manifests/{code}/conversions and
 //                                  renders success or error page.
 //
 // XSS-escape regression: a mocked GitHub response with `<script>` / `"` in
@@ -13,16 +15,31 @@
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { Env } from "../env";
+import { INSTALL_STATE_COOKIE, INSTALL_STATE_TTL_MS } from "../install-state";
 import { handleRequest } from "../router";
 import { makeFakeEnv, makeFakeR2, makeFakeWorkflow } from "../test-helpers";
-import { handleInstallLlms, handleInstallNew, htmlEscape } from "./github";
+import { handleInstalled, handleInstallLlms, handleInstallNew, htmlEscape } from "./github";
 
 const HMAC_SECRET = "github-route-tests-secret-please-rotate";
 
-const makeEnv = () => {
+/**
+ * The install flow stores nothing, so its `RUNS_METADATA` throws on any use —
+ * a test that reaches D1 fails loudly.
+ */
+const untouchableD1 = new Proxy({} as Env["RUNS_METADATA"], {
+  get: (_target, key) => {
+    throw new Error(`the install flow touched D1 (${String(key)})`);
+  },
+});
+
+const makeEnv = (hmacSecret = HMAC_SECRET): Env => {
   const workflow = makeFakeWorkflow();
   const storage = makeFakeR2();
-  return makeFakeEnv({ hmacSecret: HMAC_SECRET, workflow, storage });
+  return {
+    ...makeFakeEnv({ hmacSecret, workflow, storage }),
+    RUNS_METADATA: untouchableD1,
+  };
 };
 
 const ORIGIN = "https://flare-dispatch-v0.example.test";
@@ -174,7 +191,10 @@ describe("GET /v1/github/install/new?owner= (personal account)", () => {
   it("works against a localhost origin (wrangler dev)", async () => {
     // `handleInstallNew` is exported directly so we can unit-test the origin
     // logic without the router's text-only assertions.
-    const res = handleInstallNew(new Request("http://localhost:8787/v1/github/install/new?owner="));
+    const res = await handleInstallNew(
+      new Request("http://localhost:8787/v1/github/install/new?owner="),
+      makeEnv(),
+    );
     const body = await res.text();
     expect(body).toContain("http://localhost:8787/v1/github/installed");
     expect(body).toContain("http://localhost:8787/v1/webhooks/github");
@@ -199,11 +219,11 @@ describe("GET /v1/github/install/new?owner=<org> (org-owned)", () => {
     expect(manifest.url).toBe(ORIGIN);
   });
 
-  it("URL-encodes the org login on the form action", () => {
+  it("URL-encodes the org login on the form action", async () => {
     // The validator excludes most URL-unsafe characters, but defense in depth:
     // a hyphen-prefixed login is rejected upstream (LOGIN_RE requires a
     // leading alphanumeric), so we test a digit-heavy login that's valid.
-    const res = handleInstallNew(new Request(`${INSTALL_NEW_URL}?owner=A1-B2-C3`));
+    const res = await handleInstallNew(new Request(`${INSTALL_NEW_URL}?owner=A1-B2-C3`), makeEnv());
     expect(res.status).toBe(200);
   });
 
@@ -257,22 +277,86 @@ beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
+/** Answer every manifest conversion with `body`, counting the calls. */
+const stubConversion = (body: () => Response) => {
+  const calls = { count: 0 };
+  server.use(
+    http.post("https://api.github.com/app-manifests/:code/conversions", () => {
+      calls.count += 1;
+      return body();
+    }),
+  );
+  return calls;
+};
+
+/**
+ * Start a personal-account flow through the router, as the operator's browser
+ * does: the form's state, and the `Cookie` header that browser sends back.
+ */
+const startFlow = async (env: Env): Promise<{ state: string; cookie: string }> => {
+  const res = await handleRequest(new Request(`${INSTALL_NEW_URL}?owner=`), env);
+  const setCookie = res.headers.get("set-cookie") ?? "";
+  const value = new RegExp(`^${INSTALL_STATE_COOKIE}=([^;]+)`).exec(setCookie)?.[1];
+  expect(value).toBeDefined();
+  return { state: value!, cookie: `${INSTALL_STATE_COOKIE}=${value!}` };
+};
+
+/** The GitHub redirect back to the callback, optionally carrying `cookie`. */
+const callback = (code: string, state: string, cookie?: string): Request =>
+  new Request(`${INSTALLED_URL}?code=${code}&state=${encodeURIComponent(state)}`, {
+    headers: cookie === undefined ? {} : { cookie },
+  });
+
+describe("GET /v1/github/install/new — state issue", () => {
+  it("binds a signed state to the browser with a __Host- cookie and stores nothing", async () => {
+    const env = makeEnv();
+    const res = await handleRequest(new Request(`${INSTALL_NEW_URL}?owner=`), env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    expect(setCookie).toMatch(
+      new RegExp(`^${INSTALL_STATE_COOKIE}=\\d+\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{22};`),
+    );
+    for (const attribute of ["Path=/", "HttpOnly", "Secure", "SameSite=Lax", "Max-Age=600"]) {
+      expect(setCookie).toContain(attribute);
+    }
+    expect(setCookie).not.toContain("Domain=");
+
+    // The form hands GitHub the same state the cookie carries.
+    const state = /=([^;]+)/.exec(setCookie)![1]!;
+    expect(await res.text()).toContain(`apps/new?state=${state}"`);
+  });
+
+  it("issues a different state per flow", async () => {
+    const env = makeEnv();
+    const a = await startFlow(env);
+    const b = await startFlow(env);
+    expect(a.state).not.toBe(b.state);
+  });
+
+  it("503s when there is no HMAC_SECRET to sign the state with", async () => {
+    const res = await handleRequest(new Request(`${INSTALL_NEW_URL}?owner=`), makeEnv(""));
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe("install_state_unavailable");
+  });
+});
+
 describe("GET /v1/github/installed", () => {
   it("exchanges code, renders success page with slug + wrangler commands + install URL", async () => {
-    server.use(
-      http.post("https://api.github.com/app-manifests/:code/conversions", () =>
-        HttpResponse.json(validConversion()),
-      ),
-    );
+    stubConversion(() => HttpResponse.json(validConversion()));
 
     const env = makeEnv();
-    const res = await handleRequest(
-      new Request(`${INSTALLED_URL}?code=somecode&state=somestate`),
-      env,
-    );
+    const { state, cookie } = await startFlow(env);
+    const res = await handleRequest(callback("somecode", state, cookie), env);
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    // The credentials page is never cached, and the state cookie is spent.
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("set-cookie")).toMatch(
+      new RegExp(`^${INSTALL_STATE_COOKIE}=; Max-Age=0;`),
+    );
     const body = await res.text();
     expect(body).toContain("flaredispatch-test"); // slug
     expect(body).toContain("FlareDispatch (test)"); // name
@@ -294,23 +378,109 @@ describe("GET /v1/github/installed", () => {
     expect(body.toLowerCase()).toContain("once");
   });
 
+  it("refuses a callback from a browser that did not start the flow, without exchanging the code", async () => {
+    // Login CSRF: a stranger starts a flow of their own, creates an App, and
+    // sends the operator the callback URL with the stranger's code and state.
+    // The operator's browser holds no cookie for that state.
+    const calls = stubConversion(() => HttpResponse.json(validConversion()));
+    const env = makeEnv();
+    const stranger = await startFlow(env);
+
+    const noCookie = await handleRequest(callback("strangers-code", stranger.state), env);
+    expect(noCookie.status).toBe(403);
+    expect(await noCookie.text()).toContain("did not start");
+
+    const operator = await startFlow(env);
+    const otherCookie = await handleRequest(
+      callback("strangers-code", stranger.state, operator.cookie),
+      env,
+    );
+    expect(otherCookie.status).toBe(403);
+    expect(calls.count).toBe(0);
+  });
+
+  it("refuses a state without this dispatcher's signature", async () => {
+    const calls = stubConversion(() => HttpResponse.json(validConversion()));
+    const env = makeEnv();
+    const { state } = await startFlow(env);
+    const [issued, nonce, mac] = state.split(".") as [string, string, string];
+    const flipped = `${mac.slice(0, -1)}${mac.endsWith("A") ? "B" : "A"}`;
+    const otherKey = (await startFlow(makeEnv("a-different-hmac-secret"))).state;
+    const forgeries = [
+      `${issued}.${nonce}.${flipped}`, // MAC altered
+      `${Number(issued) + 60_000}.${nonce}.${mac}`, // timestamp moved, MAC kept
+      otherKey, // signed under another secret
+      "f".repeat(43), // not a state at all
+    ];
+    for (const forged of forgeries) {
+      const res = await handleRequest(
+        callback("somecode", forged, `${INSTALL_STATE_COOKIE}=${forged}`),
+        env,
+      );
+      expect(res.status, forged).toBe(403);
+      expect(await res.text(), forged).toContain("signature");
+    }
+    expect(calls.count).toBe(0);
+  });
+
+  it("refuses a callback with no state", async () => {
+    const calls = stubConversion(() => HttpResponse.json(validConversion()));
+    const res = await handleRequest(new Request(`${INSTALLED_URL}?code=somecode`), makeEnv());
+    expect(res.status).toBe(403);
+    expect(calls.count).toBe(0);
+  });
+
+  it("accepts a state up to 600 s after it was issued, and refuses it after", async () => {
+    const calls = stubConversion(() => HttpResponse.json(validConversion()));
+    const env = makeEnv();
+    const issuedAt = 1_800_000_000_000;
+    const form = await handleInstallNew(new Request(`${INSTALL_NEW_URL}?owner=`), env, issuedAt);
+    const state = /=([^;]+)/.exec(form.headers.get("set-cookie") ?? "")![1]!;
+    const cookie = `${INSTALL_STATE_COOKIE}=${state}`;
+
+    const late = await handleInstalled(
+      callback("somecode", state, cookie),
+      env,
+      fetch,
+      issuedAt + INSTALL_STATE_TTL_MS + 1,
+    );
+    expect(late.status).toBe(403);
+    expect(await late.text()).toContain("older than 10 minutes");
+    expect(calls.count).toBe(0);
+
+    const inTime = await handleInstalled(
+      callback("somecode", state, cookie),
+      env,
+      fetch,
+      issuedAt + INSTALL_STATE_TTL_MS,
+    );
+    expect(inTime.status).toBe(200);
+  });
+
+  it("503s when there is no HMAC_SECRET to check the state with", async () => {
+    const calls = stubConversion(() => HttpResponse.json(validConversion()));
+    const { state, cookie } = await startFlow(makeEnv());
+    const res = await handleRequest(callback("somecode", state, cookie), makeEnv(""));
+    expect(res.status).toBe(503);
+    expect(calls.count).toBe(0);
+  });
+
   it("HTML-escapes XSS payloads carried in any conversion field", async () => {
     // A hostile or buggy upstream returning fields containing `<script>` or
     // `"` MUST render escaped — not as live markup.
-    server.use(
-      http.post("https://api.github.com/app-manifests/:code/conversions", () =>
-        HttpResponse.json(
-          validConversion({
-            name: '<script>alert("x")</script>',
-            slug: 'bad"slug',
-            webhook_secret: "<img src=x onerror=alert(1)>",
-          }),
-        ),
+    stubConversion(() =>
+      HttpResponse.json(
+        validConversion({
+          name: '<script>alert("x")</script>',
+          slug: 'bad"slug',
+          webhook_secret: "<img src=x onerror=alert(1)>",
+        }),
       ),
     );
 
     const env = makeEnv();
-    const res = await handleRequest(new Request(`${INSTALLED_URL}?code=somecode`), env);
+    const { state, cookie } = await startFlow(env);
+    const res = await handleRequest(callback("somecode", state, cookie), env);
     expect(res.status).toBe(200);
     const body = await res.text();
 
@@ -332,19 +502,17 @@ describe("GET /v1/github/installed", () => {
   it("502s with an error page when GitHub returns 422", async () => {
     // Hostile-looking body — must NOT survive verbatim into the page.
     const hostileBody = '{"message":"code expired","details":"<script>alert(1)</script>"}';
-    server.use(
-      http.post(
-        "https://api.github.com/app-manifests/:code/conversions",
-        () =>
-          new HttpResponse(hostileBody, {
-            status: 422,
-            headers: { "content-type": "application/json" },
-          }),
-      ),
+    stubConversion(
+      () =>
+        new HttpResponse(hostileBody, {
+          status: 422,
+          headers: { "content-type": "application/json" },
+        }),
     );
 
     const env = makeEnv();
-    const res = await handleRequest(new Request(`${INSTALLED_URL}?code=expired`), env);
+    const { state, cookie } = await startFlow(env);
+    const res = await handleRequest(callback("expired", state, cookie), env);
 
     expect(res.status).toBe(502);
     expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
@@ -373,13 +541,10 @@ describe("GET /v1/github/installed", () => {
   });
 
   it("502 when GitHub returns 200 with an unexpected body shape", async () => {
-    server.use(
-      http.post("https://api.github.com/app-manifests/:code/conversions", () =>
-        HttpResponse.json({ unexpected: "shape" }),
-      ),
-    );
+    stubConversion(() => HttpResponse.json({ unexpected: "shape" }));
     const env = makeEnv();
-    const res = await handleRequest(new Request(`${INSTALLED_URL}?code=somecode`), env);
+    const { state, cookie } = await startFlow(env);
+    const res = await handleRequest(callback("somecode", state, cookie), env);
     expect(res.status).toBe(502);
     const body = await res.text();
     expect(body).toContain("App creation failed");

@@ -138,7 +138,7 @@ flowchart TB
     accTitle: How the step handles each response
     post["**POST the signed body**<br/>same bytes every attempt"] --> code{"HTTP status"}
     code -->|202| ok["**Step green**<br/>execution-id written"]
-    code -->|401| drift["**Fail, no retry**<br/>both secret fingerprints printed"]
+    code -->|401| drift["**Fail, no retry**<br/>re-sync the secret on both sides"]
     code -->|"400 / 404"| cfg["**Fail, no retry**<br/>Dispatcher error inlined"]
     code -->|"any other, incl. network error"| more{"attempts < 3?"}
     more -->|yes| wait["sleep attempt × 5s"]
@@ -151,17 +151,10 @@ flowchart TB
 - **Dispatcher unreachable / `429` / `5xx`** — retried with backoff, 3 attempts in total; every status other than `202`, `400`, `401` and `404` (including a `403` refusal) counts as transient
   (`attempt × 5s`, override via `FLARE_RETRY_BACKOFF_MS`), then the step fails.
 - **`401`** (HMAC rejected) — config bug; the step fails immediately, no retry.
-  The job log prints two 8-char fingerprints (`sha256(secret)[:8]`):
-
-  ```
-  HMAC drift between flare-dispatch-action and the Dispatcher Worker.
-    local secret fingerprint      = 1f3a9c2e
-    dispatcher secret fingerprint = 1f3a9c2f
-  ```
-
-  Compare them — if they differ, re-sync the secret on the mismatching side
-  (`gh secret set FLAREDISPATCH_HMAC` or `wrangler secret put HMAC_SECRET`). A
-  trailing newline pasted into one side and not the other is the dominant cause.
+  Neither the response nor the job log carries any value derived from the
+  secret. Set both sides from the same value (`gh secret set
+  FLAREDISPATCH_HMAC` and `wrangler secret put HMAC_SECRET`). A trailing
+  newline pasted into one side and not the other is the dominant cause.
 
 - **`400`** (inputs fail the run Schema) / **`404`** (unknown run) — the step
   fails immediately with the Dispatcher's error inlined.

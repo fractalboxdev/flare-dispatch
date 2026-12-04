@@ -27,7 +27,7 @@ import { checkAndArmCooldown } from "../cooldown";
 import { resolveTargets } from "../grant-catalog";
 import { workflowDashboardUrl } from "../dashboard-url";
 import type { Env } from "../env";
-import { fingerprint, SIGNATURE_HEADER, verify } from "../hmac";
+import { SIGNATURE_HEADER, verify } from "../hmac";
 import { toInstanceId } from "../instance-id";
 import { readCheckLabel } from "../check-name";
 import { buildLogsUrl, resolveLogLinkSecret, signLogToken } from "../log-token";
@@ -183,13 +183,9 @@ export const handleDispatch = async (
   // 1. Read the raw body bytes ONCE — this is what the HMAC is computed over.
   const rawBody = await request.arrayBuffer();
 
-  // 2. HMAC-verify the raw bytes. Missing/mismatched → 401, no retry.
-  //
-  // The 401 body carries `dispatcher_secret_fingerprint` — sha256(HMAC_SECRET)[:8]
-  // — so an operator can match it against the caller-side fingerprint printed
-  // by the GHA Action and pinpoint which side has the wrong value (issue #24).
-  // Non-secret: 32 bits of pre-image after SHA-256 truncation is useless as a
-  // credential, same shape as a git short-SHA.
+  // 2. HMAC-verify the raw bytes. Missing/mismatched → 401, no retry. The 401
+  //    body carries nothing derived from either key: an unauthenticated
+  //    caller must not get an offline check against a guessed secret.
   //
   // Two keys may verify. `SLACK_ORIGIN_HMAC_SECRET`, when configured, is a
   // Slack-scoped dispatch credential: a body signed with it is FORCED through
@@ -201,14 +197,7 @@ export const handleDispatch = async (
   const slackScoped = slackKey !== undefined && (await verify(slackKey, signature, rawBody));
   const signatureOk = slackScoped || (await verify(env.HMAC_SECRET, signature, rawBody));
   if (!signatureOk) {
-    return json(
-      {
-        error: "unauthorized",
-        message: "HMAC signature missing or invalid",
-        dispatcher_secret_fingerprint: await fingerprint(env.HMAC_SECRET),
-      },
-      401,
-    );
+    return json({ error: "unauthorized", message: "HMAC signature missing or invalid" }, 401);
   }
 
   // 3. Unknown run name → 404. (Checked after HMAC so an unauthenticated
