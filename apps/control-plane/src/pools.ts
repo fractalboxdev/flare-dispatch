@@ -91,6 +91,28 @@ const CLIENT_HEADERS = [
   "user-agent",
 ];
 
+/**
+ * The headers the edit loop's Claude Code sends to the Messages route beside an HTTPS client's own: the API version and
+ * beta flags, the client's identity and session, and the Anthropic SDK's runtime description. The `model-gateway` grant
+ * allows these names alone, and its credential replaces `authorization`.
+ */
+const MODEL_CLIENT_HEADERS = [
+  ...CLIENT_HEADERS,
+  "anthropic-beta",
+  "anthropic-dangerous-direct-browser-access",
+  "anthropic-version",
+  "x-app",
+  "x-claude-code-session-id",
+  "x-stainless-arch",
+  "x-stainless-lang",
+  "x-stainless-os",
+  "x-stainless-package-version",
+  "x-stainless-retry-count",
+  "x-stainless-runtime",
+  "x-stainless-runtime-version",
+  "x-stainless-timeout",
+];
+
 /** A git smart-HTTP client's methods: `GET` for the ref advertisement and `POST` for `git-upload-pack`. */
 const GIT_METHODS = ["GET", "POST"];
 
@@ -175,7 +197,7 @@ export const poolGrants = (env: Pick<ControlPlaneEnv, "PUBLIC_ORIGIN">): readonl
             methods: ["POST"],
             pathPrefix: MODEL_GATEWAY_PATH,
             maxBodyBytes: MODEL_REQUEST_MAX_BYTES,
-            headers: CLIENT_HEADERS,
+            headers: MODEL_CLIENT_HEADERS,
           },
           ...CONTROL_PLANE_READ_PATHS.map((pathPrefix) => ({
             name: CONTROL_PLANE_READ_CREDENTIAL,

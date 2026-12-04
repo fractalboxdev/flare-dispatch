@@ -90,9 +90,11 @@ COPY packages/catalog packages/catalog
 COPY packages/profile packages/profile
 COPY packages/agentic packages/agentic
 COPY packages/cache packages/cache
+COPY packages/edit-loop packages/edit-loop
 COPY vendor/mameko/packages vendor/mameko/packages
 COPY vendor/mameko/package.json vendor/mameko/tsconfig.base.json vendor/mameko/
-RUN pnpm install --frozen-lockfile --prod --filter "@fractalboxdev/flare-dispatch-catalog..." && \
+RUN pnpm install --frozen-lockfile --prod --filter "@fractalboxdev/flare-dispatch-catalog..." \
+      --filter "@fractalboxdev/flare-dispatch-edit-loop..." && \
     mkdir -p /workspaces && chown node:node /workspaces
 
 # The review lint of cloud `pr-review` (specs/runs/agentic.md FD-AGT-111): the oxlint the install above placed, at the
@@ -114,6 +116,19 @@ RUN set -eu; \
       --config /opt/flare-dispatch/review-lint/review-lint.json --disable-nested-config --no-ignore \
       --format=unix -- smoke.ts) | grep -F "smoke.ts:1:1:" | grep -F "no-debugger"; \
     rm -rf "$smoke"
+
+# The cloud edit loop (specs/runs/agentic.md FD-AGT-121, specs/executors.md FD-EXEC-108): the Claude Code the install
+# above placed, at the exact version `packages/edit-loop` pins, its tarball and platform binary checked against the
+# lockfile's integrity hashes and resolved only once published for 3 days (`minimumReleaseAge`). `fd-edit-loop` is the
+# command the runner starts (`EDIT_LOOP_COMMAND` in packages/catalog/src/cloud-runner-entry.ts). The build fails where
+# the entry is missing, where the binary does not start or reports another version than the manifest pins, or where
+# the job user cannot run it.
+COPY infra/v2/fd-edit-loop /usr/local/bin/fd-edit-loop
+RUN set -eu; \
+    chmod 0755 /usr/local/bin/fd-edit-loop; \
+    pinned="$(node -p 'require("./packages/edit-loop/package.json").dependencies["@anthropic-ai/claude-code"]')"; \
+    [ "$(fd-edit-loop --version)" = "${pinned} (Claude Code)" ]; \
+    [ "$(setpriv --reuid=fd-job --regid=fd-job --clear-groups --no-new-privs -- fd-edit-loop --version)" = "${pinned} (Claude Code)" ]
 
 # The run-catalogue bundle of a Container launch, its pin and its verifying key (packages/catalog/scripts/
 # build-pool-catalog.ts). The builder's `esbuild` is a production dependency of the runner package, so the install

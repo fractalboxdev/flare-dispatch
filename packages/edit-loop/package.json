@@ -1,0 +1,21 @@
+{
+  "name": "@fractalboxdev/flare-dispatch-edit-loop",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The cloud edit loop: fd-edit-loop runs the pinned Claude Code headless in a job's checkout, restricted to file tools and reaching models only through the control plane's Messages route.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.333"
+  },
+  "devDependencies": {
+    "@fractalboxdev/flare-dispatch-agentic": "workspace:*",
+    "@fractalboxdev/flare-dispatch-catalog": "workspace:*",
+    "@types/node": "^22.19.0",
+    "effect": "4.0.6",
+    "vitest": "^3.2.0"
+  }
+}
