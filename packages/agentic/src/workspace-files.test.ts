@@ -1,4 +1,14 @@
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -20,6 +30,20 @@ afterEach(async () => {
 });
 
 describe("trusted workspace files", () => {
+  it("creates a missing staging root hierarchy and refuses creation through an existing symlink ancestor", async () => {
+    const root = await temporary();
+    const files = workspaceFiles(join(root, "missing", "execution"));
+    await files.directory("staging/blobs");
+    await files.write("staging/blobs/content", "staged");
+    expect((await files.read("staging/blobs/content")).toString("utf8")).toBe("staged");
+    const outside = await temporary();
+    await symlink(outside, join(root, "alias"));
+    await expect(
+      workspaceFiles(join(root, "alias", "missing", "execution")).directory("staging/blobs"),
+    ).rejects.toThrow();
+    expect(await readdir(outside)).toEqual([]);
+  });
+
   it.each(["target", "parent", "root", "hardlink"] as const)(
     "rejects a hostile %s on reads and writes without exposing or changing external state",
     async (attack) => {

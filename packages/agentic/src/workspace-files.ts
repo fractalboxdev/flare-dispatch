@@ -57,7 +57,7 @@ export const workspaceFiles = (root: string) => {
     const base = await systemPath(original);
     const absolute = await systemPath(resolve(original, path));
     if (!beneath(base, absolute)) refused(path);
-    await directory(base);
+    await directory(base, parents);
     await directory(dirname(absolute), parents);
     return absolute;
   };

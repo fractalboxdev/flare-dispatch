@@ -40,6 +40,30 @@ const repo = async () => {
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 describe("buildStagedWrite", () => {
+  it("[FD-AGT-013] creates missing execution and staging directories for a local staged write", async () => {
+    const { dir, base } = await repo();
+    await writeFile(join(dir, "edited.txt"), "after\n");
+    const outside = await mkdtemp(join(tmpdir(), "fd-local-staging-"));
+    dirs.push(outside);
+    const staging = join(outside, "execution", "nested", "staging");
+    const { manifest } = await Effect.runPromise(
+      buildStagedWrite({
+        checkout: dir,
+        baseCommit: base,
+        stagingDir: staging,
+        branch: "flare-dispatch/x",
+        baseBranch: "main",
+        message: "m",
+        pr: { title: "t", body: "b", draft: true, labels: [] },
+      }),
+    );
+    expect(manifest.entries).toEqual([
+      { path: "edited.txt", mode: "100644", digest: sha("after\n") },
+    ]);
+    expect(await readFile(join(staging, "blobs", sha("after\n")), "utf8")).toBe("after\n");
+    expect(JSON.parse(await readFile(join(staging, "manifest.json"), "utf8"))).toEqual(manifest);
+  });
+
   it.each(["blob", "manifest", "blobs-directory", "staging-parent"] as const)(
     "[FD-AGT-013] rejects a planted %s symlink without changing external state",
     async (attack) => {
