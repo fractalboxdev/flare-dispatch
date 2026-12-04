@@ -327,7 +327,7 @@ describe("the model route", () => {
     const { env, ai } = await plane({ [EXECUTION]: 3 });
     const deploy = { ...env, PUBLIC_ORIGIN: ORIGIN } as unknown as ControlPlaneEnv;
     const settings = poolSettings(deploy, buildProfile("production"));
-    expect(settings.mintedGrants).toEqual(["cf-api", MODEL_LEASE_CREDENTIAL]);
+    expect(settings.mintedGrants).toEqual([MODEL_LEASE_CREDENTIAL]);
     // The launch's grants as mameko's controller builds them, each minted grant through the controller's minter.
     const grants = await mintGrants(
       launchGrants(settings, "pr-review"),
@@ -348,10 +348,10 @@ describe("the model route", () => {
       body: { text: "the completion" },
     });
     expect(ai.calls).toHaveLength(1);
-    // A deploy without the secret mints no model-gateway grant, and no grant beside cf-api is minted.
+    // A deploy without the secret mints no model-gateway grant, and mints no credential.
     expect(
       poolSettings({ ...deploy, MODEL_LEASE_SECRET: "" }, buildProfile("production")).mintedGrants,
-    ).toEqual(["cf-api"]);
+    ).toEqual([]);
     await expect(
       mintPoolCredential(deploy)("deploy-claim", {
         executionId: EXECUTION,

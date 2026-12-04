@@ -1,0 +1,18 @@
+# Wrangler deploy requests
+
+`wrangler-deploy-paths.json` records method and path shapes from Wrangler **4.140.0**, the version in `pnpm-lock.yaml`. The source is the installed `wrangler/wrangler-dist/cli.js`, whose source-file markers identify the modules below. The paths include `/client/v4`, which the API client adds. Query parameters remain outside the egress decision's pathname.
+
+| Source module in `packages/deploy-helpers/src/` | Requests |
+| --- | --- |
+| `deploy/deploy.ts`, `deploy/helpers/deploy-confirm.ts` | Service metadata read, script `PUT`, version `POST` |
+| `deploy/helpers/versions-api.ts`, `deploy/deploy.ts` | Deployment and version reads, deployment `POST`, script-settings `PATCH` |
+| `triggers/deploy.ts`, `triggers/publish-routes.ts`, `triggers/subdomain.ts` | Subdomain read and update, schedule and route `PUT`, domain changeset `POST` and records `PUT` |
+| `deploy/helpers/assets.ts` | Script-specific asset upload session `POST`; bulk asset `POST` with `base64=true`; single asset `POST` with a content hash |
+
+The asset session response supplies the JWT used as `Authorization` for both upload modes. The upload grant carries no credential, so the outbound handler preserves that JWT. Every other recorded request uses the deploy credential.
+
+Wrangler sends `metricsEnabled: true` on script and version uploads when metrics are enabled. The grant admits that header, and the request fixtures exercise nonempty bodies with their declared lengths.
+
+The strict normalizer refuses encoded separators in scoped registry metadata paths such as `/@scope%2Fpackage` and single-file log paths such as `/v1/logs/<execution>/1%2F<step>%2Fstdout-0-1.ndjson`. GitHub query parameters stay outside the pathname, registry tarball paths with literal segment separators pass, and model paths pass. R2 cache presigns carry SigV4 query authorization and use the outbound handler's dedicated object-store path; the deploy credential never reaches them. Aggregate log reads at `/v1/logs/<execution>?format=text` remain available.
+
+The grant policy covers account script deployments and script descendants at segment boundaries. Legacy service environments, dispatch namespaces, zone-wide routes, resource provisioning, Containers and legacy Workers Sites need endpoints outside this policy and remain refused. `GET` on the bare script and every `DELETE` remain refused. The grant matcher treats a non-directory prefix as its exact path and descendants; the upload prefix therefore also covers Wrangler's single-asset upload mode.

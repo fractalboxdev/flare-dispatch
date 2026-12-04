@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CREDENTIAL_PLACEHOLDER, githubReadLayer } from "@fractalboxdev/flare-dispatch-catalog";
 import { buildProfile } from "@fractalboxdev/flare-dispatch-profile";
-import { launchGrants, mintGrants } from "@fractalboxdev/mameko-host-cloudflare";
+import { launchGrants } from "@fractalboxdev/mameko-host-cloudflare";
 import { egressOutbound } from "@fractalboxdev/mameko-host-cloudflare/containers";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -31,6 +31,7 @@ import { processGateExec } from "../../../../packages/catalog/src/command.ts";
 import { GateArtifacts } from "../../../../packages/catalog/src/ports.ts";
 import type { ControlPlaneEnv } from "../../src/config.ts";
 import { poolSettings } from "../../src/pools.ts";
+import { scriptDeployGrants } from "../../src/cf-api-grants.ts";
 import {
   fileDeployLedger,
   runWorkerDeploy,
@@ -149,9 +150,11 @@ beforeAll(async () => {
       const [, host = "", ...rest] = (req.url ?? "/").split("/");
       const target = `https://${host}/${rest.join("/")}`;
       const body = req.method === "GET" || req.method === "HEAD" ? undefined : await bodyOf(req);
+      const headers = headersOf(req);
+      if (body !== undefined) headers.set("content-length", String(body.byteLength));
       const asSent = new Request(target, {
         method: req.method ?? "GET",
-        headers: headersOf(req),
+        headers,
         ...(body === undefined ? {} : { body }),
       });
       fromJob.push({ url: target, authorization: asSent.headers.get("authorization") });
@@ -161,12 +164,11 @@ beforeAll(async () => {
         { DEPLOY_API_TOKEN: SENTINEL } as unknown as ControlPlaneEnv,
         buildProfile("production"),
       );
-      const launched = await mintGrants(
-        launchGrants(settings, "worker-deploy"),
-        settings.mintedGrants ?? [],
-        Number.MAX_SAFE_INTEGER,
-        async () => ({ credential: `Bearer ${SENTINEL}`, expiresAt: Number.MAX_SAFE_INTEGER }),
-      );
+      const declared = launchGrants(settings, "worker-deploy");
+      const launched = {
+        ...declared,
+        setup: [...declared.setup, ...scriptDeployGrants("acc", ["widgets"], SENTINEL)],
+      };
       const answer = await egressOutbound(
         asSent,
         { grants: launched.setup, objectStoreHost: null },

@@ -1,0 +1,82 @@
+[
+  {
+    "method": "GET",
+    "path": "/client/v4/accounts/<account>/workers/services/<script>",
+    "credential": "deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/deployments",
+    "credential": "deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/versions/<version>",
+    "credential": "deploy"
+  },
+  {
+    "method": "PUT",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>",
+    "credential": "deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/versions",
+    "credential": "deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/deployments",
+    "credential": "deploy"
+  },
+  {
+    "method": "PATCH",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/script-settings",
+    "credential": "deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/client/v4/accounts/<account>/workers/subdomain",
+    "credential": "deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/subdomain",
+    "credential": "deploy"
+  },
+  {
+    "method": "PUT",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/schedules",
+    "credential": "deploy"
+  },
+  {
+    "method": "PUT",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/routes",
+    "credential": "deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains/changeset?replace_state=true",
+    "credential": "deploy"
+  },
+  {
+    "method": "PUT",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/domains/records",
+    "credential": "deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/scripts/<script>/assets-upload-session",
+    "credential": "deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/assets/upload?base64=true",
+    "credential": "session"
+  },
+  {
+    "method": "POST",
+    "path": "/client/v4/accounts/<account>/workers/assets/upload/<hash>",
+    "credential": "session"
+  }
+]

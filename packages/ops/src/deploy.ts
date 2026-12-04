@@ -38,6 +38,7 @@ import {
   decodeOverlay,
   modelRegistryOf,
   policyRulesOf,
+  workerDeployScriptIssues,
   type OverlayRejected,
   type OverlayValues,
 } from "./overlay.ts";
@@ -288,6 +289,16 @@ export const renderAll = (overlayText: string, workers: readonly WorkerTemplate[
         ...(w.probePath === undefined ? {} : { probePath: w.probePath }),
       });
     }
+    const issues = workerDeployScriptIssues(
+      overlay.workerDeploy?.scripts ?? {},
+      rendered.map(scriptName),
+    );
+    if (issues.length > 0)
+      return yield* new DeployFailed({
+        stage: "decode",
+        findings: issues.map((i) => ({ path: i.path, detail: i.message })),
+        rollback: [],
+      });
     return { overlay, rendered };
   });
 

@@ -85,6 +85,11 @@ const container = (dir: string, github: () => Response) => {
   };
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
+    if (request.body !== null)
+      request.headers.set(
+        "content-length",
+        String((await request.clone().arrayBuffer()).byteLength),
+      );
     const answer = await egressOutbound(
       request,
       { grants: grants[phase], objectStoreHost: null },

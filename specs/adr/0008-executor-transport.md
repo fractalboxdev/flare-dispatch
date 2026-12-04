@@ -1,6 +1,6 @@
 # ADR-0008: An outbound WebSocket to a per-executor Durable Object; Tailscale only between devices
 
-Status: Superseded by mameko [ADR-0010](https://github.com/fractalboxdev/mameko/blob/4084f59e5c704b44c9b8d7a123c7ecad688c7e60/specs/adr/0010-executor-transport.md) · 2026-10-24
+Status: Superseded by mameko [ADR-0010](https://github.com/fractalboxdev/mameko/blob/19b6b4e325c2cd6009a489ad00ee05909bdbd3cc/specs/adr/0010-executor-transport.md) · 2026-10-24
 
 ## Context
 

@@ -10,6 +10,7 @@ import {
   placeholderOverlay,
   placeholdersOf,
   renderTemplate,
+  renderAll,
   renderValuesOf,
   spendConfigOf,
   templateInvariants,
@@ -31,6 +32,63 @@ const TEMPLATE = `{
 }`;
 
 describe("operator overlay", () => {
+  it("[FD-GATE-146] validates repository script names and renders an absent allowlist as empty", () => {
+    expect(renderValuesOf(placeholderOverlay).workerDeploy.scripts).toEqual({});
+    const names = ["widgets", "widgets-docs", "_internal", "9", "a".repeat(256)];
+    expect(
+      Effect.runSync(decodeOverlay(overlay({ workerDeploy: { scripts: { "acme/app": names } } })))
+        .workerDeploy?.scripts,
+    ).toEqual({ "acme/app": names });
+    for (const name of [
+      "",
+      "-widgets",
+      "Widgets",
+      "a".repeat(257),
+      "widgets/../other",
+      "widgets%2fother",
+      "widgets?x",
+      "widgets;other",
+      "widgets.other",
+    ])
+      expect(
+        rejected(overlay({ workerDeploy: { scripts: { "acme/app": [name] } } })),
+        name,
+      ).not.toEqual([]);
+    expect(
+      rejected(overlay({ workerDeploy: { scripts: { "not-a-repository": ["widgets"] } } })),
+    ).not.toEqual([]);
+    const template = readFileSync(
+      join(import.meta.dirname, "../../../apps/control-plane/wrangler.jsonc"),
+      "utf8",
+    );
+    const values = Effect.runSync(
+      decodeOverlay(overlay({ workerDeploy: { scripts: { "acme/app": names } } })),
+    );
+    const rendered = parseJsonc(Effect.runSync(renderTemplate("control-plane", template, values)));
+    expect(rendered["vars"]).toMatchObject({
+      WORKER_DEPLOY_SCRIPTS: { "acme/app": names },
+      WORKER_DEPLOY_ACCOUNT_ID: placeholderOverlay.accountId,
+    });
+  });
+
+  it("[FD-GATE-147] rejects the control plane and every other committed operator script at overlay load", () => {
+    for (const name of ["flare-dispatch-control-plane", "flare-dispatch-docs"])
+      expect(rejected(overlay({ workerDeploy: { scripts: { "acme/app": [name] } } }))).toEqual([
+        "workerDeploy.scripts.acme/app.0",
+      ]);
+    const loaded = Effect.runSync(
+      Effect.flip(
+        renderAll(overlay({ workerDeploy: { scripts: { "acme/app": ["operator-extra"] } } }), [
+          { worker: "extra", template: '{ "name": "operator-extra" }' },
+        ]),
+      ),
+    );
+    expect(loaded.stage).toBe("decode");
+    expect(loaded.findings).toContainEqual({
+      path: "workerDeploy.scripts.acme/app.0",
+      detail: "a plane script is reserved",
+    });
+  });
   it("[FD-OPS-002] holds only declared values; a binding, migration or cron in the overlay is refused", () => {
     expect(Effect.runSync(decodeOverlay(overlay())).accountId).toBe(placeholderOverlay.accountId);
     expect(rejected(overlay({ durable_objects: { bindings: [] } }))).toEqual(["durable_objects"]);
