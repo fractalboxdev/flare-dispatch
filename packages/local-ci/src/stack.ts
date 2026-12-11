@@ -93,6 +93,8 @@ export interface DevRepository {
   readonly default_branch: string;
   readonly head: string;
   readonly files: Readonly<Record<string, string | null>>;
+  /** True where the capture is a work tree on this machine, which the jobs fetch over `file://` (FD-INT-075). */
+  readonly local?: boolean;
   readonly confidentiality: "confidential" | "non-confidential";
 }
 

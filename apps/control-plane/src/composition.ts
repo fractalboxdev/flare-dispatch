@@ -48,7 +48,7 @@ import {
   profileOf,
   type ControlPlaneEnv,
 } from "./config.ts";
-import { repositoryConfidentiality } from "./dev-repository.ts";
+import { capturedCatalog, repositoryConfidentiality } from "./dev-repository.ts";
 import { policyRulesOf } from "./policy.ts";
 import { wakePools } from "./pools.ts";
 import { resultAcceptanceLayer } from "./provenance-records.ts";
@@ -94,7 +94,7 @@ export const intakeSettings = (env: ControlPlaneEnv): IntakeSettings => {
   const raw = env as unknown as Readonly<Record<string, unknown>>;
   const events = webhookEventsOf(raw["WEBHOOK_EVENTS"]);
   return {
-    catalog: catalogRuns(deployment(env)),
+    catalog: capturedCatalog(catalogRuns(deployment(env)), env),
     profile: profileOf(env),
     appId: Number(env.GITHUB_APP_ID ?? 0),
     appLogin: appLoginOf(env),
