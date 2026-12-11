@@ -1,6 +1,7 @@
 // The captured repository of a local command is read by the `development` deployment alone [FD-PROF-069].
 import type { RunCatalog } from "@fractalboxdev/flare-dispatch-intake";
 import { describe, expect, it } from "vitest";
+import { intakeSettings } from "../src/composition.ts";
 import {
   capturedCatalog,
   devRepositoryOf,
@@ -58,5 +59,21 @@ describe("the catalogue of a deployment with a captured repository", () => {
     expect(
       capturedCatalog(catalog, { DEPLOYMENT: "production", FD_DEV_REPOSITORY: capture })("check"),
     ).toBe(run);
+  });
+});
+
+describe("intake's catalogue", () => {
+  const settings = (env: Record<string, string>) =>
+    intakeSettings(env as unknown as Parameters<typeof intakeSettings>[0]);
+
+  it("[FD-INT-075] drops the Workspace requirement for a local capture under development only", () => {
+    expect(
+      settings({ DEPLOYMENT: "development", FD_DEV_REPOSITORY: capture }).catalog("check")
+        ?.requiresWorkspace,
+    ).toBe(false);
+    expect(
+      settings({ DEPLOYMENT: "production", FD_DEV_REPOSITORY: capture }).catalog("check")
+        ?.requiresWorkspace,
+    ).toBe(true);
   });
 });

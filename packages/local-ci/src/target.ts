@@ -25,12 +25,16 @@ export const targetStart = (input: {
   readonly repo: Option.Option<string>;
   readonly initCwd: string | undefined;
   readonly cwd: string;
-}): string =>
-  Option.match(input.repo, {
-    onSome: (path) => resolve(input.cwd, path),
-    onNone: () =>
-      resolve(input.initCwd === undefined || input.initCwd === "" ? input.cwd : input.initCwd),
+}): string => {
+  // A package manager runs the script from another directory and reports the invoking one in `INIT_CWD`.
+  const invokedFrom = resolve(
+    input.initCwd === undefined || input.initCwd === "" ? input.cwd : input.initCwd,
+  );
+  return Option.match(input.repo, {
+    onSome: (path) => resolve(invokedFrom, path),
+    onNone: () => invokedFrom,
   });
+};
 
 /** The git top level of `start`, which is the target work tree. */
 export const targetRoot = (start: string) =>
@@ -51,7 +55,7 @@ const GITHUB_REMOTE = [
   /^(?:[^@/]+@)?github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/i,
 ] as const;
 
-const NAME_PART = /^[A-Za-z0-9_.-]+$/;
+const NAME_PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 /** `<owner>/<name>` of a GitHub remote URL in https or ssh form; none for any other host or shape. */
 export const parseGithubRemote = (url: string): Option.Option<string> => {
@@ -60,7 +64,7 @@ export const parseGithubRemote = (url: string): Option.Option<string> => {
     const match = pattern.exec(text);
     const owner = match?.[1];
     const name = match?.[2];
-    if (owner !== undefined && name !== undefined && NAME_PART.test(owner) && NAME_PART.test(name))
+    if (owner !== undefined && name !== undefined && isRepositoryName(`${owner}/${name}`))
       return Option.some(`${owner}/${name}`);
   }
   return Option.none();
@@ -69,13 +73,9 @@ export const parseGithubRemote = (url: string): Option.Option<string> => {
 /** `--repository` is `<owner>/<name>`, as GitHub spells it. */
 export const isRepositoryName = (text: string): boolean => {
   const [owner, name, ...rest] = text.split("/");
-  return (
-    rest.length === 0 &&
-    owner !== undefined &&
-    name !== undefined &&
-    NAME_PART.test(owner) &&
-    NAME_PART.test(name)
-  );
+  const part = (value: string | undefined): value is string =>
+    value !== undefined && NAME_PART.test(value) && !value.startsWith("..");
+  return rest.length === 0 && part(owner) && part(name);
 };
 
 const NAME_HINT = "pass --repository <owner>/<name>";
@@ -98,7 +98,7 @@ export const repositoryName = (input: {
             onNone: () =>
               Effect.fail(
                 new TargetError({
-                  detail: `the origin remote ${url} is not a GitHub URL; ${NAME_HINT}`,
+                  detail: `the origin remote ${url.replace(/\/\/[^@/]+@/, "//")} is not a GitHub URL; ${NAME_HINT}`,
                 }),
               ),
           }),

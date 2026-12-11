@@ -53,9 +53,11 @@ The machine needs, beyond the project's own toolchain:
 - `cargo`, for the first run, which builds mameko's device programs;
 - on the `PATH` the job inherits (or `PNPM_HOME`), every program the steps call: the project's package manager, and any linter or build tool its commands run.
 
-The job runs on the host with no sandbox and no egress control, so `pnpm install` and other network steps reach whatever the machine reaches, through the `HOME` of the user who runs the command: an `.npmrc` or registry login there applies. Credentials in other environment variables are not passed (the allowlist under Isolation), and no step holds a Cloudflare or GitHub credential.
+The job runs on the host with no sandbox and no egress control, so `pnpm install` and other network steps reach whatever the machine reaches, through the `HOME` of the user who runs the command: an `.npmrc` or registry login there applies. Credentials in other environment variables are not passed (the allowlist under Isolation), and the control plane holds no Cloudflare or GitHub credential. Steps do run as you, so the files under `HOME` (`~/.ssh`, `~/.config/gh`) are readable to them: run only repositories you trust.
 
 A script gates on the exit code: 0 on `success`, 1 on `failure`, 5 where no verdict exists. Logs land in the FlareDispatch checkout under `.tmp/local-ci/<timestamp>/`: `device.log` holds each step's command line and output, and on a failing run the command prints its last 40 lines.
+
+A repository with local submodules is not supported: the job resolves submodules over HTTPS and git refuses the `file` transport for them.
 
 The tool lives in the FlareDispatch checkout: its control plane, the device programs in `.tmp/target` and each run's state and logs under `.tmp/local-ci/` stay there whatever the target is.
 

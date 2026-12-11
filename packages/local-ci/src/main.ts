@@ -53,7 +53,7 @@ class LocalCiExit extends Schema.TaggedError<LocalCiExit>()("LocalCiExit", {
 
 /** The commit `ref` names in the target; `file://` serves a commit no remote has, and a shallow fetch of it. */
 const resolveCommit = (target: string, ref: string) =>
-  capture("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
+  capture("git", ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], {
     cwd: target,
     env: process.env,
   }).pipe(Effect.map((sha) => sha.trim()));

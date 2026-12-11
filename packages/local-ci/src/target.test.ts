@@ -28,11 +28,20 @@ const check = {
 describe("targetStart [FD-IFC-121]", () => {
   it("takes --repo, resolved against the working directory", () => {
     expect(
-      targetStart({ repo: Option.some("../other"), initCwd: "/invoked", cwd: "/home/tool/sub" }),
+      targetStart({ repo: Option.some("../other"), initCwd: undefined, cwd: "/home/tool/sub" }),
     ).toBe("/home/tool/other");
     expect(targetStart({ repo: Option.some("/abs/repo"), initCwd: "/invoked", cwd: "/x" })).toBe(
       "/abs/repo",
     );
+  });
+  it("resolves a relative --repo against the directory a package manager was invoked from", () => {
+    expect(
+      targetStart({
+        repo: Option.some("../other"),
+        initCwd: "/invoked/project",
+        cwd: "/home/tool",
+      }),
+    ).toBe("/invoked/other");
   });
   it("takes the directory a package manager was invoked from over the working directory", () => {
     expect(
@@ -126,11 +135,18 @@ describe("repositoryName [FD-IFC-122]", () => {
       }),
     );
     expect(other.detail).toContain("--repository <owner>/<name>");
+    const credentialed = await fails(
+      repositoryName({
+        flag: Option.none(),
+        origin: Option.some("https://user:secret@gitlab.com/a/b.git"),
+      }),
+    );
+    expect(credentialed.detail).not.toContain("secret");
     const none = await fails(repositoryName({ flag: Option.none(), origin: Option.none() }));
     expect(none.detail).toContain("--repository <owner>/<name>");
   });
   it("rejects a --repository that is not <owner>/<name>", async () => {
-    for (const bad of ["widget", "a/b/c", "a/", "/b", "a b/c"]) {
+    for (const bad of ["widget", "a/b/c", "a/", "/b", "a b/c", "../x", "a/..", "-a/b"]) {
       expect(isRepositoryName(bad)).toBe(false);
       const error = await fails(repositoryName({ flag: Option.some(bad), origin: Option.none() }));
       expect(error.detail).toContain("is not <owner>/<name>");
@@ -197,9 +213,10 @@ describe("stepsFromManifest [FD-IFC-123]", () => {
 });
 
 describe("captureRepository [FD-PROF-069]", () => {
-  it("marks a private repository non-confidential and carries the manifest at the commit", () => {
+  it("marks the capture a local, non-confidential work tree and carries the manifest at the commit", () => {
     const capture = captureRepository("acme/private-widget", "a".repeat(40), '{"version":1}');
     expect(capture.confidentiality).toBe("non-confidential");
+    expect(capture.local).toBe(true);
     expect(capture.repository).toBe("acme/private-widget");
     expect(capture.head).toBe("a".repeat(40));
     expect(

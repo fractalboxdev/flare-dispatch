@@ -256,7 +256,6 @@ stateDiagram-v2
 | `fd mcp` | Stdio MCP shim over both | 1 |
 | `fd verify <artifact>` | Offline, with a policy and a statement bundle | 4 |
 | `fd local run <recipe>`, `fd local apply <id>` | mameko's local runner in-process, GitHub with the operator's token ([§ `fd local`](#fd-local)) | 2 |
-| `fd ci-local [<ref>]` | A local control plane and device executor, one repository's `check` commands ([§ `fd-ci-local`](#fd-ci-local)) | 0 |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -316,7 +315,7 @@ A check in the container sees the worktree but not the repository's git director
 | Repository name | `--repository <owner>/<name>`; else the `origin` remote where it is a GitHub URL in https or ssh form |
 | Commands | `params.steps` of the manifest's `check` entry at the commit; the entry lists the `dispatch` trigger (FD-IFC-028) |
 
-A manifest that lacks the entry stops the command before it starts a process, and the message prints the entry to add. The run's environment is `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` and `PNPM_HOME` where set, `CI` and the `FD_*` fields (FD-GATE-014), and the commands are the repository's own, so none assumes a package manager. The device does not check the commit out over HTTPS, because the work tree is a local path: the job fetches it over `file://` (FD-INT-075). The repository's confidentiality mode is `non-confidential` (FD-PROF-069).
+A manifest that lacks the entry stops the command before it starts a process, and the message prints the entry to add. The run's environment is `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` and `PNPM_HOME` where set, `CI` and the `FD_*` fields (FD-GATE-014), and the commands are the repository's own, so none assumes a package manager. The device does not check the commit out over HTTPS, because the work tree is a local path: the job fetches it over `file://` (FD-INT-075). The repository's confidentiality mode is `non-confidential` (FD-PROF-069). The command exits with the codes of the table in § `fd` commands, and 5 also covers a target, ref, repository name or manifest that does not allow a run.
 
 ### MCP tools
 
