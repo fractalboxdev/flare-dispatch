@@ -247,6 +247,7 @@ A release pull request is one whose author is the App's bot, `<app slug>[bot]`, 
 ### Local submit
 
 - **FD-INT-061** · phase 1 · `V-UNIT` `V-PROOF` — When FlareDispatch's local registration port accepts a `local.register`, it must record trigger kind `local` and the `local-only` placement constraint, under which the control plane posts no GitHub check and admits no cloud spend for it.
+- **FD-INT-075** · phase 0 · `V-UNIT` — Where the deployment is `development` and its captured repository is a work tree on the device's machine ([interfaces.md](interfaces.md) § `fd-ci-local`), intake must admit every run with no `Workspace` requirement, so that admission records no lease source and the device checks nothing out over HTTPS; the job fetches its commit from the capture's `inputs.repo`.
 
 ### MCP
 

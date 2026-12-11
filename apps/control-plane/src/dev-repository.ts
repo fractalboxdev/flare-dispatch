@@ -6,6 +6,7 @@ import {
   repositoryRules,
   type ConfidentialityMode,
 } from "@fractalboxdev/flare-dispatch-profile";
+import type { RunCatalog } from "@fractalboxdev/flare-dispatch-intake";
 import { Schema } from "effect";
 import { deployment, type ControlPlaneEnv } from "./config.ts";
 import { policyRulesOf } from "./policy.ts";
@@ -24,6 +25,11 @@ export const DevRepository = Schema.Struct({
    * then no read answers it.
    */
   visibility: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * True where the capture is a work tree on the device's own machine, a path no remote serves: the jobs fetch their
+   * commit from it, and admission records no lease source for them.
+   */
+  local: Schema.optionalKey(Schema.Boolean),
   /** The repository's confidentiality mode; absent is `unclassified`, mameko's fail-closed default. */
   confidentiality: Schema.optionalKey(
     Schema.Literals([
@@ -45,6 +51,22 @@ export const devRepositoryOf = (
   const raw = env.FD_DEV_REPOSITORY;
   if (deployment(env) !== "development" || raw === undefined || raw === "") return undefined;
   return decode(raw);
+};
+
+/**
+ * The runs a deployment whose captured repository is a local work tree admits: none requires `Workspace`, so admission records no lease
+ * source and the device checks nothing out over HTTPS. The captured work tree is a local path no remote serves, so each
+ * job fetches its commit from the capture itself (`inputs.repo`). A deployment without such a capture keeps its catalogue.
+ */
+export const capturedCatalog = (
+  catalog: RunCatalog,
+  env: Pick<ControlPlaneEnv, "DEPLOYMENT" | "FD_DEV_REPOSITORY">,
+): RunCatalog => {
+  if (devRepositoryOf(env)?.local !== true) return catalog;
+  return (name) => {
+    const run = catalog(name);
+    return run === undefined ? undefined : { ...run, requiresWorkspace: false };
+  };
 };
 
 /** The bindings a repository's confidentiality mode reads. */

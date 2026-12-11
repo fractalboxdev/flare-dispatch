@@ -1,38 +1,36 @@
-// `pnpm ci:local [<git ref>]`: runs FlareDispatch's CI on this machine through a real execution. A control plane under
-// `wrangler dev`, the key helper and the device executor start here; the device takes the lease, its runner child runs
-// the `check` run, and the verdict printed is the control plane's execution record.
+// `pnpm ci:local` and `fd-ci-local [<git ref>]`: run a repository's CI on this machine through a real execution. A
+// control plane under `wrangler dev`, the key helper and the device executor start here; the device takes the lease,
+// its runner child runs the `check` run with the commands of the repository's manifest, and the verdict printed is the
+// control plane's execution record. The tool lives in the FlareDispatch checkout this file is in; the repository under
+// test is any git work tree (./target.ts).
 import { mkdirSync, readFileSync, rmSync, mkdtempSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import type { CheckInput } from "@fractalboxdev/flare-dispatch-catalog";
-import { Console, Effect, Runtime, Schema } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Console, Effect, Option, Runtime, Schema } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
 import { startAccessTeam } from "./access.ts";
 import { makeClient, type ControlPlaneClient } from "./client.ts";
 import { capture } from "./processes.ts";
+import { buildDevicePrograms, startControlPlane, startDevice } from "./stack.ts";
 import {
-  buildDevicePrograms,
-  startControlPlane,
-  startDevice,
-  type DevRepository,
-} from "./stack.ts";
+  captureRepository,
+  manifestAt,
+  MANIFEST_PATH,
+  originOf,
+  repositoryName,
+  stepsFromManifest,
+  TargetError,
+  targetRoot,
+  targetStart,
+} from "./target.ts";
 import { EXIT_NO_VERDICT, exitCodeOf, verdictLines } from "./verdict.ts";
 
 const ISOLATION_NOTICE =
   "isolation: the device executor runs this check under mameko's host-process development runtime, on the device OS with no job sandbox (isolation:none). Only the development deployment admits it; a production profile rejects a class with isolation none.";
 
-const REPOSITORY = "fractalboxdev/flare-dispatch";
-
-/** The commands of the repository's CI, which the dispatch carries (FD-GATE-001). */
-const CI_STEPS: CheckInput["steps"] = [
-  { label: "install", command: "pnpm install --frozen-lockfile", timeoutSec: 900 },
-  { label: "lint", command: "pnpm lint", timeoutSec: 600 },
-  { label: "typecheck", command: "pnpm typecheck", timeoutSec: 900 },
-  { label: "test", command: "pnpm test", timeoutSec: 1800 },
-];
-
+/** The tool's home: the FlareDispatch checkout that holds the control plane, `vendor/mameko` and `.tmp/`. */
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 /** How long the device has to take a lease before the command stops waiting. */
@@ -53,34 +51,12 @@ class LocalCiExit extends Schema.TaggedError<LocalCiExit>()("LocalCiExit", {
   }
 }
 
-/** `file://` serves a commit no remote has, and a shallow fetch of it. */
-const resolveCommit = (ref: string) =>
+/** The commit `ref` names in the target; `file://` serves a commit no remote has, and a shallow fetch of it. */
+const resolveCommit = (target: string, ref: string) =>
   capture("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
-    cwd: repoRoot,
+    cwd: target,
     env: process.env,
   }).pipe(Effect.map((sha) => sha.trim()));
-
-/** The repository manifest's path (specs/intake.md § Repo manifest). */
-const MANIFEST_PATH = ".github/flare-dispatch.json";
-
-/**
- * The repository the development deployment reads in place of GitHub: this checkout, with the commit under test as
- * its default branch's head, and the manifest's text at that commit, or null where the commit has none.
- */
-const devRepository = (sha: string) =>
-  capture("git", ["show", `${sha}:${MANIFEST_PATH}`], { cwd: repoRoot, env: process.env }).pipe(
-    Effect.map((text): string | null => Buffer.from(text).toString("base64")),
-    Effect.catchTag("CommandFailed", () => Effect.succeed(null)),
-    Effect.map((manifest): DevRepository => ({
-      repository: REPOSITORY,
-      installation: 1,
-      default_branch: "main",
-      head: sha,
-      files: { [MANIFEST_PATH]: manifest },
-      // The repository is public, so its runs may reach a host-process device (MAMEKO-LEASE-086).
-      confidentiality: "non-confidential",
-    })),
-  );
 
 /** Follows the coordinator's record until it is `done`. */
 const awaitVerdict = (client: ControlPlaneClient, executionId: string) =>
@@ -105,11 +81,32 @@ const awaitVerdict = (client: ControlPlaneClient, executionId: string) =>
 const logTail = (path: string) =>
   readFileSync(path, "utf8").split("\n").slice(-LOG_TAIL_LINES).join("\n");
 
-const ciLocal = (ref: string) =>
+interface Options {
+  readonly ref: string;
+  readonly repo: Option.Option<string>;
+  readonly repository: Option.Option<string>;
+}
+
+const ciLocal = ({ ref, repo, repository: repositoryFlag }: Options) =>
   Effect.gen(function* () {
     yield* Console.log(ISOLATION_NOTICE);
-    const sha = yield* resolveCommit(ref);
+    const target = yield* targetRoot(
+      targetStart({ repo, initCwd: process.env["INIT_CWD"], cwd: process.cwd() }),
+    );
+    const repository = yield* repositoryName({
+      flag: repositoryFlag,
+      origin: yield* originOf(target),
+    });
+    const sha = yield* resolveCommit(target, ref).pipe(
+      Effect.mapError(() => new TargetError({ detail: `${ref} names no commit in ${target}` })),
+    );
+    yield* Console.log(`repository: ${repository} (${target})`);
     yield* Console.log(`commit: ${sha} (${ref})`);
+    const manifest = yield* manifestAt(target, sha);
+    const steps = yield* stepsFromManifest(manifest);
+    yield* Console.log(
+      `steps from ${MANIFEST_PATH}: ${steps.map((step) => step.label).join(", ")}`,
+    );
     yield* Console.log("building the device programs");
     const binaries = yield* buildDevicePrograms(repoRoot);
     const runtimeDir = resolve(repoRoot, ".tmp/local-ci", String(Date.now()));
@@ -123,7 +120,7 @@ const ciLocal = (ref: string) =>
       repoRoot,
       runtimeDir,
       team,
-      devRepository: yield* devRepository(sha),
+      devRepository: captureRepository(repository, sha, manifest ?? ""),
     });
     yield* Console.log(`control plane: ${origin}, plane ${planeId}, deployment development`);
     const client = makeClient(origin, team.jwt);
@@ -140,13 +137,13 @@ const ciLocal = (ref: string) =>
     });
     yield* Console.log(`enrolled ${executorId} with a ${identity.key_store} key`);
     const { execution_id: executionId, class: className } = yield* client.dispatchCheck({
-      repository: REPOSITORY,
+      repository,
       sha,
       inputs: {
-        repo: `file://${repoRoot.replace(/\/$/, "")}`,
+        repo: `file://${target.replace(/\/$/, "")}`,
         sha,
         ref,
-        steps: CI_STEPS,
+        steps,
       },
     });
     yield* Console.log(`submitted check ${executionId}, class ${className}`);
@@ -161,6 +158,7 @@ const ciLocal = (ref: string) =>
     Effect.scoped,
     Effect.catchTags({
       CommandFailed: (e) => reportAndExit(`${e.command}: ${e.detail}`),
+      TargetError: (e) => reportAndExit(e.detail),
       ControlPlaneError: (e) => reportAndExit(`${e.route}: ${e.detail}`),
       SchemaError: (e) => reportAndExit(e.message),
     }),
@@ -173,12 +171,27 @@ const reportAndExit = (message: string) =>
 
 const command = Command.make(
   "ci:local",
-  { ref: Argument.String("ref").pipe(Argument.withDefault("HEAD")) },
-  ({ ref }) => ciLocal(ref),
+  {
+    ref: Argument.String("ref").pipe(Argument.withDefault("HEAD")),
+    repo: Flag.String("repo").pipe(
+      Flag.withDescription(
+        "the git work tree to test; default: the git top level of the directory the command was invoked from",
+      ),
+      Flag.optional,
+    ),
+    repository: Flag.String("repository").pipe(
+      Flag.withDescription("<owner>/<name>; default: the origin remote when it is a GitHub URL"),
+      Flag.optional,
+    ),
+  },
+  (options) => ciLocal(options),
 );
 
-if (process.argv[1] === fileURLToPath(import.meta.url))
+/** Runs the command against `process.argv`; `bin/fd-ci-local.mjs` and `pnpm ci:local` both call it. */
+export const main = () =>
   Command.run(command, { version: "0.0.1" }).pipe(
     Effect.provide(NodeServices.layer),
     NodeRuntime.runMain,
   );
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();

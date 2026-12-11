@@ -256,6 +256,7 @@ stateDiagram-v2
 | `fd mcp` | Stdio MCP shim over both | 1 |
 | `fd verify <artifact>` | Offline, with a policy and a statement bundle | 4 |
 | `fd local run <recipe>`, `fd local apply <id>` | mameko's local runner in-process, GitHub with the operator's token ([§ `fd local`](#fd-local)) | 2 |
+| `fd ci-local [<ref>]` | A local control plane and device executor, one repository's `check` commands ([§ `fd-ci-local`](#fd-ci-local)) | 0 |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -303,6 +304,19 @@ A trusted author's checks, and the checks its edit loop runs through the check r
 | After the check | The container is removed, with whatever it started; the proxy, the networks and the volume are removed when the execution ends | The PID namespace ends with the check, and `fd local` ends the check's process group |
 
 A check in the container sees the worktree but not the repository's git directory, so `git` in a check finds no repository. Where the sandbox tool is missing or cannot start, the run fails `infra: workspace: check sandbox: …`, naming the tool, before the workspace opens.
+
+### `fd-ci-local`
+
+`pnpm ci:local [<ref>]`, run in a FlareDispatch checkout, and the `fd-ci-local [<ref>]` executable run one repository's CI on the operator's machine as a real execution: a control plane under `wrangler dev` for the `development` deployment, mameko's key helper and device executor, and the `check` run on the device's `host-process` runtime ([profile.md](profile.md) § Classes). The tool's home is the FlareDispatch checkout that holds the command, with the control plane, `vendor/mameko` and `.tmp/`; the repository under test is any git work tree.
+
+| Input | Source |
+| --- | --- |
+| Repository under test | `--repo <path>`; else the directory the command was invoked from, which a package manager reports in `INIT_CWD` and otherwise is the working directory; the git top level of that directory |
+| Ref | The positional argument, `HEAD` by default, resolved in the work tree; a commit no remote holds works |
+| Repository name | `--repository <owner>/<name>`; else the `origin` remote where it is a GitHub URL in https or ssh form |
+| Commands | `params.steps` of the manifest's `check` entry at the commit; the entry lists the `dispatch` trigger (FD-IFC-028) |
+
+A manifest that lacks the entry stops the command before it starts a process, and the message prints the entry to add. The run's environment is `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` and `PNPM_HOME` where set, `CI` and the `FD_*` fields (FD-GATE-014), and the commands are the repository's own, so none assumes a package manager. The device does not check the commit out over HTTPS, because the work tree is a local path: the job fetches it over `file://` (FD-INT-075). The repository's confidentiality mode is `non-confidential` (FD-PROF-069).
 
 ### MCP tools
 
@@ -485,6 +499,13 @@ A `containment` identity tightens controls and does not release them. The order 
 - **FD-IFC-116** · phase 2 · `V-UNIT` — `fd local` must run every `git` and `wt` command of the `issue-pr` workspace, its staged write and edit loop, the `pr-review` worktree and the local applier with `core.hooksPath=/dev/null` and `core.fsmonitor=false` set through `GIT_CONFIG_*` environment variables or `-c`, which take precedence over every configuration file, so no hook and no fsmonitor command that a repository, a worktree or its git directory configures runs.
 - **FD-IFC-117** · phase 2 · `V-UNIT` — Before it pushes a branch or writes a comment for an `issue-pr` execution, the local applier must read from GitHub the issue the execution names, by its input or else its worktree `issue-<n>`, and must fail the write, pushing and posting nothing, where the issue's author's association is outside `OWNER`, `MEMBER` and `COLLABORATOR`, whatever the execution's intents hold; an execution that names no issue must have its plan refused.
 - **FD-IFC-118** · phase 2 · `V-UNIT` — `fd local` must run each check of a trusted author's `issue-pr`, and each check its edit loop runs through the check runner, in a sandbox that shows the check no process outside it: on macOS a Linux container through the `docker` CLI, on an internal network with no route out, as a non-root user with every capability dropped, `no-new-privileges` and a read-only root, mounting only the worktree read-write, its `.git` read-only and a `HOME` volume of the execution's, and removed when the check ends; on Linux `bwrap` with every namespace unshared, the system and toolchain directories and the repository's git directories read-only and only the worktree, its `HOME` of FD-IFC-114 and a temporary directory of its own writable, never the worktree's `.git`, ending the check's process group when the check exits. Either sandbox must reach the network only through a proxy that opens a `CONNECT` tunnel to `registry.npmjs.org:443` and each HTTPS registry the `.npmrc` at the base commit names, and refuses every other target. Where the sandbox tool is missing or cannot start, an `issue-pr` workspace that runs checks must fail to open, and a check must fail, so the run concludes `infra: workspace: check sandbox: …` naming the tool and runs no check, unless the operator passes `--unsandboxed-checks`.
+
+### `fd-ci-local`
+
+- **FD-IFC-121** · phase 0 · `V-UNIT` — `pnpm ci:local` and `fd-ci-local` must test the git top level of `--repo` where given, else of the directory the command was invoked from (the directory a package manager reports in `INIT_CWD`, else the working directory), must resolve the ref, `HEAD` by default, in that work tree, and must exit 5 before they start any process if that directory is in no work tree or the ref names no commit.
+- **FD-IFC-122** · phase 0 · `V-UNIT` — `fd-ci-local` must take the repository name from `--repository <owner>/<name>`, else from the `origin` remote where it is a GitHub URL in https or ssh form, and must exit 5 before it starts any process, with a message that says to pass `--repository`, if neither gives a name.
+- **FD-IFC-123** · phase 0 · `V-UNIT` — `fd-ci-local` must take its commands from `params.steps` of the manifest's `check` entry that lists the `dispatch` trigger, at the commit under test, decoded by the schemas the control plane decodes the manifest and the `check` inputs with, and must exit 5 before it starts any process, printing the entry to add, if the commit has no manifest, no such entry, or steps that do not decode.
+- **FD-IFC-124** · phase 0 · `V-UNIT` — The `fd-ci-local` executable must resolve the tool's home from the location of its own file, so that it runs from any directory and through a link to it.
 
 ### MCP tools
 
