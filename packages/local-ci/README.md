@@ -37,11 +37,11 @@ fd-ci-local --repo ../other-project
 fd-ci-local --repository acme/widget some-branch
 ```
 
-| Input          | Meaning                                                                                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<ref>`        | The commit to test, resolved in the target; `HEAD` by default                                                                                                                                                 |
-| `--repo`       | The target work tree. Without it, the git top level of the directory the command was invoked from: `INIT_CWD` under `pnpm`, otherwise the working directory. Inside FlareDispatch the target is FlareDispatch |
-| `--repository` | `<owner>/<name>`, which names the repository in the run's record. Without it, the `origin` remote when it is a GitHub URL (https or ssh form); otherwise the command stops and asks for the flag              |
+| Input          | Meaning                                                                                                                                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `<ref>`        | The commit to test, resolved in the target; `HEAD` by default                                                                                                                                                                                                |
+| `--repo`       | The target work tree. Without it, the git top level of the directory the command was invoked from: `INIT_CWD` under `pnpm`, otherwise the working directory. Inside FlareDispatch the target is FlareDispatch                                                |
+| `--repository` | `<owner>/<name>`, which names the repository in the run's record. Without it, the `origin` remote when it is a GitHub URL (https or ssh form) or an ssh host alias that `ssh -G` resolves to `github.com`; otherwise the command stops and asks for the flag |
 
 ### What a project commits and what the machine needs
 

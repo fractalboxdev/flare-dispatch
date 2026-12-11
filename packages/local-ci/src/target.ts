@@ -70,6 +70,47 @@ export const parseGithubRemote = (url: string): Option.Option<string> => {
   return Option.none();
 };
 
+const SSH_REMOTE = [
+  // ssh://[user@]<host>[:port]/<owner>/<name>(.git)
+  /^ssh:\/\/(?:[^@/]+@)?([A-Za-z0-9][A-Za-z0-9._-]*)(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i,
+  // [user@]<host>:<owner>/<name>(.git), git's scp-like form
+  /^(?:[^@/:]+@)?([A-Za-z0-9][A-Za-z0-9._-]*):([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+] as const;
+
+/**
+ * The host and `<owner>/<name>` of an ssh remote whose host may be an ssh configuration alias
+ * (`github-work:acme/widget.git`); none for any other shape.
+ */
+export const parseSshRemote = (
+  url: string,
+): Option.Option<{ readonly host: string; readonly repository: string }> => {
+  const text = url.trim();
+  for (const pattern of SSH_REMOTE) {
+    const match = pattern.exec(text);
+    const [host, owner, name] = [match?.[1], match?.[2], match?.[3]];
+    if (
+      host !== undefined &&
+      owner !== undefined &&
+      name !== undefined &&
+      isRepositoryName(`${owner}/${name}`)
+    )
+      return Option.some({ host, repository: `${owner}/${name}` });
+  }
+  return Option.none();
+};
+
+/**
+ * The host name ssh connects to for `host` once the user's ssh configuration applies (`ssh -G`), in lower case; none
+ * where ssh reports none or does not run.
+ */
+export const sshHostname = (host: string): Effect.Effect<Option.Option<string>> =>
+  capture("ssh", ["-G", "--", host], { cwd: process.cwd(), env: process.env }).pipe(
+    Effect.map((out) =>
+      Option.fromNullishOr(/^hostname\s+(\S+)\s*$/im.exec(out)?.[1]?.toLowerCase()),
+    ),
+    Effect.catchTag("CommandFailed", () => Effect.succeed(Option.none<string>())),
+  );
+
 /** `--repository` is `<owner>/<name>`, as GitHub spells it. */
 export const isRepositoryName = (text: string): boolean => {
   const [owner, name, ...rest] = text.split("/");
@@ -80,10 +121,35 @@ export const isRepositoryName = (text: string): boolean => {
 
 const NAME_HINT = "pass --repository <owner>/<name>";
 
-/** The repository name: `--repository`, else the `origin` remote when it is a GitHub URL. */
+/**
+ * The `<owner>/<name>` a remote names on GitHub: a GitHub URL in https or ssh form, or an ssh remote whose host the
+ * user's ssh configuration resolves to `github.com`.
+ */
+const githubRepositoryOf = (
+  url: string,
+  hostnameOf: (host: string) => Effect.Effect<Option.Option<string>>,
+): Effect.Effect<Option.Option<string>> =>
+  Option.match(parseGithubRemote(url), {
+    onSome: (name) => Effect.succeed(Option.some(name)),
+    onNone: () =>
+      Option.match(parseSshRemote(url), {
+        onSome: ({ host, repository }) =>
+          hostnameOf(host).pipe(
+            Effect.map(Option.filter((hostname) => hostname === "github.com")),
+            Effect.map(Option.as(repository)),
+          ),
+        onNone: () => Effect.succeed(Option.none<string>()),
+      }),
+  });
+
+/**
+ * The repository name: `--repository`, else the `origin` remote when it names a GitHub repository, directly or through
+ * an ssh host alias.
+ */
 export const repositoryName = (input: {
   readonly flag: Option.Option<string>;
   readonly origin: Option.Option<string>;
+  readonly hostnameOf?: (host: string) => Effect.Effect<Option.Option<string>>;
 }): Effect.Effect<string, TargetError> =>
   Option.match(input.flag, {
     onSome: (name) =>
@@ -93,15 +159,19 @@ export const repositoryName = (input: {
     onNone: () =>
       Option.match(input.origin, {
         onSome: (url) =>
-          Option.match(parseGithubRemote(url), {
-            onSome: Effect.succeed,
-            onNone: () =>
-              Effect.fail(
-                new TargetError({
-                  detail: `the origin remote ${url.replace(/\/\/[^@/]+@/, "//")} is not a GitHub URL; ${NAME_HINT}`,
-                }),
-              ),
-          }),
+          githubRepositoryOf(url, input.hostnameOf ?? sshHostname).pipe(
+            Effect.flatMap(
+              Option.match({
+                onSome: (name) => Effect.succeed(name),
+                onNone: () =>
+                  Effect.fail(
+                    new TargetError({
+                      detail: `the origin remote ${url.replace(/\/\/[^@/]+@/, "//")} is not a GitHub URL; ${NAME_HINT}`,
+                    }),
+                  ),
+              }),
+            ),
+          ),
         onNone: () =>
           Effect.fail(
             new TargetError({ detail: `the repository has no origin remote; ${NAME_HINT}` }),
