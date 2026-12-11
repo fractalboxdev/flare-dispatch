@@ -145,6 +145,51 @@ describe("repositoryName [FD-IFC-122]", () => {
     const none = await fails(repositoryName({ flag: Option.none(), origin: Option.none() }));
     expect(none.detail).toContain("--repository <owner>/<name>");
   });
+  it("reads an ssh host alias that the ssh configuration resolves to github.com", async () => {
+    const asked: string[] = [];
+    const hostnameOf = (host: string) => {
+      asked.push(host);
+      return Effect.succeed(
+        host === "github-work" ? Option.some("github.com") : Option.some("gitlab.com"),
+      );
+    };
+    for (const origin of [
+      "github-work:acme/widget.git",
+      "git@github-work:acme/widget",
+      "ssh://git@github-work/acme/widget.git",
+      "ssh://github-work:2222/acme/widget/",
+    ])
+      expect(
+        await run(repositoryName({ flag: Option.none(), origin: Option.some(origin), hostnameOf })),
+      ).toBe("acme/widget");
+    expect(new Set(asked)).toEqual(new Set(["github-work"]));
+    const elsewhere = await fails(
+      repositoryName({
+        flag: Option.none(),
+        origin: Option.some("gitlab-work:acme/widget.git"),
+        hostnameOf,
+      }),
+    );
+    expect(elsewhere.detail).toContain("--repository <owner>/<name>");
+    const unresolved = await fails(
+      repositoryName({
+        flag: Option.none(),
+        origin: Option.some("github-work:acme/widget.git"),
+        hostnameOf: () => Effect.succeed(Option.none()),
+      }),
+    );
+    expect(unresolved.detail).toContain("--repository <owner>/<name>");
+  });
+  it("asks ssh about no host that could read as an option or a path", async () => {
+    const asked: string[] = [];
+    const hostnameOf = (host: string) => {
+      asked.push(host);
+      return Effect.succeed(Option.some("github.com"));
+    };
+    for (const origin of ["-oProxyCommand=x:acme/widget", "/abs/path:acme/widget", "host:a/b/c"])
+      await fails(repositoryName({ flag: Option.none(), origin: Option.some(origin), hostnameOf }));
+    expect(asked).toEqual([]);
+  });
   it("rejects a --repository that is not <owner>/<name>", async () => {
     for (const bad of ["widget", "a/b/c", "a/", "/b", "a b/c", "../x", "a/..", "-a/b"]) {
       expect(isRepositoryName(bad)).toBe(false);
